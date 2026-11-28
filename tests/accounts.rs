@@ -520,3 +520,211 @@ async fn profile_updates() {
         StatusCode::FORBIDDEN
     );
 }
+
+const ED_PUB: &str = include_str!("fixtures/ssh/ed.pub");
+const EC_PUB: &str = include_str!("fixtures/ssh/ec.pub");
+const RSA_PUB: &str = include_str!("fixtures/ssh/rsa.pub");
+const WEAK_PUB: &str = include_str!("fixtures/ssh/weak.pub");
+const ED_FP: &str = include_str!("fixtures/ssh/ed.fingerprint");
+
+impl Api {
+    async fn add_key(&self, token: &str, title: Option<&str>, key: &str) -> (StatusCode, Value) {
+        let mut body = json!({ "key": key });
+        if let Some(t) = title {
+            body["title"] = json!(t);
+        }
+        let r = self
+            .client
+            .post(format!("{}/api/v1/user/keys", self.base))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (r.status(), r.json().await.unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn ssh_key_lifecycle() {
+    let server = TestServer::start().await;
+    let api = Api::new(&server);
+    api.create_user("alice", "alice@example.org").await;
+    let token = api.login_token("alice").await;
+
+    // the fingerprint is OpenSSH's (checked against ssh-keygen output), the comment becomes the title
+    let (status, body) = api.add_key(&token, None, ED_PUB).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["data"]["fingerprint_sha256"], ED_FP.trim());
+    assert_eq!(body["data"]["title"], "ed@test");
+    assert_eq!(body["data"]["key_type"], "ssh-ed25519");
+    assert!(
+        !body["data"]["public_key"]
+            .as_str()
+            .unwrap()
+            .contains("ed@test")
+    );
+    let ed_id = body["data"]["id"].as_str().unwrap().to_string();
+
+    assert_eq!(
+        api.add_key(&token, Some("work laptop"), EC_PUB).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        api.add_key(&token, Some("rsa"), RSA_PUB).await.0,
+        StatusCode::CREATED
+    );
+
+    let list: Value = api
+        .client
+        .get(format!("{}/api/v1/user/keys", api.base))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["data"].as_array().unwrap().len(), 3);
+
+    assert_eq!(
+        api.get_with(&token, &format!("/api/v1/user/keys/{ed_id}"))
+            .await,
+        StatusCode::OK
+    );
+    let r = api
+        .client
+        .delete(format!("{}/api/v1/user/keys/{ed_id}", api.base))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        api.get_with(&token, &format!("/api/v1/user/keys/{ed_id}"))
+            .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // once deleted, the same key can be added again
+    assert_eq!(
+        api.add_key(&token, None, ED_PUB).await.0,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn ssh_key_rejections_and_isolation() {
+    let server = TestServer::start().await;
+    let api = Api::new(&server);
+    api.create_user("alice", "alice@example.org").await;
+    api.create_user("bob", "bob@example.org").await;
+    let alice = api.login_token("alice").await;
+    let bob = api.login_token("bob").await;
+
+    // bad input
+    assert_eq!(
+        api.add_key(&alice, None, WEAK_PUB).await.0,
+        StatusCode::BAD_REQUEST,
+        "1024-bit RSA"
+    );
+    assert_eq!(
+        api.add_key(&alice, None, "not a key").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let private = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----";
+    let (status, body) = api.add_key(&alice, Some("x"), private).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("PRIVATE"));
+    assert_eq!(
+        api.add_key(
+            &alice,
+            Some("   "),
+            ED_PUB.trim().rsplit_once(' ').unwrap().0
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST,
+        "no title and no comment"
+    );
+    assert_eq!(
+        api.add_key(&alice, Some(&"t".repeat(101)), ED_PUB).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // a key belongs to one account only; the refusal does not say whose
+    let (_, body) = api.add_key(&alice, None, ED_PUB).await;
+    let alice_key = body["data"]["id"].as_str().unwrap().to_string();
+    let (status, body) = api.add_key(&bob, None, ED_PUB).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "This key is already in use");
+
+    // bob cannot see or delete alice's key (404, not 403)
+    assert_eq!(
+        api.get_with(&bob, &format!("/api/v1/user/keys/{alice_key}"))
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    let r = api
+        .client
+        .delete(format!("{}/api/v1/user/keys/{alice_key}", api.base))
+        .bearer_auth(&bob)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        api.get_with(&alice, &format!("/api/v1/user/keys/{alice_key}"))
+            .await,
+        StatusCode::OK
+    );
+
+    // no token, no keys
+    let r = api
+        .client
+        .get(format!("{}/api/v1/user/keys", api.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn ssh_key_count_is_capped() {
+    let server = TestServer::start().await;
+    let api = Api::new(&server);
+    api.create_user("alice", "alice@example.org").await;
+    let token = api.login_token("alice").await;
+
+    // 50 distinct valid keys, generated with ssh-keygen
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..51 {
+        let path = dir.path().join(format!("k{i}"));
+        let st = Command::new("ssh-keygen")
+            .args([
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-C",
+                &format!("k{i}"),
+                "-f",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let pubkey = std::fs::read_to_string(path.with_extension("pub")).unwrap();
+        let (status, _) = api.add_key(&token, None, &pubkey).await;
+        if i < 50 {
+            assert_eq!(status, StatusCode::CREATED, "key {i}");
+        } else {
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "the 51st key must be refused"
+            );
+        }
+    }
+}

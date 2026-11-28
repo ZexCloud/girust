@@ -1,6 +1,7 @@
 mod helpers;
 mod middleware;
 pub mod password;
+pub mod ssh;
 mod token;
 
 pub use helpers::{

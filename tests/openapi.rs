@@ -41,6 +41,8 @@ fn documents_account_endpoints() {
         "/api/v1/user",
         "/api/v1/user/password",
         "/api/v1/user/sessions",
+        "/api/v1/user/keys",
+        "/api/v1/user/keys/{id}",
         "/api/v1/admin/users",
         "/api/v1/admin/users/{id}",
     ] {

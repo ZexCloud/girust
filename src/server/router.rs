@@ -79,7 +79,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             admin_router().merge(super::accounts::admin_router()),
         )
         .nest("/api/v1", user_router())
-        .nest("/api/v1", super::accounts::public_router())
+        .nest(
+            "/api/v1",
+            super::accounts::public_router().merge(super::ssh_keys::router()),
+        )
         .nest("/api/v1", content_router())
         .nest("/git", git_router())
         .layer(middleware::from_fn(log_request))

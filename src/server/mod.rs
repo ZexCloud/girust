@@ -6,6 +6,7 @@ mod git;
 mod lfs;
 pub mod response;
 mod router;
+pub mod ssh_keys;
 pub mod user;
 pub mod validation;
 
