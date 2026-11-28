@@ -321,5 +321,5 @@ M0–M2 is "a working foundation" (~2–3 weeks). M5 is by far the largest and s
 
 Full suite after these changes: 35 lib tests, hurl 24 files / 251 requests, 38 + 8 CLI tests, 5 git_http tests, all pass.
 
-Still open from §0: argon2 on the async runtime (items 8), 1 MB junk -> 500 (item 6, now a git error after the stream
-starts, status is 200 with a failed pack; revisit), content-API 403 vs 404 (UUID-addressed, low value), M1 onwards.
+Still open from §0: argon2 on the async runtime (items 8), 1 MB junk -> 500 (item 6; **[inferred, not re-tested]** with streaming the
+status line is sent before git finishes, so junk input probably now yields 200 plus a failed pack; revisit), content-API 403 vs 404 (UUID-addressed, low value), M1 onwards.
