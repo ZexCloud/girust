@@ -110,6 +110,22 @@ pub fn check_git_access(
         None => return Err(GitAuthError::AuthRequired),
     };
 
+    // A private repo the caller cannot read must look exactly like a missing repo,
+    // otherwise 403-vs-404 reveals which private repos exist.
+    if let Some(r) = repo.filter(|r| !r.public) {
+        let scope_ok = git_auth
+            .token
+            .as_ref()
+            .filter(|t| t.is_scoped())
+            .is_none_or(|t| t.scope_allows(&r.id, Permission::REPO_READ));
+        let can_read = scope_ok
+            && check_repo_permission(state.store.as_ref(), principal, r, Permission::REPO_READ)
+                .map_err(|_| GitAuthError::InternalError)?;
+        if !can_read {
+            return Err(GitAuthError::RepoNotFound);
+        }
+    }
+
     if let Some(token) = git_auth.token.as_ref().filter(|t| t.is_scoped()) {
         let required = if is_write {
             Permission::REPO_WRITE

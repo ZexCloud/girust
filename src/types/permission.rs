@@ -65,6 +65,30 @@ impl Permission {
         Permission(result)
     }
 
+    /// Expands a DENY bitmask upwards: denying a level also denies every level above it
+    /// (read => write => admin, for both repo and namespace permissions).
+    /// Without this, `allow: write, deny: read` would leave write granted without read.
+    #[must_use]
+    pub fn expand_denied(self) -> Permission {
+        let mut result = self.0;
+
+        if self.has(Self::REPO_READ) {
+            result |= Self::REPO_WRITE.0;
+        }
+        if Permission(result).has(Self::REPO_WRITE) {
+            result |= Self::REPO_ADMIN.0;
+        }
+
+        if self.has(Self::NAMESPACE_READ) {
+            result |= Self::NAMESPACE_WRITE.0;
+        }
+        if Permission(result).has(Self::NAMESPACE_WRITE) {
+            result |= Self::NAMESPACE_ADMIN.0;
+        }
+
+        Permission(result)
+    }
+
     /// Returns the default permissions for simple token creation:
     /// namespace:write + repo:admin (which implies namespace:read, repo:read, repo:write).
     #[must_use]
@@ -169,6 +193,24 @@ mod tests {
         assert!(expanded.has(Permission::REPO_ADMIN));
         assert!(expanded.has(Permission::REPO_WRITE));
         assert!(expanded.has(Permission::REPO_READ));
+    }
+
+    #[test]
+    fn test_expand_denied_goes_upwards() {
+        let d = Permission::REPO_READ.expand_denied();
+        assert!(d.has(Permission::REPO_READ));
+        assert!(d.has(Permission::REPO_WRITE));
+        assert!(d.has(Permission::REPO_ADMIN));
+        assert!(!d.has(Permission::NAMESPACE_READ));
+
+        let d = Permission::REPO_WRITE.expand_denied();
+        assert!(!d.has(Permission::REPO_READ));
+        assert!(d.has(Permission::REPO_WRITE));
+        assert!(d.has(Permission::REPO_ADMIN));
+
+        let d = Permission::NAMESPACE_READ.expand_denied();
+        assert!(d.has(Permission::NAMESPACE_WRITE) && d.has(Permission::NAMESPACE_ADMIN));
+        assert!(!d.has(Permission::REPO_READ));
     }
 
     #[test]

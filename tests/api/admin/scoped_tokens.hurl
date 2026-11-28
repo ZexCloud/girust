@@ -115,13 +115,15 @@ HTTP 200
 GET {{base_url}}/git/{{principal_ns_name}}/{{other_repo_name}}/info/refs?service=git-upload-pack
 [BasicAuth]
 x-token: {{write_token}}
-HTTP 403
+# private repos outside the token's scope look like missing repos (no existence leak)
+HTTP 404
 
 # Write-scoped token cannot push to a different repo
 GET {{base_url}}/git/{{principal_ns_name}}/{{other_repo_name}}/info/refs?service=git-receive-pack
 [BasicAuth]
 x-token: {{write_token}}
-HTTP 403
+# private repos outside the token's scope look like missing repos (no existence leak)
+HTTP 404
 
 # Read-scoped token can fetch its repo
 GET {{base_url}}/git/{{principal_ns_name}}/{{repo_name}}/info/refs?service=git-upload-pack
@@ -276,7 +278,8 @@ HTTP 204
 GET {{base_url}}/git/scoped-outsider-{{test_suffix}}/outsider-repo/info/refs?service=git-upload-pack
 [BasicAuth]
 x-token: {{outsider_read_token}}
-HTTP 403
+# no read access left => the private repo looks missing
+HTTP 404
 
 # Deleting a repo deletes the tokens scoped to it
 POST {{base_url}}/api/v1/admin/principals/{{principal_id}}/tokens
