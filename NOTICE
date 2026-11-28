@@ -19,6 +19,11 @@ Update to PORTED/COPIED (with commit hash of the source) when code actually land
 | josh-project/josh   | josh-gix-ext/src/merge.rs                   | MIT               | PR merge via gix-merge                      | PLANNED |
 | KwaminaWhyte/rivetr | CI/CD worker (last phase)                   | MIT               | Reference only                              | IDEA    |
 
+Dependencies worth recording (checked on 2026-11-28; `cargo deny` still to be added):
+- russh 0.65.4 (SSH server, Apache-2.0) and its ssh-key 0.7 / rand 0.10; ssh-key 0.6 (Apache-2.0 OR MIT) for key parsing.
+  Apache-2.0 is compatible with MIT now and with GPLv3/AGPLv3 if the project moves there (one-way).
+- Reference ideas only (no code copied): hydroid7/gitenator's SSH exec handling.
+
 Rules
 - NEVER copy from repos with no licence (my_git, giraffe, paper-git, Axosoft/git-rs).
 - MPL-2.0 files keep their header and stay MPL-2.0 per file.

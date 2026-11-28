@@ -1,0 +1,628 @@
+//! Git over SSH, driven by the real OpenSSH client and git.
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use common::TestServer;
+use reqwest::{Client, StatusCode};
+use serde_json::{Value, json};
+
+const PASSWORD: &str = "correct horse battery";
+
+struct Env {
+    server: TestServer,
+    client: Client,
+    keys: tempfile::TempDir,
+    port: u16,
+}
+
+struct User {
+    token: String,
+    key: PathBuf,
+    principal_id: String,
+    user_id: String,
+}
+
+impl Env {
+    async fn new() -> Self {
+        let server = TestServer::start_with_ssh().await;
+        let port = server.ssh_port.expect("ssh port");
+        Self {
+            server,
+            client: Client::new(),
+            keys: tempfile::tempdir().unwrap(),
+            port,
+        }
+    }
+
+    fn base(&self) -> &str {
+        &self.server.base_url
+    }
+
+    fn keygen(&self, name: &str) -> PathBuf {
+        let path = self.keys.path().join(name);
+        let st = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        path
+    }
+
+    /// Creates an account with a login token and one registered SSH key.
+    async fn user(&self, name: &str) -> User {
+        let r: Value = self
+            .client
+            .post(format!("{}/api/v1/admin/users", self.base()))
+            .bearer_auth(&self.server.admin_token)
+            .json(&json!({"username": name, "email": format!("{name}@example.org"), "password": PASSWORD}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let principal_id = r["data"]["principal_id"].as_str().unwrap().to_string();
+        let user_id = r["data"]["id"].as_str().unwrap().to_string();
+
+        let r: Value = self
+            .client
+            .post(format!("{}/api/v1/auth/login", self.base()))
+            .json(&json!({"login": name, "password": PASSWORD}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let token = r["data"]["token"].as_str().unwrap().to_string();
+
+        let key = self.keygen(&format!("{name}_key"));
+        let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        let st = self
+            .client
+            .post(format!("{}/api/v1/user/keys", self.base()))
+            .bearer_auth(&token)
+            .json(&json!({"key": public}))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(st, StatusCode::CREATED);
+        User {
+            token,
+            key,
+            principal_id,
+            user_id,
+        }
+    }
+
+    fn ssh_command(&self, key: &Path) -> String {
+        format!(
+            "ssh -i {} -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+             -o BatchMode=yes -o LogLevel=ERROR -p {}",
+            key.display(),
+            self.port
+        )
+    }
+
+    fn url(&self, ns: &str, repo: &str) -> String {
+        format!("ssh://git@127.0.0.1:{}/{ns}/{repo}.git", self.port)
+    }
+
+    fn git(&self, key: &Path, dir: &Path, args: &[&str]) -> Output {
+        Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_SSH_COMMAND", self.ssh_command(key))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap()
+    }
+
+    fn ssh(&self, key: &Path, user: &str, remote_command: &[&str]) -> Output {
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "{} {user}@127.0.0.1 {}",
+                self.ssh_command(key),
+                remote_command.join(" ")
+            ))
+            .output()
+            .unwrap()
+    }
+
+    async fn admin(&self, method: reqwest::Method, path: &str, body: Value) -> StatusCode {
+        self.client
+            .request(method, format!("{}{path}", self.base()))
+            .bearer_auth(&self.server.admin_token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+}
+
+fn ok(out: &Output, what: &str) {
+    assert!(
+        out.status.success(),
+        "{what} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn local_repo(dir: &Path, size: usize) {
+    let run = |args: &[&str]| {
+        let o = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    };
+    run(&["init", "-q", "-b", "main"]);
+    let mut x: u64 = 0x9E3779B97F4A7C15;
+    let data: Vec<u8> = (0..size)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect();
+    std::fs::write(dir.join("blob.bin"), data).unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "c"]);
+}
+
+#[tokio::test]
+async fn push_to_create_clone_and_large_push_over_ssh() {
+    let env = Env::new().await;
+    let alice = env.user("alice").await;
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    local_repo(&src, 12 * 1024 * 1024); // far above any HTTP-style body limit
+
+    // the repository does not exist yet: the first push creates it
+    ok(
+        &env.git(
+            &alice.key,
+            &src,
+            &["push", &env.url("alice", "proj"), "main"],
+        ),
+        "push over ssh",
+    );
+
+    let dst = work.path().join("dst");
+    ok(
+        &env.git(
+            &alice.key,
+            work.path(),
+            &["clone", "-q", &env.url("alice", "proj"), "dst"],
+        ),
+        "clone over ssh",
+    );
+    assert_eq!(
+        std::fs::read(src.join("blob.bin")).unwrap(),
+        std::fs::read(dst.join("blob.bin")).unwrap(),
+        "cloned content differs from what was pushed"
+    );
+
+    // it is the same repository the HTTP side serves
+    let host = env.base().trim_start_matches("http://");
+    let http_url = format!("http://x-token:{}@{host}/git/alice/proj", alice.token);
+    let out = Command::new("git")
+        .current_dir(work.path())
+        .args(["clone", "-q", &http_url, "viahttp"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .unwrap();
+    ok(&out, "clone the same repo over http");
+    assert!(work.path().join("viahttp/blob.bin").exists());
+
+    // bookkeeping after a push: last_push_at is set and the repo shows up in the API
+    let repos: Value = env
+        .client
+        .get(format!("{}/api/v1/repos", env.base()))
+        .bearer_auth(&alice.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let repo = &repos["data"][0];
+    assert_eq!(repo["name"], "proj");
+    assert!(repo["last_push_at"].is_string(), "{repo}");
+    assert!(repo["size_bytes"].as_i64().unwrap() > 1_000_000);
+}
+
+#[tokio::test]
+async fn protocol_v2_works_over_ssh() {
+    let env = Env::new().await;
+    let alice = env.user("alice").await;
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    local_repo(&src, 1000);
+    ok(
+        &env.git(&alice.key, &src, &["push", &env.url("alice", "v2"), "main"]),
+        "push",
+    );
+
+    let out = Command::new("git")
+        .current_dir(work.path())
+        .args([
+            "-c",
+            "protocol.version=2",
+            "clone",
+            "-q",
+            &env.url("alice", "v2"),
+            "c",
+        ])
+        .env("GIT_SSH_COMMAND", env.ssh_command(&alice.key))
+        .env("GIT_TRACE_PACKET", "1")
+        .output()
+        .unwrap();
+    ok(&out, "v2 clone");
+    assert!(
+        stderr(&out).contains("version 2"),
+        "clone did not negotiate protocol v2"
+    );
+}
+
+#[tokio::test]
+async fn unknown_keys_and_wrong_login_names_are_rejected() {
+    let env = Env::new().await;
+    let alice = env.user("alice").await;
+    let stranger = env.keygen("stranger"); // never registered
+    let work = tempfile::tempdir().unwrap();
+
+    let out = env.git(
+        &stranger,
+        work.path(),
+        &["ls-remote", &env.url("alice", "x")],
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("Permission denied"),
+        "{}",
+        stderr(&out)
+    );
+
+    // right key, wrong login name
+    let out = env.ssh(&alice.key, "root", &["git-upload-pack", "'alice/x'"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Permission denied"));
+}
+
+#[tokio::test]
+async fn access_control_matches_http() {
+    let env = Env::new().await;
+    let alice = env.user("alice").await;
+    let bob = env.user("bob").await;
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    local_repo(&src, 1000);
+
+    // alice creates a private and a public repo
+    ok(
+        &env.git(
+            &alice.key,
+            &src,
+            &["push", &env.url("alice", "secret"), "main"],
+        ),
+        "push secret",
+    );
+    ok(
+        &env.git(
+            &alice.key,
+            &src,
+            &["push", &env.url("alice", "open"), "main"],
+        ),
+        "push open",
+    );
+    let repos: Value = env
+        .client
+        .get(format!("{}/api/v1/repos", env.base()))
+        .bearer_auth(&alice.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id_of = |name: &str| {
+        repos["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (secret_id, open_id) = (id_of("secret"), id_of("open"));
+    let st = env
+        .client
+        .patch(format!("{}/api/v1/repos/{open_id}", env.base()))
+        .bearer_auth(&alice.token)
+        .json(&json!({"public": true}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(st, StatusCode::OK);
+
+    // bob: a private repo he cannot read looks exactly like a missing one
+    let hidden = env.git(
+        &bob.key,
+        work.path(),
+        &["ls-remote", &env.url("alice", "secret")],
+    );
+    let missing = env.git(
+        &bob.key,
+        work.path(),
+        &["ls-remote", &env.url("alice", "nope")],
+    );
+    assert!(!hidden.status.success() && !missing.status.success());
+    assert!(
+        stderr(&hidden).contains("Repository not found"),
+        "{}",
+        stderr(&hidden)
+    );
+    assert!(
+        stderr(&missing).contains("Repository not found"),
+        "{}",
+        stderr(&missing)
+    );
+
+    // ... but he can read the public one, and still cannot push to it
+    ok(
+        &env.git(
+            &bob.key,
+            work.path(),
+            &["ls-remote", &env.url("alice", "open")],
+        ),
+        "bob reads public repo",
+    );
+    let push = env.git(
+        &bob.key,
+        &src,
+        &["push", &env.url("alice", "open"), "main:bob"],
+    );
+    assert!(!push.status.success());
+    assert!(
+        stderr(&push).contains("Permission denied"),
+        "{}",
+        stderr(&push)
+    );
+
+    // and he cannot create repos in alice's namespace
+    let push = env.git(
+        &bob.key,
+        &src,
+        &["push", &env.url("alice", "brandnew"), "main"],
+    );
+    assert!(!push.status.success());
+
+    // read grant: bob can clone the private repo, still cannot push
+    let grant_path = format!("/api/v1/admin/principals/{}/repo-grants", bob.principal_id);
+    let grant = |allow: Value| {
+        env.admin(
+            reqwest::Method::POST,
+            &grant_path,
+            json!({"repo_id": secret_id, "allow": allow}),
+        )
+    };
+    assert_eq!(grant(json!(["repo:read"])).await, StatusCode::OK);
+    ok(
+        &env.git(
+            &bob.key,
+            work.path(),
+            &["clone", "-q", &env.url("alice", "secret"), "bobs"],
+        ),
+        "clone with grant",
+    );
+    assert!(
+        !env.git(
+            &bob.key,
+            &src,
+            &["push", &env.url("alice", "secret"), "main:bob"]
+        )
+        .status
+        .success()
+    );
+
+    // write grant: now he can push
+    assert_eq!(grant(json!(["repo:write"])).await, StatusCode::OK);
+    ok(
+        &env.git(
+            &bob.key,
+            &src,
+            &["push", &env.url("alice", "secret"), "main:bob"],
+        ),
+        "push with write grant",
+    );
+
+    // allow write + deny read: nothing works (same rule as HTTP)
+    let path = format!("/api/v1/admin/principals/{}/repo-grants", bob.principal_id);
+    let st = env
+        .admin(
+            reqwest::Method::POST,
+            &path,
+            json!({"repo_id": secret_id, "allow": ["repo:write"], "deny": ["repo:read"]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        !env.git(
+            &bob.key,
+            &src,
+            &["push", &env.url("alice", "secret"), "main:bob2"]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !env.git(
+            &bob.key,
+            work.path(),
+            &["ls-remote", &env.url("alice", "secret")]
+        )
+        .status
+        .success()
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_key_or_disabling_the_account_revokes_ssh_access() {
+    let env = Env::new().await;
+    let alice = env.user("alice").await;
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    local_repo(&src, 1000);
+    ok(
+        &env.git(&alice.key, &src, &["push", &env.url("alice", "r"), "main"]),
+        "push",
+    );
+
+    // a second key, registered then deleted
+    let second = env.keygen("second");
+    let public = std::fs::read_to_string(second.with_extension("pub")).unwrap();
+    let added: Value = env
+        .client
+        .post(format!("{}/api/v1/user/keys", env.base()))
+        .bearer_auth(&alice.token)
+        .json(&json!({"key": public}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key_id = added["data"]["id"].as_str().unwrap().to_string();
+    ok(
+        &env.git(&second, work.path(), &["ls-remote", &env.url("alice", "r")]),
+        "second key works",
+    );
+    let st = env
+        .client
+        .delete(format!("{}/api/v1/user/keys/{key_id}", env.base()))
+        .bearer_auth(&alice.token)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert!(
+        !env.git(&second, work.path(), &["ls-remote", &env.url("alice", "r")])
+            .status
+            .success()
+    );
+    ok(
+        &env.git(
+            &alice.key,
+            work.path(),
+            &["ls-remote", &env.url("alice", "r")],
+        ),
+        "first key unaffected",
+    );
+
+    // disabling the account stops SSH too, even though its keys are still registered
+    let st = env
+        .admin(
+            reqwest::Method::PATCH,
+            &format!("/api/v1/admin/users/{}", alice.user_id),
+            json!({"is_active": false}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        !env.git(
+            &alice.key,
+            work.path(),
+            &["ls-remote", &env.url("alice", "r")]
+        )
+        .status
+        .success()
+    );
+    let st = env
+        .admin(
+            reqwest::Method::PATCH,
+            &format!("/api/v1/admin/users/{}", alice.user_id),
+            json!({"is_active": true}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    ok(
+        &env.git(
+            &alice.key,
+            work.path(),
+            &["ls-remote", &env.url("alice", "r")],
+        ),
+        "re-enabled",
+    );
+}
+
+#[tokio::test]
+async fn only_git_commands_and_never_a_shell() {
+    let env = Env::new().await;
+    let alice = env.user("alice").await;
+
+    // an arbitrary command is refused and nothing runs
+    let marker = env.keys.path().join("pwned");
+    let out = env.ssh(
+        &alice.key,
+        "git",
+        &[&format!("\"touch {}\"", marker.display())],
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("Only git-upload-pack and git-receive-pack"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!marker.exists(), "the command must not have been executed");
+
+    // shell metacharacters inside an otherwise valid git command are refused too
+    let out = env.ssh(
+        &alice.key,
+        "git",
+        &[&format!(
+            "\"git-upload-pack 'alice/x.git'; touch {}\"",
+            marker.display()
+        )],
+    );
+    assert!(!out.status.success());
+    assert!(!marker.exists());
+
+    // no interactive shell: a greeting, then the session ends
+    let out = env.ssh(&alice.key, "git", &[]);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &stderr(&out);
+    assert!(text.contains("does not provide shell access"), "{text}");
+}

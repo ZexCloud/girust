@@ -29,6 +29,12 @@ pub struct ServerConfig {
     /// Used for generating LFS action URLs. If not set, URLs are derived from request headers.
     #[serde(default)]
     pub public_base_url: Option<String>,
+    /// Port for the SSH git server. SSH is disabled when this is not set.
+    #[serde(default)]
+    pub ssh_port: Option<u16>,
+    /// Address the SSH server binds to (defaults to `host`).
+    #[serde(default)]
+    pub ssh_host: Option<String>,
 }
 
 /// CLI overrides that can be applied on top of a config file.
@@ -38,6 +44,8 @@ pub struct ServerConfigOverrides {
     pub port: Option<u16>,
     pub data_dir: Option<PathBuf>,
     pub public_base_url: Option<String>,
+    pub ssh_port: Option<u16>,
+    pub ssh_host: Option<String>,
 }
 
 impl ServerConfig {
@@ -46,6 +54,21 @@ impl ServerConfig {
 
     pub fn socket_addr(&self) -> Result<SocketAddr, std::net::AddrParseError> {
         format!("{}:{}", self.host, self.port).parse()
+    }
+
+    /// Address of the SSH server, or `None` if SSH is disabled.
+    pub fn ssh_socket_addr(&self) -> Result<Option<SocketAddr>, std::net::AddrParseError> {
+        let Some(port) = self.ssh_port else {
+            return Ok(None);
+        };
+        let host = self.ssh_host.as_deref().unwrap_or(&self.host);
+        format!("{host}:{port}").parse().map(Some)
+    }
+
+    /// Where the SSH host key is stored.
+    #[must_use]
+    pub fn ssh_host_key_path(&self) -> PathBuf {
+        self.data_dir.join("ssh").join("ssh_host_ed25519_key")
     }
 
     #[must_use]
@@ -98,6 +121,12 @@ impl ServerConfig {
         if overrides.public_base_url.is_some() {
             config.public_base_url = overrides.public_base_url;
         }
+        if overrides.ssh_port.is_some() {
+            config.ssh_port = overrides.ssh_port;
+        }
+        if overrides.ssh_host.is_some() {
+            config.ssh_host = overrides.ssh_host;
+        }
 
         Ok(config)
     }
@@ -110,6 +139,8 @@ impl Default for ServerConfig {
             port: default_port(),
             data_dir: default_data_dir(),
             public_base_url: None,
+            ssh_port: None,
+            ssh_host: None,
         }
     }
 }

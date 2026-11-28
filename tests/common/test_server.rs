@@ -8,6 +8,8 @@ pub struct TestServer {
     pub temp_dir: TempDir,
     pub base_url: String,
     pub admin_token: String,
+    /// Port of the SSH git server, if it was started with one.
+    pub ssh_port: Option<u16>,
     server_process: Option<Child>,
 }
 
@@ -28,6 +30,15 @@ impl TestServer {
 
     /// Starts a server with extra environment variables (e.g. git limits).
     pub async fn start_with_env(env: &[(&str, &str)]) -> Self {
+        Self::start_with_options(env, false).await
+    }
+
+    /// Starts a server that also listens for SSH on a free port (`ssh_port`).
+    pub async fn start_with_ssh() -> Self {
+        Self::start_with_options(&[], true).await
+    }
+
+    pub async fn start_with_options(env: &[(&str, &str)], ssh: bool) -> Self {
         LazyLock::force(&BUILD_RELEASE);
 
         let temp_dir = TempDir::new().expect("create temp dir");
@@ -56,12 +67,23 @@ impl TestServer {
         drop(listener);
 
         let base_url = format!("http://127.0.0.1:{}", port);
+        let ssh_port = ssh.then(|| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let p = l.local_addr().expect("local addr").port();
+            drop(l);
+            p
+        });
 
         let server_process = Command::new(&binary)
             .args(["serve", "--data-dir"])
             .arg(data_dir)
             .args(["--host", "127.0.0.1", "--port"])
             .arg(port.to_string())
+            .args(
+                ssh_port
+                    .iter()
+                    .flat_map(|p| ["--ssh-port".to_string(), p.to_string()]),
+            )
             .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -69,13 +91,30 @@ impl TestServer {
             .expect("start server");
 
         Self::wait_for_ready(&base_url).await;
+        if let Some(p) = ssh_port {
+            Self::wait_for_port(p).await;
+        }
 
         Self {
             temp_dir,
             base_url,
             admin_token,
+            ssh_port,
             server_process: Some(server_process),
         }
+    }
+
+    async fn wait_for_port(port: u16) {
+        for _ in 0..100 {
+            if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_ok()
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("SSH port {port} did not open");
     }
 
     async fn wait_for_ready(base_url: &str) {

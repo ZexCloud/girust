@@ -16,6 +16,7 @@ Third-party code and ideas used in the project are listed in [NOTICE](NOTICE).
 ## What works now
 
 - Git over HTTP: clone, fetch, push (streamed, with a configurable size limit), protocol v2, push-to-create
+- Git over SSH (opt-in with `--ssh-port`): public-key auth against keys registered through the API, same permissions as HTTP
 - Git LFS
 - Namespaces (personal and shared), nestable folders, repo tags
 - User accounts with password login (argon2id), sessions, lockout; API tokens (SHA-256 stored, optionally scoped to one repository) and allow/deny permission bits
@@ -32,6 +33,10 @@ cargo build --release
 ./target/release/girust admin init --data-dir ./data --non-interactive   # prints an admin token once
 ./target/release/girust serve --data-dir ./data --port 8080
 ```
+
+SSH is off unless you pass `--ssh-port` (and optionally `--ssh-host`); clone with
+`git clone ssh://git@<host>:<port>/<namespace>/<repo>.git`. The login name is always `git`; add your public key via
+`POST /api/v1/user/keys`. The host key is generated on first start in `<data-dir>/ssh/`.
 
 Requires a recent stable Rust toolchain and the `git` binary on `PATH` (girust runs `git upload-pack` /
 `git receive-pack` for the wire protocol).

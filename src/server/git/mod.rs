@@ -1,5 +1,5 @@
 pub mod auth;
-mod handlers;
+pub(crate) mod handlers;
 pub mod process;
 
 use std::sync::Arc;

@@ -60,7 +60,7 @@ impl GitLimits {
 /// The child never inherits the server's environment (which may hold secrets); only a
 /// fixed allowlist is passed, system/global git config is ignored, and the child is
 /// killed if its future is dropped (timeout, client disconnect).
-fn git_command(service: GitService, git_protocol: Option<&str>) -> Command {
+pub(crate) fn git_command(service: GitService, git_protocol: Option<&str>) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg(service.subcommand());
     cmd.env_clear();
@@ -80,7 +80,7 @@ fn git_command(service: GitService, git_protocol: Option<&str>) -> Command {
 }
 
 /// `Git-Protocol` header values look like `version=2` (colon-separated key=value pairs).
-fn is_safe_git_protocol(value: &str) -> bool {
+pub(crate) fn is_safe_git_protocol(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value

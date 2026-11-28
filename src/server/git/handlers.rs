@@ -353,11 +353,12 @@ pub async fn git_receive_pack(
     }
 }
 
-async fn create_repo_for_push(
+/// Creates the database record for a repository created by a first push (HTTP or SSH).
+pub(crate) async fn create_repo_record(
     state: &Arc<AppState>,
     namespace_id: &str,
     repo_name: &str,
-) -> Result<Repo, Response> {
+) -> Result<Repo, crate::error::Error> {
     let now = Utc::now();
     let repo = Repo {
         id: Uuid::new_v4().to_string(),
@@ -372,14 +373,23 @@ async fn create_repo_for_push(
         updated_at: now,
     };
 
-    state.store.create_repo(&repo).await.map_err(|e| {
-        warn!("Failed to create repo: {e}");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to create repository",
-        )
-            .into_response()
-    })?;
-
+    state.store.create_repo(&repo).await?;
     Ok(repo)
+}
+
+async fn create_repo_for_push(
+    state: &Arc<AppState>,
+    namespace_id: &str,
+    repo_name: &str,
+) -> Result<Repo, Response> {
+    create_repo_record(state, namespace_id, repo_name)
+        .await
+        .map_err(|e| {
+            warn!("Failed to create repo: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to create repository",
+            )
+                .into_response()
+        })
 }

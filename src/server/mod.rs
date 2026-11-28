@@ -2,7 +2,7 @@ pub mod accounts;
 mod admin;
 pub mod content;
 pub mod dto;
-mod git;
+pub mod git;
 mod lfs;
 pub mod response;
 mod router;

@@ -92,6 +92,14 @@ enum Commands {
         /// Used for generating LFS action URLs. If not set, URLs are derived from request headers.
         #[arg(long)]
         public_base_url: Option<String>,
+
+        /// Port for the SSH git server (SSH is disabled unless this is set)
+        #[arg(long)]
+        ssh_port: Option<u16>,
+
+        /// Address for the SSH server to bind to (default: same as --host)
+        #[arg(long)]
+        ssh_host: Option<String>,
     },
 
     /// Authentication commands
@@ -380,12 +388,16 @@ fn main() -> anyhow::Result<()> {
             port,
             data_dir,
             public_base_url,
+            ssh_port,
+            ssh_host,
         } => {
             let overrides = ServerConfigOverrides {
                 host,
                 port,
                 data_dir: data_dir.map(Into::into),
                 public_base_url,
+                ssh_port,
+                ssh_host,
             };
             let config_path = config.as_ref().map(std::path::Path::new);
             let server_config = ServerConfig::load_with_overrides(config_path, overrides)?;
@@ -529,13 +541,38 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
         config.public_base_url.clone(),
     ));
 
-    let app = create_router(state);
+    let app = create_router(Arc::clone(&state));
     let addr = config.socket_addr()?;
 
     info!("Starting server on {}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    let http = async move {
+        axum::serve(listener, app)
+            .await
+            .map_err(anyhow::Error::from)
+    };
 
-    Ok(())
+    // SSH is opt-in. If it is enabled but fails (e.g. the port is taken) the whole server
+    // stops with an error instead of silently running without it.
+    let ssh = async {
+        match config.ssh_socket_addr()? {
+            Some(addr) => {
+                girust::ssh::serve(
+                    state,
+                    girust::ssh::SshConfig {
+                        addr,
+                        host_key_path: config.ssh_host_key_path(),
+                    },
+                )
+                .await
+            }
+            None => std::future::pending().await,
+        }
+    };
+
+    tokio::select! {
+        r = http => r,
+        r = ssh => r,
+    }
 }

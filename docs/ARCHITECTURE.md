@@ -353,3 +353,25 @@ Differs from the plan in §7 because there is no web UI: **no cookie sessions, C
 
 | (this) | Accounts and login API: argon2id passwords, login/logout, `/user`, password change, sessions list/revoke, admin user create/list/get/update, lockout, disable; OpenAPI entries | 11 integration tests (`tests/accounts.rs`, real server), 6 password unit tests, 6 store tests, openapi parse/`$ref` test; full suite green: 62 lib, 11 accounts, hurl 251/251, 38 + 8 CLI, 6 git_http, 2 openapi |
 | (ssh keys) | SSH key management: `GET/POST /user/keys`, `GET/DELETE /user/keys/{id}`. Parser (`auth/ssh.rs`, `ssh-key` crate) accepts one OpenSSH public key line; refuses private keys, option prefixes, multi-line input, DSA, RSA < 2048 bits; stores `<type> <base64>` without the comment; 50 keys max per user; other users' keys answer 404 | parser fingerprints equal `ssh-keygen -lf -E sha256` for ed25519, ECDSA and RSA (fixtures in `tests/fixtures/ssh`, public keys only); 6 parser unit tests, 3 integration tests (lifecycle, rejections/isolation, 50-key cap using real `ssh-keygen` keys) |
+
+## 14. SSH server - design as built
+`src/ssh/` (russh 0.65). Opt-in: `serve --ssh-port N [--ssh-host H]` (or `ssh_port`/`ssh_host` in server.toml). If SSH is enabled and fails
+(e.g. port taken) the whole server stops with an error rather than running without it.
+- **Auth:** public key only, login name must be `git`; the key is found by SHA-256 fingerprint in `ssh_keys`, which gives user and principal;
+  inactive users and expired keys are refused; unknown keys are turned away at the *offer* step (before the signature round trip).
+- **Authorization:** identical to HTTP: the same `check_git_access` (deny is downward-closed, a private repo you cannot read is "Repository not found"),
+  push-to-create for writers of the namespace. Scoped (repo-only) deploy keys are NOT implemented yet.
+- **Command handling:** only `git-upload-pack` / `git-receive-pack` with one path argument, parsed strictly (`ssh/command.rs`); anything with quotes,
+  backslashes, `$`, backticks, whitespace, extra arguments or `..` is refused. **No shell is ever spawned**; `git <service> <path>` is run directly with
+  the scrubbed environment from M0, and the path comes from the database row (namespace id + repo name), never from client text. Shell requests get a
+  greeting and are closed; pty and subsystem requests are refused.
+- **Limits:** same push size cap and timeout as HTTP (`GIRUST_MAX_PUSH_BYTES`, `GIRUST_GIT_TIMEOUT_SECS`), 64 concurrent git sessions, one session channel
+  per connection, 6 auth attempts, 10-minute inactivity timeout, 30 s keepalive.
+- **Host key:** ed25519, generated on first start at `<data-dir>/ssh/ssh_host_ed25519_key` (mode 0600), reused afterwards; a corrupt key file is an error,
+  never silently replaced. Its fingerprint is logged at start-up.
+
+| (ssh server) | SSH git server (see this section) plus `--ssh-port/--ssh-host` | 12 unit tests (strict command parser incl. shell-injection cases, host key persistence/permissions); 6 integration tests with the **real OpenSSH client**: push-to-create + clone + 12 MB push, same repo visible over HTTP, protocol v2 negotiated, unknown key and wrong login name refused, access control incl. read/write/deny grants and private-repo hiding, key deletion and account disable revoke access, arbitrary/injected commands refused and nothing executed, no shell. Whole suite green: 74 lib, 14 accounts, hurl 251/251, 38 + 8 CLI, 6 git_http, 2 openapi, 6 ssh |
+
+Not verified / not done for SSH: key *expiry* (no API sets `expires_at`, the check in `identify` is untested), the 64-session cap, the timeout path, a push over the size
+limit via SSH, OpenSSH certificates (refused by default), Windows (the server code has no unix-only parts except the host-key file mode, which is set only on unix, but I
+only ran it on Linux), and rate limiting beyond russh's own auth-attempt limit.
