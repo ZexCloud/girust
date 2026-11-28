@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS principal_repo_grants (
 -- Tokens are auth credentials; non-admin tokens must belong to a principal
 CREATE TABLE IF NOT EXISTS tokens (
     id TEXT PRIMARY KEY,
-    token_hash TEXT NOT NULL,          -- argon2id hash with embedded salt
+    token_hash TEXT NOT NULL,          -- "sha256$<hex>" (legacy rows: argon2id PHC string)
     token_lookup TEXT NOT NULL,        -- first 8 chars of ID for fast lookup
     is_admin INTEGER NOT NULL DEFAULT 0,  -- admin tokens only access /api/v1/admin/* routes
 
