@@ -10,7 +10,7 @@ use std::path::Path;
 use assert_cmd::Command;
 use assert_fs::TempDir;
 use chrono::Utc;
-use girust::store::{SqliteStore, Store};
+use girust::store::{BlockingStore, SqliteStore};
 use girust::types::Repo;
 use predicates::prelude::*;
 use serde_json::Value;

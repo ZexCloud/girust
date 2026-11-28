@@ -83,12 +83,14 @@ async fn resolve_git_context(
     let namespace = state
         .store
         .get_namespace_by_name(&params.namespace.to_lowercase())
+        .await
         .map_err(|_| GitAuthError::InternalError)?
         .ok_or(GitAuthError::NamespaceNotFound)?;
 
     let repo = state
         .store
         .get_repo(&namespace.id, &repo_name)
+        .await
         .map_err(|_| GitAuthError::InternalError)?;
 
     Ok(GitContext {
@@ -161,7 +163,9 @@ pub async fn info_refs(
         &ctx.namespace,
         ctx.repo.as_ref(),
         is_write,
-    ) {
+    )
+    .await
+    {
         return git_error_response(e);
     }
 
@@ -235,7 +239,9 @@ pub async fn git_upload_pack(
         None => return git_error_response(GitAuthError::RepoNotFound),
     };
 
-    if let Err(e) = check_git_access(&state, &ctx.git_auth, &ctx.namespace, Some(&repo), false) {
+    if let Err(e) =
+        check_git_access(&state, &ctx.git_auth, &ctx.namespace, Some(&repo), false).await
+    {
         return git_error_response(e);
     }
 
@@ -283,7 +289,9 @@ pub async fn git_receive_pack(
         &ctx.namespace,
         ctx.repo.as_ref(),
         true,
-    ) {
+    )
+    .await
+    {
         return git_error_response(e);
     }
 
@@ -327,11 +335,11 @@ pub async fn git_receive_pack(
             if !ok {
                 return;
             }
-            if let Err(e) = after_state.store.update_repo_last_push(&repo_id) {
+            if let Err(e) = after_state.store.update_repo_last_push(&repo_id).await {
                 warn!("Failed to update last_push_at: {e}");
             }
             if let Ok(size) = calculate_repo_size(&after_path).await {
-                if let Err(e) = after_state.store.update_repo_size(&repo_id, size) {
+                if let Err(e) = after_state.store.update_repo_size(&repo_id, size).await {
                     warn!("Failed to update repo size: {e}");
                 }
             }
@@ -364,7 +372,7 @@ async fn create_repo_for_push(
         updated_at: now,
     };
 
-    state.store.create_repo(&repo).map_err(|e| {
+    state.store.create_repo(&repo).await.map_err(|e| {
         warn!("Failed to create repo: {e}");
         (
             StatusCode::INTERNAL_SERVER_ERROR,

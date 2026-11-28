@@ -125,6 +125,7 @@ impl FromRequestParts<Arc<AppState>> for RequirePrincipal {
         let principal = state
             .store
             .get_principal(principal_id)
+            .await
             .map_err(|_| AuthError::InternalError)?
             .ok_or(AuthError::NotPrincipal)?;
 
@@ -149,13 +150,15 @@ async fn extract_and_validate_token(
         })?
         .ok_or(AuthError::MissingAuth)?;
 
-    let validated = validate_token(state, &raw_token, true).map_err(|e| match e {
-        TokenValidationError::InvalidScheme => AuthError::InvalidScheme,
-        TokenValidationError::InvalidToken => AuthError::InvalidToken,
-        TokenValidationError::TokenExpired => AuthError::TokenExpired,
-        TokenValidationError::AdminTokenNotAllowed => AuthError::NotAdmin, // unreachable since allow_admin=true
-        TokenValidationError::InternalError => AuthError::InternalError,
-    })?;
+    let validated = validate_token(state, &raw_token, true)
+        .await
+        .map_err(|e| match e {
+            TokenValidationError::InvalidScheme => AuthError::InvalidScheme,
+            TokenValidationError::InvalidToken => AuthError::InvalidToken,
+            TokenValidationError::TokenExpired => AuthError::TokenExpired,
+            TokenValidationError::AdminTokenNotAllowed => AuthError::NotAdmin, // unreachable since allow_admin=true
+            TokenValidationError::InternalError => AuthError::InternalError,
+        })?;
 
     if validated.token.is_scoped() {
         return Err(AuthError::ScopedTokenNotAllowed);

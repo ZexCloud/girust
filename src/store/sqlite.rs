@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::Store;
+use super::BlockingStore;
 use crate::error::{Error, Result};
 use crate::types::*;
 
@@ -69,7 +69,7 @@ fn row_to_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<Token> {
     })
 }
 
-impl Store for SqliteStore {
+impl BlockingStore for SqliteStore {
     fn initialize(&self) -> Result<()> {
         self.initialize_with_extensions(&[])
     }

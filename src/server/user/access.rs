@@ -4,7 +4,7 @@ use crate::types::{Permission, Principal, Repo};
 
 /// Returns true if principal has the required permission for a namespace.
 /// Primary namespace owners have full access.
-pub fn check_namespace_permission(
+pub async fn check_namespace_permission(
     store: &dyn Store,
     principal: &Principal,
     namespace_id: &str,
@@ -16,6 +16,7 @@ pub fn check_namespace_permission(
 
     let grant = store
         .get_namespace_grant(&principal.id, namespace_id)
+        .await
         .api_err("Failed to check namespace grant")?;
 
     Ok(grant
@@ -30,7 +31,7 @@ pub fn check_namespace_permission(
 
 /// Returns true if principal has the required permission for a repo.
 /// Checks both namespace-level and repo-level grants.
-pub fn check_repo_permission(
+pub async fn check_repo_permission(
     store: &dyn Store,
     principal: &Principal,
     repo: &Repo,
@@ -42,10 +43,12 @@ pub fn check_repo_permission(
 
     let ns_grant = store
         .get_namespace_grant(&principal.id, &repo.namespace_id)
+        .await
         .api_err("Failed to check namespace grant")?;
 
     let repo_grant = store
         .get_repo_grant(&principal.id, &repo.id)
+        .await
         .api_err("Failed to check repo grant")?;
 
     let mut allow = Permission::default();
@@ -66,7 +69,7 @@ pub fn check_repo_permission(
 }
 
 /// Resolves namespace from optional name or uses principal's primary namespace.
-pub fn resolve_namespace_id(
+pub async fn resolve_namespace_id(
     store: &dyn Store,
     principal: &Principal,
     namespace_name: Option<&str>,
@@ -75,6 +78,7 @@ pub fn resolve_namespace_id(
         Some(name) => {
             let ns = store
                 .get_namespace_by_name(name)
+                .await
                 .api_err("Failed to lookup namespace")?
                 .ok_or_else(|| ApiError::not_found("Namespace not found"))?;
             Ok(ns.id)
@@ -84,26 +88,26 @@ pub fn resolve_namespace_id(
 }
 
 /// Check if principal has the required namespace permission, returning forbidden error if not.
-pub fn require_namespace_permission(
+pub async fn require_namespace_permission(
     store: &dyn Store,
     principal: &Principal,
     namespace_id: &str,
     required: Permission,
 ) -> Result<(), ApiError> {
-    if !check_namespace_permission(store, principal, namespace_id, required)? {
+    if !check_namespace_permission(store, principal, namespace_id, required).await? {
         return Err(ApiError::forbidden("Insufficient namespace permissions"));
     }
     Ok(())
 }
 
 /// Check if principal has the required repo permission, returning forbidden error if not.
-pub fn require_repo_permission(
+pub async fn require_repo_permission(
     store: &dyn Store,
     principal: &Principal,
     repo: &Repo,
     required: Permission,
 ) -> Result<(), ApiError> {
-    if !check_repo_permission(store, principal, repo, required)? {
+    if !check_repo_permission(store, principal, repo, required).await? {
         return Err(ApiError::forbidden("Insufficient repository permissions"));
     }
     Ok(())
@@ -153,16 +157,16 @@ mod tests {
         }
     }
 
-    fn fixture() -> Fixture {
+    async fn fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let store = SqliteStore::new(dir.path().join("t.db")).unwrap();
-        store.initialize().unwrap();
+        store.initialize().await.unwrap();
 
         let owner_ns = ns("owner");
         let guest_ns = ns("guest");
         let org = ns("org");
         for n in [&owner_ns, &guest_ns, &org] {
-            store.create_namespace(n).unwrap();
+            store.create_namespace(n).await.unwrap();
         }
         let guest = Principal {
             id: "p-guest".into(),
@@ -170,15 +174,23 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
-        store.create_principal(&guest).unwrap();
+        store.create_principal(&guest).await.unwrap();
         let repo = repo_in(&owner_ns, "r", false);
         let org_repo = repo_in(&org, "r", false);
-        store.create_repo(&repo).unwrap();
-        store.create_repo(&org_repo).unwrap();
-        Fixture { _dir: dir, store, owner_ns, guest, repo, org, org_repo }
+        store.create_repo(&repo).await.unwrap();
+        store.create_repo(&org_repo).await.unwrap();
+        Fixture {
+            _dir: dir,
+            store,
+            owner_ns,
+            guest,
+            repo,
+            org,
+            org_repo,
+        }
     }
 
-    fn repo_grant(f: &Fixture, allow: Permission, deny: Permission) {
+    async fn repo_grant(f: &Fixture, allow: Permission, deny: Permission) {
         f.store
             .upsert_repo_grant(&RepoGrant {
                 principal_id: f.guest.id.clone(),
@@ -188,10 +200,11 @@ mod tests {
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             })
+            .await
             .unwrap();
     }
 
-    fn ns_grant(f: &Fixture, allow: Permission, deny: Permission) {
+    async fn ns_grant(f: &Fixture, allow: Permission, deny: Permission) {
         f.store
             .upsert_namespace_grant(&NamespaceGrant {
                 principal_id: f.guest.id.clone(),
@@ -201,52 +214,56 @@ mod tests {
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             })
+            .await
             .unwrap();
     }
 
-    fn can(f: &Fixture, repo: &Repo, p: Permission) -> bool {
-        check_repo_permission(&f.store, &f.guest, repo, p).ok().unwrap()
+    async fn can(f: &Fixture, repo: &Repo, p: Permission) -> bool {
+        check_repo_permission(&f.store, &f.guest, repo, p)
+            .await
+            .ok()
+            .unwrap()
     }
 
-    #[test]
-    fn no_grant_means_no_access() {
-        let f = fixture();
-        assert!(!can(&f, &f.repo, Permission::REPO_READ));
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_grant_means_no_access() {
+        let f = fixture().await;
+        assert!(!can(&f, &f.repo, Permission::REPO_READ).await);
         assert!(f.owner_ns.id != f.guest.primary_namespace_id);
     }
 
-    #[test]
-    fn write_implies_read_and_admin_implies_write() {
-        let f = fixture();
-        repo_grant(&f, Permission::REPO_WRITE, Permission::default());
-        assert!(can(&f, &f.repo, Permission::REPO_READ));
-        assert!(can(&f, &f.repo, Permission::REPO_WRITE));
-        assert!(!can(&f, &f.repo, Permission::REPO_ADMIN));
+    #[tokio::test(flavor = "multi_thread")]
+    async fn write_implies_read_and_admin_implies_write() {
+        let f = fixture().await;
+        repo_grant(&f, Permission::REPO_WRITE, Permission::default()).await;
+        assert!(can(&f, &f.repo, Permission::REPO_READ).await);
+        assert!(can(&f, &f.repo, Permission::REPO_WRITE).await);
+        assert!(!can(&f, &f.repo, Permission::REPO_ADMIN).await);
     }
 
-    #[test]
-    fn deny_read_also_denies_write_even_if_write_allowed() {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deny_read_also_denies_write_even_if_write_allowed() {
         // regression: allow write + deny read used to leave write granted
-        let f = fixture();
-        repo_grant(&f, Permission::REPO_WRITE, Permission::REPO_READ);
-        assert!(!can(&f, &f.repo, Permission::REPO_READ));
-        assert!(!can(&f, &f.repo, Permission::REPO_WRITE));
-        assert!(!can(&f, &f.repo, Permission::REPO_ADMIN));
+        let f = fixture().await;
+        repo_grant(&f, Permission::REPO_WRITE, Permission::REPO_READ).await;
+        assert!(!can(&f, &f.repo, Permission::REPO_READ).await);
+        assert!(!can(&f, &f.repo, Permission::REPO_WRITE).await);
+        assert!(!can(&f, &f.repo, Permission::REPO_ADMIN).await);
     }
 
-    #[test]
-    fn deny_write_keeps_read() {
-        let f = fixture();
-        repo_grant(&f, Permission::REPO_ADMIN, Permission::REPO_WRITE);
-        assert!(can(&f, &f.repo, Permission::REPO_READ));
-        assert!(!can(&f, &f.repo, Permission::REPO_WRITE));
-        assert!(!can(&f, &f.repo, Permission::REPO_ADMIN));
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deny_write_keeps_read() {
+        let f = fixture().await;
+        repo_grant(&f, Permission::REPO_ADMIN, Permission::REPO_WRITE).await;
+        assert!(can(&f, &f.repo, Permission::REPO_READ).await);
+        assert!(!can(&f, &f.repo, Permission::REPO_WRITE).await);
+        assert!(!can(&f, &f.repo, Permission::REPO_ADMIN).await);
     }
 
-    #[test]
-    fn namespace_deny_beats_repo_allow() {
-        let f = fixture();
-        ns_grant(&f, Permission::default(), Permission::REPO_READ);
+    #[tokio::test(flavor = "multi_thread")]
+    async fn namespace_deny_beats_repo_allow() {
+        let f = fixture().await;
+        ns_grant(&f, Permission::default(), Permission::REPO_READ).await;
         f.store
             .upsert_repo_grant(&RepoGrant {
                 principal_id: f.guest.id.clone(),
@@ -256,27 +273,43 @@ mod tests {
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             })
+            .await
             .unwrap();
-        assert!(!can(&f, &f.org_repo, Permission::REPO_READ));
-        assert!(!can(&f, &f.org_repo, Permission::REPO_WRITE));
+        assert!(!can(&f, &f.org_repo, Permission::REPO_READ).await);
+        assert!(!can(&f, &f.org_repo, Permission::REPO_WRITE).await);
     }
 
-    #[test]
-    fn namespace_grant_covers_repos_and_namespace_deny_cascades() {
-        let f = fixture();
-        ns_grant(&f, Permission::REPO_WRITE.union(Permission::NAMESPACE_WRITE), Permission::NAMESPACE_READ);
-        assert!(can(&f, &f.org_repo, Permission::REPO_WRITE));
+    #[tokio::test(flavor = "multi_thread")]
+    async fn namespace_grant_covers_repos_and_namespace_deny_cascades() {
+        let f = fixture().await;
+        ns_grant(
+            &f,
+            Permission::REPO_WRITE.union(Permission::NAMESPACE_WRITE),
+            Permission::NAMESPACE_READ,
+        )
+        .await;
+        assert!(can(&f, &f.org_repo, Permission::REPO_WRITE).await);
         // namespace:read denied => namespace:write denied too
-        assert!(!check_namespace_permission(&f.store, &f.guest, &f.org.id, Permission::NAMESPACE_WRITE).ok().unwrap());
-        assert!(!check_namespace_permission(&f.store, &f.guest, &f.org.id, Permission::NAMESPACE_READ).ok().unwrap());
+        assert!(
+            !check_namespace_permission(&f.store, &f.guest, &f.org.id, Permission::NAMESPACE_WRITE)
+                .await
+                .ok()
+                .unwrap()
+        );
+        assert!(
+            !check_namespace_permission(&f.store, &f.guest, &f.org.id, Permission::NAMESPACE_READ)
+                .await
+                .ok()
+                .unwrap()
+        );
     }
 
-    #[test]
-    fn primary_namespace_owner_bypasses_grants() {
-        let f = fixture();
+    #[tokio::test(flavor = "multi_thread")]
+    async fn primary_namespace_owner_bypasses_grants() {
+        let f = fixture().await;
         let own_repo = repo_in(&ns("guest"), "mine", false);
         let mut own_repo = own_repo;
         own_repo.namespace_id = f.guest.primary_namespace_id.clone();
-        assert!(can(&f, &own_repo, Permission::REPO_ADMIN));
+        assert!(can(&f, &own_repo, Permission::REPO_ADMIN).await);
     }
 }

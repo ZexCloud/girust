@@ -62,10 +62,11 @@ async fn load_repo_and_check_access(
     let repo = state
         .store
         .get_repo_by_id(repo_id)
+        .await
         .api_err("Failed to get repository")?
         .or_not_found("Repository not found")?;
 
-    check_content_access(state, auth, &repo)?;
+    check_content_access(state, auth, &repo).await?;
 
     let path = repo_path(state, &repo.namespace_id, &repo.name);
     let git_repo = open_repo(&path)?;
@@ -777,6 +778,7 @@ async fn load_repo_with_write_access(
     let repo = state
         .store
         .get_repo_by_id(repo_id)
+        .await
         .api_err("Failed to get repository")?
         .or_not_found("Repository not found")?;
 
@@ -785,7 +787,8 @@ async fn load_repo_with_write_access(
         &auth.principal,
         &repo,
         Permission::REPO_WRITE,
-    )?;
+    )
+    .await?;
 
     let path = repo_path(state, &repo.namespace_id, &repo.name);
     let git_repo = if init_if_missing {
@@ -920,10 +923,14 @@ fn decode_content(content: &str, encoding: Option<&str>) -> Result<Vec<u8>, ApiE
     }
 }
 
-fn get_commit_author(state: &AppState, principal: &crate::types::Principal) -> (String, String) {
+async fn get_commit_author(
+    state: &AppState,
+    principal: &crate::types::Principal,
+) -> (String, String) {
     let name = state
         .store
         .get_namespace(&principal.primary_namespace_id)
+        .await
         .ok()
         .flatten()
         .map(|ns| ns.name)
@@ -1051,6 +1058,7 @@ pub async fn put_blob(
     Path((id, ref_name, path)): Path<(String, String, String)>,
     Json(req): Json<PutBlobRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let (author_name, author_email) = get_commit_author(&state, &auth.principal).await;
     let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
 
     let path = path.trim_start_matches('/');
@@ -1067,7 +1075,6 @@ pub async fn put_blob(
 
     check_create_or_update(&tree, path, req.sha.as_deref())?;
 
-    let (author_name, author_email) = get_commit_author(&state, &auth.principal);
     let (commit_oid, file_info) = commit_blob_change(
         &git_repo,
         &tree,
@@ -1096,6 +1103,7 @@ pub async fn delete_blob(
     Path((id, ref_name, path)): Path<(String, String, String)>,
     Json(req): Json<DeleteBlobRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let (author_name, author_email) = get_commit_author(&state, &auth.principal).await;
     let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
 
     let path = path.trim_start_matches('/');
@@ -1112,7 +1120,6 @@ pub async fn delete_blob(
     verify_blob_sha(&tree, path, &req.sha)?;
     let new_tree_oid = tree_without_entry(&git_repo, &tree, path)?;
 
-    let (author_name, author_email) = get_commit_author(&state, &auth.principal);
     let commit_oid = create_commit_on_branch(
         &git_repo,
         &branch,
@@ -1136,6 +1143,7 @@ pub async fn create_multi_commit(
     Path(id): Path<String>,
     Json(req): Json<MultiCommitRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let (author_name, author_email) = get_commit_author(&state, &auth.principal).await;
     let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, true).await?;
 
     let branch = resolve_branch(&git_repo, req.branch.as_deref().unwrap_or(""));
@@ -1150,7 +1158,6 @@ pub async fn create_multi_commit(
         .map(action_to_op)
         .collect::<Result<_, _>>()?;
 
-    let (author_name, author_email) = get_commit_author(&state, &auth.principal);
     let commit_oid = apply_actions(
         &git_repo,
         &branch,
@@ -1215,6 +1222,7 @@ pub async fn upload_blob(
     Path((id, ref_name, path)): Path<(String, String, String)>,
     mut multipart: axum::extract::Multipart,
 ) -> Result<impl IntoResponse, ApiError> {
+    let (author_name, author_email) = get_commit_author(&state, &auth.principal).await;
     let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
 
     let path = path.trim_start_matches('/');
@@ -1232,7 +1240,6 @@ pub async fn upload_blob(
 
     check_create_or_update(&tree, path, sha.as_deref())?;
 
-    let (author_name, author_email) = get_commit_author(&state, &auth.principal);
     let (commit_oid, file_info) = commit_blob_change(
         &git_repo,
         &tree,

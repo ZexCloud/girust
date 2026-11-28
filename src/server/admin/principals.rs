@@ -33,7 +33,7 @@ pub async fn create_principal(
         return Err(ApiError::bad_request(e));
     }
 
-    let ns = match state.store.get_namespace_by_name(&req.namespace_name) {
+    let ns = match state.store.get_namespace_by_name(&req.namespace_name).await {
         Ok(Some(ns)) => ns,
         Ok(None) => {
             let ns = Namespace {
@@ -47,6 +47,7 @@ pub async fn create_principal(
             state
                 .store
                 .create_namespace(&ns)
+                .await
                 .map_err(|_| ApiError::internal("Failed to create namespace"))?;
             ns
         }
@@ -56,6 +57,7 @@ pub async fn create_principal(
     let existing_principal = state
         .store
         .get_principal_by_primary_namespace_id(&ns.id)
+        .await
         .map_err(|_| ApiError::internal("Failed to check existing principal"))?;
 
     if existing_principal.is_some() {
@@ -75,6 +77,7 @@ pub async fn create_principal(
     state
         .store
         .create_principal(&principal)
+        .await
         .map_err(|_| ApiError::internal("Failed to create principal"))?;
 
     let grant = NamespaceGrant {
@@ -89,6 +92,7 @@ pub async fn create_principal(
     state
         .store
         .upsert_namespace_grant(&grant)
+        .await
         .map_err(|_| ApiError::internal("Failed to create grant"))?;
 
     Ok((StatusCode::CREATED, Json(ApiResponse::success(principal))))
@@ -104,6 +108,7 @@ pub async fn list_principals(
     let principals = state
         .store
         .list_principals(cursor, DEFAULT_PAGE_SIZE + 1)
+        .await
         .map_err(|_| ApiError::internal("Failed to list principals"))?;
 
     let (principals, next_cursor, has_more) =
@@ -124,6 +129,7 @@ pub async fn get_principal(
     let principal = state
         .store
         .get_principal(&id)
+        .await
         .map_err(|_| ApiError::internal("Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
@@ -138,12 +144,14 @@ pub async fn delete_principal(
     let principal = state
         .store
         .get_principal(&id)
+        .await
         .map_err(|_| ApiError::internal("Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
     state
         .store
         .delete_principal(&principal.id)
+        .await
         .map_err(|_| ApiError::internal("Failed to delete principal"))?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)
@@ -157,18 +165,20 @@ pub async fn list_principal_tokens(
     let principal = state
         .store
         .get_principal(&id)
+        .await
         .map_err(|_| ApiError::internal("Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
     let tokens = state
         .store
         .list_principal_tokens(&principal.id)
+        .await
         .map_err(|_| ApiError::internal("Failed to list principal tokens"))?;
 
-    let responses: Vec<TokenResponse> = tokens
-        .into_iter()
-        .map(|t| token_to_response(&state, t))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut responses: Vec<TokenResponse> = Vec::with_capacity(tokens.len());
+    for t in tokens {
+        responses.push(token_to_response(&state, t).await?);
+    }
 
     Ok::<_, ApiError>(Json(ApiResponse::success(responses)))
 }
@@ -182,6 +192,7 @@ pub async fn create_principal_token(
     let principal = state
         .store
         .get_principal(&id)
+        .await
         .map_err(|_| ApiError::internal("Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
@@ -197,7 +208,7 @@ pub async fn create_principal_token(
         .expires_in_seconds
         .map(|s| Utc::now() + Duration::seconds(s));
 
-    let (scope_repo_id, scope) = resolve_token_scope(&state, &principal, &req)?;
+    let (scope_repo_id, scope) = resolve_token_scope(&state, &principal, &req).await?;
 
     let generator = TokenGenerator::new();
 
@@ -221,9 +232,9 @@ pub async fn create_principal_token(
             scope,
         };
 
-        match state.store.create_token(&token) {
+        match state.store.create_token(&token).await {
             Ok(()) => {
-                let response = token_to_response(&state, token)?;
+                let response = token_to_response(&state, token).await?;
                 return Ok((
                     StatusCode::CREATED,
                     Json(ApiResponse::success(CreateTokenResponse {
@@ -240,7 +251,7 @@ pub async fn create_principal_token(
     Err(ApiError::internal("Failed to create token after retries"))
 }
 
-fn resolve_token_scope(
+async fn resolve_token_scope(
     state: &Arc<AppState>,
     principal: &Principal,
     req: &CreatePrincipalTokenRequest,
@@ -276,6 +287,7 @@ fn resolve_token_scope(
     let repo = state
         .store
         .get_repo_by_id(repo_id)
+        .await
         .map_err(|_| ApiError::internal("Failed to get repo"))?
         .ok_or_else(|| ApiError::not_found("Repo not found"))?;
 
@@ -286,7 +298,7 @@ fn resolve_token_scope(
         Permission::REPO_ADMIN,
     ] {
         if expanded.has(required)
-            && !check_repo_permission(state.store.as_ref(), principal, &repo, required)?
+            && !check_repo_permission(state.store.as_ref(), principal, &repo, required).await?
         {
             return Err(ApiError::bad_request(
                 "Scope cannot exceed the principal's permissions on the repo",

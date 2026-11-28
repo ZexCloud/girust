@@ -27,15 +27,16 @@ pub async fn list_tokens(
     let tokens = state
         .store
         .list_tokens(cursor, DEFAULT_PAGE_SIZE + 1)
+        .await
         .map_err(|_| ApiError::internal("Failed to list tokens"))?;
 
     let (tokens, next_cursor, has_more) =
         paginate(tokens, DEFAULT_PAGE_SIZE as usize, |t| t.id.clone());
 
-    let responses: Vec<TokenResponse> = tokens
-        .into_iter()
-        .map(|t| token_to_response(&state, t))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut responses: Vec<TokenResponse> = Vec::with_capacity(tokens.len());
+    for t in tokens {
+        responses.push(token_to_response(&state, t).await?);
+    }
 
     Ok::<_, ApiError>(Json(PaginatedResponse::new(
         responses,
@@ -52,10 +53,11 @@ pub async fn get_token(
     let token = state
         .store
         .get_token_by_id(&id)
+        .await
         .map_err(|_| ApiError::internal("Failed to get token"))?
         .ok_or_else(|| ApiError::not_found("Token not found"))?;
 
-    let response = token_to_response(&state, token)?;
+    let response = token_to_response(&state, token).await?;
 
     Ok::<_, ApiError>(Json(ApiResponse::success(response)))
 }
@@ -68,6 +70,7 @@ pub async fn delete_token(
     let token = state
         .store
         .get_token_by_id(&id)
+        .await
         .map_err(|_| ApiError::internal("Failed to get token"))?
         .ok_or_else(|| ApiError::not_found("Token not found"))?;
 
@@ -78,12 +81,16 @@ pub async fn delete_token(
     state
         .store
         .delete_token(&token.id)
+        .await
         .map_err(|_| ApiError::internal("Failed to delete token"))?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)
 }
 
-pub fn token_to_response(state: &Arc<AppState>, token: Token) -> Result<TokenResponse, ApiError> {
+pub async fn token_to_response(
+    state: &Arc<AppState>,
+    token: Token,
+) -> Result<TokenResponse, ApiError> {
     let mut response = TokenResponse {
         id: token.id,
         is_admin: token.is_admin,
@@ -107,6 +114,7 @@ pub fn token_to_response(state: &Arc<AppState>, token: Token) -> Result<TokenRes
             let ns_grants = state
                 .store
                 .list_principal_namespace_grants(principal_id)
+                .await
                 .map_err(|_| ApiError::internal("Failed to list namespace grants"))?;
 
             response.namespace_grants = ns_grants
@@ -121,6 +129,7 @@ pub fn token_to_response(state: &Arc<AppState>, token: Token) -> Result<TokenRes
             let repo_grants = state
                 .store
                 .list_principal_repo_grants(principal_id)
+                .await
                 .map_err(|_| ApiError::internal("Failed to list repo grants"))?;
 
             response.repo_grants = repo_grants

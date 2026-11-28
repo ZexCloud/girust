@@ -16,7 +16,7 @@ use crate::types::{Permission, Repo};
 
 use super::access::require_repo_permission;
 
-fn validate_tags_for_repo(
+async fn validate_tags_for_repo(
     store: &dyn Store,
     repo: &Repo,
     tag_ids: &[String],
@@ -24,6 +24,7 @@ fn validate_tags_for_repo(
     for tag_id in tag_ids {
         let tag = store
             .get_tag_by_id(tag_id)
+            .await
             .api_err("Failed to get tag")?
             .ok_or_else(|| ApiError::not_found(format!("Tag not found: {tag_id}")))?;
 
@@ -46,13 +47,15 @@ pub async fn list_repo_tags(
 
     let repo = store
         .get_repo_by_id(&id)
+        .await
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_READ)?;
+    require_repo_permission(store, principal, &repo, Permission::REPO_READ).await?;
 
     let tags = store
         .list_repo_tags(&repo.id)
+        .await
         .api_err("Failed to list repo tags")?;
 
     Ok::<_, ApiError>(Json(ApiResponse::success(tags)))
@@ -69,20 +72,23 @@ pub async fn add_repo_tags(
 
     let repo = store
         .get_repo_by_id(&id)
+        .await
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE)?;
-    validate_tags_for_repo(store, &repo, &req.tag_ids)?;
+    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE).await?;
+    validate_tags_for_repo(store, &repo, &req.tag_ids).await?;
 
     for tag_id in &req.tag_ids {
         store
             .add_repo_tag(&repo.id, tag_id)
+            .await
             .api_err("Failed to add repo tag")?;
     }
 
     let tags = store
         .list_repo_tags(&repo.id)
+        .await
         .api_err("Failed to list repo tags")?;
 
     Ok::<_, ApiError>(Json(ApiResponse::success(tags)))
@@ -99,18 +105,21 @@ pub async fn set_repo_tags(
 
     let repo = store
         .get_repo_by_id(&id)
+        .await
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE)?;
-    validate_tags_for_repo(store, &repo, &req.tag_ids)?;
+    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE).await?;
+    validate_tags_for_repo(store, &repo, &req.tag_ids).await?;
 
     store
         .set_repo_tags(&repo.id, &req.tag_ids)
+        .await
         .api_err("Failed to set repo tags")?;
 
     let tags = store
         .list_repo_tags(&repo.id)
+        .await
         .api_err("Failed to list repo tags")?;
 
     Ok::<_, ApiError>(Json(ApiResponse::success(tags)))
@@ -126,18 +135,21 @@ pub async fn remove_repo_tag(
 
     let repo = store
         .get_repo_by_id(&id)
+        .await
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE)?;
+    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE).await?;
 
     store
         .get_tag_by_id(&tag_id)
+        .await
         .api_err("Failed to get tag")?
         .or_not_found("Tag not found")?;
 
     store
         .remove_repo_tag(&repo.id, &tag_id)
+        .await
         .api_err("Failed to remove repo tag")?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)

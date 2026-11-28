@@ -7,16 +7,65 @@ const MAX_TAG_NAME_LEN: usize = 64;
 /// Names that would collide with current or planned top-level routes, or that would be
 /// confusing as an account name. Namespace names double as usernames, so these are refused.
 const RESERVED_NAMESPACE_NAMES: &[&str] = &[
-    "about", "admin", "administrator", "api", "assets", "avatars", "dashboard", "docs",
-    "explore", "favicon", "folders", "git", "health", "help", "import", "issues", "lfs",
-    "login", "logout", "me", "metrics", "namespaces", "new", "notifications", "null", "org",
-    "organizations", "orgs", "pulls", "raw", "register", "repo", "repos", "robots", "root",
-    "search", "security", "self", "settings", "signin", "signout", "signup", "ssh", "static",
-    "status", "system", "tags", "user", "users", "undefined", "webhooks",
+    "about",
+    "admin",
+    "administrator",
+    "api",
+    "assets",
+    "avatars",
+    "dashboard",
+    "docs",
+    "explore",
+    "favicon",
+    "folders",
+    "git",
+    "health",
+    "help",
+    "import",
+    "issues",
+    "lfs",
+    "login",
+    "logout",
+    "me",
+    "metrics",
+    "namespaces",
+    "new",
+    "notifications",
+    "null",
+    "org",
+    "organizations",
+    "orgs",
+    "pulls",
+    "raw",
+    "register",
+    "repo",
+    "repos",
+    "robots",
+    "root",
+    "search",
+    "security",
+    "self",
+    "settings",
+    "signin",
+    "signout",
+    "signup",
+    "ssh",
+    "static",
+    "status",
+    "system",
+    "tags",
+    "user",
+    "users",
+    "undefined",
+    "webhooks",
 ];
 
 fn is_valid_name_char(c: char, allow_period: bool) -> bool {
-    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' || (allow_period && c == '.')
+    c.is_ascii_lowercase()
+        || c.is_ascii_digit()
+        || c == '-'
+        || c == '_'
+        || (allow_period && c == '.')
 }
 
 fn validate_name(
@@ -49,7 +98,9 @@ fn validate_name(
             ));
         }
         if name.ends_with(['-', '_']) {
-            return Err(format!("{entity} name cannot end with a hyphen or underscore"));
+            return Err(format!(
+                "{entity} name cannot end with a hyphen or underscore"
+            ));
         }
     }
     Ok(())
@@ -99,7 +150,10 @@ mod tests {
         for bad in [
             "", "Alice", "-a", "_a", "a-", "a_", "a.b", "a b", "a/b", "ünï", "..", "a\u{0}",
         ] {
-            assert!(validate_namespace_name(bad).is_err(), "{bad:?} should be rejected");
+            assert!(
+                validate_namespace_name(bad).is_err(),
+                "{bad:?} should be rejected"
+            );
         }
         assert!(validate_namespace_name(&"a".repeat(65)).is_err());
     }
@@ -119,8 +173,13 @@ mod tests {
         for ok in ["repo", "my.repo", ".github", "a_b-c.d", "x"] {
             assert!(validate_repo_name_str(ok).is_ok(), "{ok}");
         }
-        for bad in ["", ".", "..", "Repo", "repo.git", "repo.", "a b", "a/b", "../x"] {
-            assert!(validate_repo_name_str(bad).is_err(), "{bad:?} should be rejected");
+        for bad in [
+            "", ".", "..", "Repo", "repo.git", "repo.", "a b", "a/b", "../x",
+        ] {
+            assert!(
+                validate_repo_name_str(bad).is_err(),
+                "{bad:?} should be rejected"
+            );
         }
         assert!(validate_repo_name_str(&"a".repeat(101)).is_err());
     }

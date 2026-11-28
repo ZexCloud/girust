@@ -85,13 +85,17 @@ impl FromRequestParts<Arc<AppState>> for OptionalAuth {
             }
         };
 
-        let validated = validate_token(state, &raw_token, false).map_err(|e| match e {
-            TokenValidationError::InvalidScheme => OptionalAuthError::InvalidScheme,
-            TokenValidationError::InvalidToken => OptionalAuthError::InvalidToken,
-            TokenValidationError::TokenExpired => OptionalAuthError::TokenExpired,
-            TokenValidationError::AdminTokenNotAllowed => OptionalAuthError::AdminTokenNotAllowed,
-            TokenValidationError::InternalError => OptionalAuthError::InternalError,
-        })?;
+        let validated = validate_token(state, &raw_token, false)
+            .await
+            .map_err(|e| match e {
+                TokenValidationError::InvalidScheme => OptionalAuthError::InvalidScheme,
+                TokenValidationError::InvalidToken => OptionalAuthError::InvalidToken,
+                TokenValidationError::TokenExpired => OptionalAuthError::TokenExpired,
+                TokenValidationError::AdminTokenNotAllowed => {
+                    OptionalAuthError::AdminTokenNotAllowed
+                }
+                TokenValidationError::InternalError => OptionalAuthError::InternalError,
+            })?;
 
         Ok(OptionalAuth {
             principal: validated.principal,
@@ -100,7 +104,7 @@ impl FromRequestParts<Arc<AppState>> for OptionalAuth {
     }
 }
 
-pub fn check_content_access(
+pub async fn check_content_access(
     state: &Arc<AppState>,
     auth: &OptionalAuth,
     repo: &Repo,
@@ -121,7 +125,7 @@ pub fn check_content_access(
     }
 
     let has_read =
-        check_repo_permission(state.store.as_ref(), principal, repo, Permission::REPO_READ)?;
+        check_repo_permission(state.store.as_ref(), principal, repo, Permission::REPO_READ).await?;
 
     if !has_read {
         return Err(ApiError::forbidden("Access denied"));

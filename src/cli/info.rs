@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::store::Store;
+use crate::store::BlockingStore;
 
 use super::init_store;
 

@@ -1,6 +1,6 @@
 use chrono::Utc;
 
-use crate::store::Store;
+use crate::store::BlockingStore;
 use crate::types::{NamespaceGrant, Permission, RepoGrant};
 
 use super::init_store;

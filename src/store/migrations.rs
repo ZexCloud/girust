@@ -219,7 +219,10 @@ mod tests {
         {
             // a database as older girust versions created it: no scope columns, no schema_migrations
             let legacy_schema = SCHEMA
-                .replace("    scope_repo_id TEXT REFERENCES repos(id) ON DELETE CASCADE,\n", "")
+                .replace(
+                    "    scope_repo_id TEXT REFERENCES repos(id) ON DELETE CASCADE,\n",
+                    "",
+                )
                 .replace("    scope_bits INTEGER,\n", "");
             assert!(!legacy_schema.contains("scope_repo_id"));
             let conn = Connection::open(&path).unwrap();
@@ -235,7 +238,9 @@ mod tests {
         assert_eq!(run(&mut conn).unwrap(), vec![1]);
 
         let (id, scope): (String, Option<String>) = conn
-            .query_row("SELECT id, scope_repo_id FROM tokens", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row("SELECT id, scope_repo_id FROM tokens", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         assert_eq!((id.as_str(), scope), ("t1", None));
         assert!(
@@ -260,7 +265,12 @@ mod tests {
             post: None,
         };
         let base = &MIGRATIONS[0];
-        let mk = |m: &Migration| Migration { version: m.version, name: m.name, sql: m.sql, post: m.post };
+        let mk = |m: &Migration| Migration {
+            version: m.version,
+            name: m.name,
+            sql: m.sql,
+            post: m.post,
+        };
 
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("t.db");
@@ -273,10 +283,15 @@ mod tests {
 
         let err = run_with(&mut conn, &[mk(base), mk(&V2), mk(&BAD)]).unwrap_err();
         assert!(matches!(err, Error::Database(_)), "{err}");
-        assert!(!has_table(&conn, "half_done"), "failed migration must roll back");
+        assert!(
+            !has_table(&conn, "half_done"),
+            "failed migration must roll back"
+        );
         assert_eq!(versions(&conn), vec![1, 2]);
         // foreign keys are enforced again after a failed migration
-        let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        let fk: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(fk, 1);
     }
 
@@ -285,13 +300,19 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         run(&mut conn).unwrap();
 
-        conn.execute("UPDATE schema_migrations SET checksum = 'tampered' WHERE version = 1", [])
-            .unwrap();
+        conn.execute(
+            "UPDATE schema_migrations SET checksum = 'tampered' WHERE version = 1",
+            [],
+        )
+        .unwrap();
         let err = run(&mut conn).unwrap_err();
         assert!(err.to_string().contains("modified"), "{err}");
 
-        conn.execute("UPDATE schema_migrations SET checksum = ?1 WHERE version = 1", [checksum(&MIGRATIONS[0])])
-            .unwrap();
+        conn.execute(
+            "UPDATE schema_migrations SET checksum = ?1 WHERE version = 1",
+            [checksum(&MIGRATIONS[0])],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO schema_migrations VALUES (999, 'future', 'x', '2099-01-01T00:00:00Z')",
             [],

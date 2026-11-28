@@ -5,7 +5,7 @@ use inquire::{InquireError, MultiSelect, Select};
 use uuid::Uuid;
 
 use crate::auth::TokenGenerator;
-use crate::store::Store;
+use crate::store::BlockingStore;
 use crate::types::{Namespace, NamespaceGrant, Permission, Principal, Repo, RepoGrant, Tag, Token};
 
 /// Principal with resolved namespace name for display
@@ -233,7 +233,7 @@ pub fn format_relative_time(dt: &DateTime<Utc>) -> String {
 
 /// Resolve a namespace ID to its name, returning "<unknown>" if not found
 #[must_use]
-pub fn resolve_namespace_name(store: &impl Store, namespace_id: &str) -> String {
+pub fn resolve_namespace_name(store: &impl BlockingStore, namespace_id: &str) -> String {
     store
         .get_namespace(namespace_id)
         .ok()
@@ -243,7 +243,10 @@ pub fn resolve_namespace_name(store: &impl Store, namespace_id: &str) -> String 
 }
 
 /// Build a repo display name in "namespace/repo" format
-pub fn resolve_repo_display_name(store: &impl Store, repo_id: &str) -> anyhow::Result<String> {
+pub fn resolve_repo_display_name(
+    store: &impl BlockingStore,
+    repo_id: &str,
+) -> anyhow::Result<String> {
     match store.get_repo_by_id(repo_id)? {
         Some(repo) => {
             let ns_name = resolve_namespace_name(store, &repo.namespace_id);
@@ -254,7 +257,9 @@ pub fn resolve_repo_display_name(store: &impl Store, repo_id: &str) -> anyhow::R
 }
 
 /// Load principals with their namespace names
-fn load_principals_with_namespaces(store: &impl Store) -> anyhow::Result<Vec<PrincipalDisplay>> {
+fn load_principals_with_namespaces(
+    store: &impl BlockingStore,
+) -> anyhow::Result<Vec<PrincipalDisplay>> {
     let principals = store.list_principals("", 1000)?;
     let displays = principals
         .into_iter()
@@ -271,7 +276,7 @@ fn load_principals_with_namespaces(store: &impl Store) -> anyhow::Result<Vec<Pri
 
 /// Load namespaces with ownership info
 fn load_namespaces_with_ownership(
-    store: &impl Store,
+    store: &impl BlockingStore,
     exclude_owned: bool,
 ) -> anyhow::Result<Vec<NamespaceDisplay>> {
     let namespaces = store.list_namespaces("", 1000)?;
@@ -296,7 +301,7 @@ fn load_namespaces_with_ownership(
 }
 
 /// Load tokens with resolved usernames
-fn load_tokens_with_principals(store: &impl Store) -> anyhow::Result<Vec<TokenDisplay>> {
+fn load_tokens_with_principals(store: &impl BlockingStore) -> anyhow::Result<Vec<TokenDisplay>> {
     let tokens = store.list_tokens("", 1000)?;
     let mut displays = Vec::with_capacity(tokens.len());
 
@@ -316,7 +321,7 @@ fn load_tokens_with_principals(store: &impl Store) -> anyhow::Result<Vec<TokenDi
 
 /// Load grants for a principal with namespace names
 fn load_principal_grants_with_names(
-    store: &impl Store,
+    store: &impl BlockingStore,
     principal_id: &str,
 ) -> anyhow::Result<Vec<GrantDisplay>> {
     let grants = store.list_principal_namespace_grants(principal_id)?;
@@ -334,7 +339,7 @@ fn load_principal_grants_with_names(
 }
 
 /// Pick a principal from the list
-pub fn pick_principal(store: &impl Store) -> anyhow::Result<Option<Principal>> {
+pub fn pick_principal(store: &impl BlockingStore) -> anyhow::Result<Option<Principal>> {
     let principals = load_principals_with_namespaces(store)?;
 
     if principals.is_empty() {
@@ -357,7 +362,7 @@ pub fn pick_principal(store: &impl Store) -> anyhow::Result<Option<Principal>> {
 
 /// Pick a namespace from the list
 pub fn pick_namespace(
-    store: &impl Store,
+    store: &impl BlockingStore,
     exclude_owned: bool,
 ) -> anyhow::Result<Option<Namespace>> {
     let namespaces = load_namespaces_with_ownership(store, exclude_owned)?;
@@ -385,7 +390,7 @@ pub fn pick_namespace(
 }
 
 /// Pick a token from the list
-pub fn pick_token(store: &impl Store) -> anyhow::Result<Option<Token>> {
+pub fn pick_token(store: &impl BlockingStore) -> anyhow::Result<Option<Token>> {
     let tokens = load_tokens_with_principals(store)?;
 
     if tokens.is_empty() {
@@ -408,7 +413,7 @@ pub fn pick_token(store: &impl Store) -> anyhow::Result<Option<Token>> {
 
 /// Pick a grant for a specific principal
 pub fn pick_grant(
-    store: &impl Store,
+    store: &impl BlockingStore,
     principal_id: &str,
 ) -> anyhow::Result<Option<NamespaceGrant>> {
     let grants = load_principal_grants_with_names(store, principal_id)?;
@@ -495,23 +500,23 @@ pub fn pick_expiration() -> anyhow::Result<Option<Option<Duration>>> {
 }
 
 /// Get all principals for listing
-pub fn list_principals(store: &impl Store) -> anyhow::Result<Vec<PrincipalDisplay>> {
+pub fn list_principals(store: &impl BlockingStore) -> anyhow::Result<Vec<PrincipalDisplay>> {
     load_principals_with_namespaces(store)
 }
 
 /// Get all namespaces for listing
-pub fn list_namespaces(store: &impl Store) -> anyhow::Result<Vec<NamespaceDisplay>> {
+pub fn list_namespaces(store: &impl BlockingStore) -> anyhow::Result<Vec<NamespaceDisplay>> {
     load_namespaces_with_ownership(store, false)
 }
 
 /// Get all tokens for listing
-pub fn list_tokens(store: &impl Store) -> anyhow::Result<Vec<TokenDisplay>> {
+pub fn list_tokens(store: &impl BlockingStore) -> anyhow::Result<Vec<TokenDisplay>> {
     load_tokens_with_principals(store)
 }
 
 /// Get all grants for listing
 pub fn list_all_grants(
-    store: &impl Store,
+    store: &impl BlockingStore,
 ) -> anyhow::Result<Vec<(PrincipalDisplay, Vec<GrantDisplay>)>> {
     let principals = load_principals_with_namespaces(store)?;
     let mut result = Vec::new();
@@ -527,7 +532,7 @@ pub fn list_all_grants(
 }
 
 fn resolve_principal_with_name(
-    store: &impl Store,
+    store: &impl BlockingStore,
     principal_id: &str,
 ) -> anyhow::Result<(Principal, String)> {
     let principal = store
@@ -539,7 +544,7 @@ fn resolve_principal_with_name(
 
 /// Get a principal by ID or interactively pick one
 pub fn get_or_pick_principal(
-    store: &impl Store,
+    store: &impl BlockingStore,
     principal_id: Option<String>,
     non_interactive: bool,
 ) -> anyhow::Result<Option<(Principal, String)>> {
@@ -559,7 +564,10 @@ pub fn get_or_pick_principal(
 }
 
 /// Resolve a token's username from its principal_id
-pub fn resolve_token_username(store: &impl Store, token: &Token) -> anyhow::Result<Option<String>> {
+pub fn resolve_token_username(
+    store: &impl BlockingStore,
+    token: &Token,
+) -> anyhow::Result<Option<String>> {
     if let Some(ref pid) = token.principal_id {
         if let Some(principal) = store.get_principal(pid)? {
             return Ok(store
@@ -607,7 +615,7 @@ pub fn create_token_for_principal(
 }
 
 /// Load all repos with their namespace names
-fn load_repos_with_namespaces(store: &impl Store) -> anyhow::Result<Vec<RepoDisplay>> {
+fn load_repos_with_namespaces(store: &impl BlockingStore) -> anyhow::Result<Vec<RepoDisplay>> {
     let namespaces = store.list_namespaces("", 1000)?;
     let namespace_map: std::collections::HashMap<String, String> =
         namespaces.into_iter().map(|ns| (ns.id, ns.name)).collect();
@@ -623,7 +631,7 @@ fn load_repos_with_namespaces(store: &impl Store) -> anyhow::Result<Vec<RepoDisp
 
 /// Load repo grants for a principal with repo names
 fn load_principal_repo_grants_with_names(
-    store: &impl Store,
+    store: &impl BlockingStore,
     principal_id: &str,
 ) -> anyhow::Result<Vec<RepoGrantDisplay>> {
     let grants = store.list_principal_repo_grants(principal_id)?;
@@ -649,7 +657,7 @@ fn load_principal_repo_grants_with_names(
 }
 
 /// Pick a repo from all available repos
-pub fn pick_repo(store: &impl Store) -> anyhow::Result<Option<Repo>> {
+pub fn pick_repo(store: &impl BlockingStore) -> anyhow::Result<Option<Repo>> {
     let repos = load_repos_with_namespaces(store)?;
 
     if repos.is_empty() {
@@ -672,7 +680,7 @@ pub fn pick_repo(store: &impl Store) -> anyhow::Result<Option<Repo>> {
 
 /// Pick a repo grant for a specific principal
 pub fn pick_repo_grant(
-    store: &impl Store,
+    store: &impl BlockingStore,
     principal_id: &str,
 ) -> anyhow::Result<Option<RepoGrant>> {
     let grants = load_principal_repo_grants_with_names(store, principal_id)?;

@@ -109,12 +109,14 @@ async fn resolve_lfs_context(
     let namespace = state
         .store
         .get_namespace_by_name(&params.namespace.to_lowercase())
+        .await
         .map_err(|_| GitAuthError::InternalError)?
         .ok_or(GitAuthError::NamespaceNotFound)?;
 
     let repo = state
         .store
         .get_repo(&namespace.id, &repo_name)
+        .await
         .map_err(|_| GitAuthError::InternalError)?
         .ok_or(GitAuthError::RepoNotFound)?;
 
@@ -187,7 +189,9 @@ pub async fn batch(
         &ctx.namespace,
         Some(&ctx.repo),
         is_upload,
-    ) {
+    )
+    .await
+    {
         return lfs_auth_error_response(e);
     }
 
@@ -235,6 +239,7 @@ async fn build_object_response(
         .state
         .store
         .get_lfs_object(&batch_ctx.ctx.repo.id, &obj.oid)
+        .await
         .ok()
         .flatten()
         .is_some();
@@ -331,7 +336,9 @@ pub async fn download(
         &ctx.namespace,
         Some(&ctx.repo),
         false,
-    ) {
+    )
+    .await
+    {
         return lfs_auth_error_response(e);
     }
 
@@ -375,7 +382,9 @@ pub async fn upload(
         Err(e) => return lfs_auth_error_response(e),
     };
 
-    if let Err(e) = check_git_access(&state, &ctx.git_auth, &ctx.namespace, Some(&ctx.repo), true) {
+    if let Err(e) =
+        check_git_access(&state, &ctx.git_auth, &ctx.namespace, Some(&ctx.repo), true).await
+    {
         return lfs_auth_error_response(e);
     }
 
@@ -417,7 +426,7 @@ pub async fn upload(
         created_at: Utc::now(),
     };
 
-    if let Err(e) = state.store.create_lfs_object(&lfs_object) {
+    if let Err(e) = state.store.create_lfs_object(&lfs_object).await {
         warn!("Failed to create LFS object record: {e}");
     }
 
@@ -435,7 +444,9 @@ pub async fn verify(
         Err(e) => return lfs_auth_error_response(e),
     };
 
-    if let Err(e) = check_git_access(&state, &ctx.git_auth, &ctx.namespace, Some(&ctx.repo), true) {
+    if let Err(e) =
+        check_git_access(&state, &ctx.git_auth, &ctx.namespace, Some(&ctx.repo), true).await
+    {
         return lfs_auth_error_response(e);
     }
 

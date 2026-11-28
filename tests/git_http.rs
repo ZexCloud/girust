@@ -24,9 +24,15 @@ async fn make_user(server: &TestServer, name: &str) -> User {
         .json()
         .await
         .expect("principal json");
-    let id = resp["data"]["id"].as_str().expect("principal id").to_string();
+    let id = resp["data"]["id"]
+        .as_str()
+        .expect("principal id")
+        .to_string();
     let resp: Value = client
-        .post(format!("{}/api/v1/admin/principals/{id}/tokens", server.base_url))
+        .post(format!(
+            "{}/api/v1/admin/principals/{id}/tokens",
+            server.base_url
+        ))
         .bearer_auth(&server.admin_token)
         .json(&serde_json::json!({ "description": "t" }))
         .send()
@@ -82,7 +88,10 @@ fn local_repo_with_blob(dir: &Path, size: usize) {
 
 fn remote_url(server: &TestServer, user: &User, repo: &str) -> String {
     let host = server.base_url.trim_start_matches("http://");
-    format!("http://x-token:{}@{host}/git/{}/{repo}", user.token, user.name)
+    format!(
+        "http://x-token:{}@{host}/git/{}/{repo}",
+        user.token, user.name
+    )
 }
 
 #[tokio::test]
@@ -117,14 +126,20 @@ async fn push_over_configured_limit_is_rejected_but_small_push_works() {
 
     let url = remote_url(&server, &user, "limited");
     let out = git(&src, &["push", &url, "main"]);
-    assert!(!out.status.success(), "3 MB push should exceed a 1 MB limit");
+    assert!(
+        !out.status.success(),
+        "3 MB push should exceed a 1 MB limit"
+    );
 
     // a small push to another repo still works
     let small = work.path().join("small");
     std::fs::create_dir(&small).unwrap();
     local_repo_with_blob(&small, 10_000);
     ok(
-        &git(&small, &["push", &remote_url(&server, &user, "small"), "main"]),
+        &git(
+            &small,
+            &["push", &remote_url(&server, &user, "small"), "main"],
+        ),
         "small push",
     );
 }
@@ -150,7 +165,10 @@ async fn protocol_v2_is_served() {
     assert!(resp.status().is_success());
     let body = resp.text().await.unwrap();
     assert!(body.contains("version 2"), "no v2 advertisement: {body:?}");
-    assert!(!body.contains("# service="), "v2 must not carry service preamble");
+    assert!(
+        !body.contains("# service="),
+        "v2 must not carry service preamble"
+    );
 
     // and a real clone negotiates v2
     let out = Command::new("git")
@@ -187,13 +205,30 @@ async fn private_repo_is_indistinguishable_from_missing_for_other_users() {
     let src = work.path().join("src");
     std::fs::create_dir(&src).unwrap();
     local_repo_with_blob(&src, 1000);
-    ok(&git(&src, &["push", &remote_url(&server, &alice, "secret"), "main"]), "push");
+    ok(
+        &git(
+            &src,
+            &["push", &remote_url(&server, &alice, "secret"), "main"],
+        ),
+        "push",
+    );
 
     let host = server.base_url.clone();
     for service in ["git-upload-pack", "git-receive-pack"] {
-        let existing = status_of(&format!("{host}/git/alice/secret/info/refs?service={service}"), &bob).await;
-        let missing = status_of(&format!("{host}/git/alice/nope/info/refs?service={service}"), &bob).await;
-        assert_eq!(existing, 404, "{service}: existing private repo must 404 for bob");
+        let existing = status_of(
+            &format!("{host}/git/alice/secret/info/refs?service={service}"),
+            &bob,
+        )
+        .await;
+        let missing = status_of(
+            &format!("{host}/git/alice/nope/info/refs?service={service}"),
+            &bob,
+        )
+        .await;
+        assert_eq!(
+            existing, 404,
+            "{service}: existing private repo must 404 for bob"
+        );
         // writing to a missing repo in someone else's namespace is a plain permission error
         if service == "git-upload-pack" {
             assert_eq!(missing, 404);
@@ -201,7 +236,11 @@ async fn private_repo_is_indistinguishable_from_missing_for_other_users() {
     }
     // the owner still sees it
     assert_eq!(
-        status_of(&format!("{host}/git/alice/secret/info/refs?service=git-upload-pack"), &alice).await,
+        status_of(
+            &format!("{host}/git/alice/secret/info/refs?service=git-upload-pack"),
+            &alice
+        )
+        .await,
         200
     );
 }
@@ -217,50 +256,114 @@ async fn allow_write_deny_read_cannot_push() {
     let list: Value = client
         .get(format!("{}/api/v1/admin/principals", server.base_url))
         .bearer_auth(&server.admin_token)
-        .send().await.unwrap().json().await.unwrap();
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let namespaces: Value = client
         .get(format!("{}/api/v1/admin/namespaces", server.base_url))
         .bearer_auth(&server.admin_token)
-        .send().await.unwrap().json().await.unwrap();
-    let bob_ns = namespaces["data"].as_array().unwrap().iter()
-        .find(|n| n["name"] == "bob").unwrap()["id"].as_str().unwrap().to_string();
-    let bob_pid = list["data"].as_array().unwrap().iter()
-        .find(|p| p["primary_namespace_id"] == bob_ns).unwrap()["id"].as_str().unwrap().to_string();
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bob_ns = namespaces["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == "bob")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let bob_pid = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["primary_namespace_id"] == bob_ns)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let work = tempfile::tempdir().unwrap();
     let src = work.path().join("src");
     std::fs::create_dir(&src).unwrap();
     local_repo_with_blob(&src, 1000);
-    ok(&git(&src, &["push", &remote_url(&server, &alice, "proj"), "main"]), "alice push");
+    ok(
+        &git(
+            &src,
+            &["push", &remote_url(&server, &alice, "proj"), "main"],
+        ),
+        "alice push",
+    );
 
     let repos: Value = client
         .get(format!("{}/api/v1/repos", server.base_url))
         .bearer_auth(&alice.token)
-        .send().await.unwrap().json().await.unwrap();
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let repo_id = repos["data"][0]["id"].as_str().unwrap().to_string();
 
     let grant = |allow: Value, deny: Value| {
-        let url = format!("{}/api/v1/admin/principals/{bob_pid}/repo-grants", server.base_url);
+        let url = format!(
+            "{}/api/v1/admin/principals/{bob_pid}/repo-grants",
+            server.base_url
+        );
         let client = client.clone();
         let admin = server.admin_token.clone();
         let repo_id = repo_id.clone();
         async move {
-            let r = client.post(url).bearer_auth(admin)
+            let r = client
+                .post(url)
+                .bearer_auth(admin)
                 .json(&serde_json::json!({"repo_id": repo_id, "allow": allow, "deny": deny}))
-                .send().await.unwrap();
+                .send()
+                .await
+                .unwrap();
             assert!(r.status().is_success(), "grant failed: {}", r.status());
         }
     };
 
     // write allowed: bob can push
     grant(serde_json::json!(["repo:write"]), serde_json::json!([])).await;
-    ok(&git(&src, &["push", &remote_url(&server, &bob, "proj").replace("/bob/", "/alice/"), "main:bob-ok"]), "bob push with write");
+    ok(
+        &git(
+            &src,
+            &[
+                "push",
+                &remote_url(&server, &bob, "proj").replace("/bob/", "/alice/"),
+                "main:bob-ok",
+            ],
+        ),
+        "bob push with write",
+    );
 
     // add deny read: both clone and push must now fail
-    grant(serde_json::json!(["repo:write"]), serde_json::json!(["repo:read"])).await;
+    grant(
+        serde_json::json!(["repo:write"]),
+        serde_json::json!(["repo:read"]),
+    )
+    .await;
     let url = remote_url(&server, &bob, "proj").replace("/bob/", "/alice/");
-    assert!(!git(&src, &["push", &url, "main:bob-bad"]).status.success(), "push must fail when read is denied");
-    assert!(!git(work.path(), &["clone", "-q", &url, "x"]).status.success(), "clone must fail when read is denied");
+    assert!(
+        !git(&src, &["push", &url, "main:bob-bad"]).status.success(),
+        "push must fail when read is denied"
+    );
+    assert!(
+        !git(work.path(), &["clone", "-q", &url, "x"])
+            .status
+            .success(),
+        "clone must fail when read is denied"
+    );
 }
 
 #[tokio::test]
@@ -296,7 +399,16 @@ async fn names_are_lowercase_and_urls_are_case_insensitive() {
     let src = work.path().join("src");
     std::fs::create_dir(&src).unwrap();
     local_repo_with_blob(&src, 1000);
-    ok(&git(&src, &["push", &remote_url(&server, &alice, "proj"), "main"]), "push");
+    ok(
+        &git(
+            &src,
+            &["push", &remote_url(&server, &alice, "proj"), "main"],
+        ),
+        "push",
+    );
     let url = remote_url(&server, &alice, "proj").replace("/alice/proj", "/ALICE/Proj");
-    ok(&git(work.path(), &["clone", "-q", &url, "c"]), "clone via mixed-case url");
+    ok(
+        &git(work.path(), &["clone", "-q", &url, "c"]),
+        "clone via mixed-case url",
+    );
 }

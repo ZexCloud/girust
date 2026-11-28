@@ -29,6 +29,7 @@ pub async fn create_namespace(
     let existing = state
         .store
         .get_namespace_by_name(&req.name)
+        .await
         .map_err(|_| ApiError::internal("Failed to check existing namespace"))?;
 
     if existing.is_some() {
@@ -47,6 +48,7 @@ pub async fn create_namespace(
     state
         .store
         .create_namespace(&ns)
+        .await
         .map_err(|_| ApiError::internal("Failed to create namespace"))?;
 
     Ok((StatusCode::CREATED, Json(ApiResponse::success(ns))))
@@ -62,6 +64,7 @@ pub async fn list_namespaces(
     let namespaces = state
         .store
         .list_namespaces(cursor, DEFAULT_PAGE_SIZE + 1)
+        .await
         .map_err(|_| ApiError::internal("Failed to list namespaces"))?;
 
     let (namespaces, next_cursor, has_more) =
@@ -82,6 +85,7 @@ pub async fn get_namespace(
     let ns = state
         .store
         .get_namespace_by_name(&name)
+        .await
         .map_err(|_| ApiError::internal("Failed to get namespace"))?
         .ok_or_else(|| ApiError::not_found("Namespace not found"))?;
 
@@ -96,12 +100,14 @@ pub async fn delete_namespace(
     let ns = state
         .store
         .get_namespace_by_name(&name)
+        .await
         .map_err(|_| ApiError::internal("Failed to get namespace"))?
         .ok_or_else(|| ApiError::not_found("Namespace not found"))?;
 
     let repos = state
         .store
         .list_repos(&ns.id, "", 1)
+        .await
         .map_err(|_| ApiError::internal("Failed to check repos"))?;
 
     if !repos.is_empty() {
@@ -113,6 +119,7 @@ pub async fn delete_namespace(
     let principal_count = state
         .store
         .count_namespace_principals(&ns.id)
+        .await
         .map_err(|_| ApiError::internal("Failed to check principals"))?;
 
     if principal_count > 0 {
@@ -124,6 +131,7 @@ pub async fn delete_namespace(
     state
         .store
         .delete_namespace(&ns.id)
+        .await
         .map_err(|_| ApiError::internal("Failed to delete namespace"))?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)

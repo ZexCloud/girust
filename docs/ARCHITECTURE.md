@@ -323,7 +323,15 @@ M0–M2 is "a working foundation" (~2–3 weeks). M5 is by far the largest and s
 | `b5fd7b5` | Names: lowercase-only; reserved account names (admin, api, login, settings, git, ...); repo names reject `.`, `..`, trailing `.`, `.git` suffix; git/LFS namespace URL segment case-insensitive. Fixes API-created upper-case repos being unreachable over git (they were stored as typed but git lowercases the URL) | 4 validation unit tests + 1 HTTP test (mixed-case URL clone, uppercase/reserved names rejected) |
 | (this) | Migration runner (`store/migrations.rs`): `schema_migrations` with checksums, transactional, FK check, `VACUUM INTO` backup, refuses edited/newer migrations, adopts pre-runner databases | 4 unit tests (fresh, legacy+data, rollback, tamper); **also ran** the new binary on a copy of the real upstream DB from my first e2e run: adopted as v1, backup written, data intact, an old argon2 token still authenticated |
 
-Full suite after these changes: 47 lib tests, hurl 24 files / 251 requests, 38 + 8 CLI tests, 6 git_http tests, all pass.
+Full suite after the earlier changes: 47 lib tests, hurl 24 files / 251 requests, 38 + 8 CLI tests, 6 git_http tests, all pass.
 
 Still open from §0: (argon2 item 8 is resolved above) 1 MB junk -> 500 (item 6; **[inferred, not re-tested]** with streaming the
 status line is sent before git finishes, so junk input probably now yields 200 plus a failed pack; revisit), content-API 403 vs 404 (UUID-addressed, low value), M1 onwards.
+
+| (async store) | Async `Store` for the server. Implemented as: the old synchronous trait is kept as `BlockingStore` (SQLite implements it; the CLI and tests use it), and `store/async_store.rs` defines the async object-safe `Store` (via `async_trait`) plus a blanket `impl<T: BlockingStore> Store for T` that runs each call through `blocking()` (`block_in_place` on a multi-thread runtime, inline otherwise). The server (`Arc<dyn Store>`) now `.await`s every store call, so DB work no longer stalls the async workers. A natively async backend implements `Store` directly. About 146 call sites and ~25 helper functions were converted; four handlers needed their commit-author lookup moved before the `git2` repo is opened (a `git2::Repository` must not be held across an `.await` in a `Send` future) | whole suite unchanged and green: 48 lib, hurl 251/251, 38 + 8 CLI, 6 git_http |
+
+Caveat: SQLite is still a single `Mutex<Connection>`, so queries serialize with each other (they just no longer block unrelated tasks). A connection pool (WAL readers + one writer) is the next step for the SQLite backend.
+
+## 12. Scope decisions
+- 2026-11-28: **no web UI for now** (no HTML pages, templates, CSRF forms). Everything is API-first. M3 (browse UI) is parked.
+- **Login stays in scope**, as API features: user accounts, password login (argon2id), session/API tokens, SSH keys. Cookie sessions and CSRF only matter for a UI and are parked with it.

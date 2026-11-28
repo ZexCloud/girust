@@ -25,12 +25,14 @@ pub async fn list_namespaces(
 
     let primary_ns = store
         .get_namespace(&principal.primary_namespace_id)
+        .await
         .api_err("Failed to get primary namespace")?
         .ok_or_else(|| ApiError::internal("Primary namespace not found"))?;
     namespaces.push(primary_ns);
 
     let ns_grants = store
         .list_principal_namespace_grants(&principal.id)
+        .await
         .api_err("Failed to list namespace grants")?;
 
     for grant in ns_grants {
@@ -39,6 +41,7 @@ pub async fn list_namespaces(
         }
         if let Some(ns) = store
             .get_namespace(&grant.namespace_id)
+            .await
             .api_err("Failed to get namespace")?
         {
             namespaces.push(ns);
@@ -47,16 +50,19 @@ pub async fn list_namespaces(
 
     let repo_grants = store
         .list_principal_repo_grants(&principal.id)
+        .await
         .api_err("Failed to list repo grants")?;
 
     for grant in repo_grants {
         if let Some(repo) = store
             .get_repo_by_id(&grant.repo_id)
+            .await
             .api_err("Failed to get repo")?
         {
             if !namespaces.iter().any(|ns| ns.id == repo.namespace_id) {
                 if let Some(ns) = store
                     .get_namespace(&repo.namespace_id)
+                    .await
                     .api_err("Failed to get namespace")?
                 {
                     namespaces.push(ns);
@@ -87,10 +93,11 @@ pub async fn update_namespace(
 
     let mut ns = store
         .get_namespace_by_name(&name)
+        .await
         .api_err("Failed to get namespace")?
         .or_not_found("Namespace not found")?;
 
-    require_namespace_permission(store, principal, &ns.id, Permission::NAMESPACE_ADMIN)?;
+    require_namespace_permission(store, principal, &ns.id, Permission::NAMESPACE_ADMIN).await?;
 
     if let Some(limit) = req.repo_limit {
         ns.repo_limit = Some(limit);
@@ -101,6 +108,7 @@ pub async fn update_namespace(
 
     store
         .update_namespace(&ns)
+        .await
         .api_err("Failed to update namespace")?;
 
     Ok::<_, ApiError>(Json(ApiResponse::success(ns)))
@@ -116,6 +124,7 @@ pub async fn delete_namespace(
 
     let ns = store
         .get_namespace_by_name(&name)
+        .await
         .api_err("Failed to get namespace")?
         .or_not_found("Namespace not found")?;
 
@@ -123,10 +132,11 @@ pub async fn delete_namespace(
         return Err(ApiError::forbidden("Cannot delete your primary namespace"));
     }
 
-    require_namespace_permission(store, principal, &ns.id, Permission::NAMESPACE_ADMIN)?;
+    require_namespace_permission(store, principal, &ns.id, Permission::NAMESPACE_ADMIN).await?;
 
     store
         .delete_namespace(&ns.id)
+        .await
         .api_err("Failed to delete namespace")?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)
@@ -142,13 +152,15 @@ pub async fn list_namespace_grants(
 
     let ns = store
         .get_namespace_by_name(&name)
+        .await
         .api_err("Failed to get namespace")?
         .or_not_found("Namespace not found")?;
 
-    require_namespace_permission(store, principal, &ns.id, Permission::NAMESPACE_ADMIN)?;
+    require_namespace_permission(store, principal, &ns.id, Permission::NAMESPACE_ADMIN).await?;
 
     let grants = store
         .list_namespace_grants_for_namespace(&ns.id)
+        .await
         .api_err("Failed to list grants")?;
 
     let responses: Vec<PrincipalGrantResponse> = grants

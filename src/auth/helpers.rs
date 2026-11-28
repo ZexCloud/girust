@@ -42,7 +42,7 @@ pub fn extract_basic_auth_token(header: &str) -> Option<String> {
 /// Validates a raw token string against the store.
 /// Returns the validated token and associated user (if any).
 /// Set `allow_admin` to false to reject admin tokens.
-pub fn validate_token(
+pub async fn validate_token(
     state: &Arc<AppState>,
     raw_token: &str,
     allow_admin: bool,
@@ -53,6 +53,7 @@ pub fn validate_token(
     let token = state
         .store
         .get_token_by_lookup(&lookup)
+        .await
         .map_err(|_| TokenValidationError::InternalError)?
         .ok_or(TokenValidationError::InvalidToken)?;
 
@@ -78,11 +79,12 @@ pub fn validate_token(
         Some(principal_id) => state
             .store
             .get_principal(principal_id)
+            .await
             .map_err(|_| TokenValidationError::InternalError)?,
         None => None,
     };
 
-    if let Err(e) = state.store.update_token_last_used(&token.id) {
+    if let Err(e) = state.store.update_token_last_used(&token.id).await {
         tracing::warn!("Failed to update token last_used_at: {e}");
     }
 

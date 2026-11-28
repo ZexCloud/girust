@@ -22,7 +22,7 @@ use girust::cli::{
 };
 use girust::config::{ServerConfig, ServerConfigOverrides};
 use girust::server::{AppState, create_router};
-use girust::store::{SqliteStore, Store};
+use girust::store::{BlockingStore, SqliteStore};
 use girust::types::{Namespace, Principal, Token};
 
 fn create_token(

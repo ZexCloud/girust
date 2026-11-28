@@ -80,14 +80,16 @@ pub async fn extract_git_auth(
         Err(_) => return Err(GitAuthError::InvalidCredentials),
     };
 
-    let validated = validate_token(state, &raw_token, false).map_err(|e| match e {
-        TokenValidationError::InvalidScheme | TokenValidationError::InvalidToken => {
-            GitAuthError::InvalidCredentials
-        }
-        TokenValidationError::TokenExpired => GitAuthError::TokenExpired,
-        TokenValidationError::AdminTokenNotAllowed => GitAuthError::AdminTokenNotAllowed,
-        TokenValidationError::InternalError => GitAuthError::InternalError,
-    })?;
+    let validated = validate_token(state, &raw_token, false)
+        .await
+        .map_err(|e| match e {
+            TokenValidationError::InvalidScheme | TokenValidationError::InvalidToken => {
+                GitAuthError::InvalidCredentials
+            }
+            TokenValidationError::TokenExpired => GitAuthError::TokenExpired,
+            TokenValidationError::AdminTokenNotAllowed => GitAuthError::AdminTokenNotAllowed,
+            TokenValidationError::InternalError => GitAuthError::InternalError,
+        })?;
 
     Ok(GitAuth {
         principal: validated.principal,
@@ -95,7 +97,7 @@ pub async fn extract_git_auth(
     })
 }
 
-pub fn check_git_access(
+pub async fn check_git_access(
     state: &Arc<AppState>,
     git_auth: &GitAuth,
     namespace: &Namespace,
@@ -120,6 +122,7 @@ pub fn check_git_access(
             .is_none_or(|t| t.scope_allows(&r.id, Permission::REPO_READ));
         let can_read = scope_ok
             && check_repo_permission(state.store.as_ref(), principal, r, Permission::REPO_READ)
+                .await
                 .map_err(|_| GitAuthError::InternalError)?;
         if !can_read {
             return Err(GitAuthError::RepoNotFound);
@@ -139,13 +142,13 @@ pub fn check_git_access(
     }
 
     if is_write {
-        check_write_access(state, principal, namespace, repo)
+        check_write_access(state, principal, namespace, repo).await
     } else {
-        check_read_access(state, principal, repo)
+        check_read_access(state, principal, repo).await
     }
 }
 
-fn check_write_access(
+async fn check_write_access(
     state: &Arc<AppState>,
     principal: &Principal,
     namespace: &Namespace,
@@ -153,14 +156,17 @@ fn check_write_access(
 ) -> Result<(), GitAuthError> {
     let has_permission = match repo {
         Some(r) => {
-            check_repo_permission(state.store.as_ref(), principal, r, Permission::REPO_WRITE)
+            check_repo_permission(state.store.as_ref(), principal, r, Permission::REPO_WRITE).await
         }
-        None => check_namespace_permission(
-            state.store.as_ref(),
-            principal,
-            &namespace.id,
-            Permission::NAMESPACE_WRITE,
-        ),
+        None => {
+            check_namespace_permission(
+                state.store.as_ref(),
+                principal,
+                &namespace.id,
+                Permission::NAMESPACE_WRITE,
+            )
+            .await
+        }
     };
 
     if !has_permission.map_err(|_| GitAuthError::InternalError)? {
@@ -170,7 +176,7 @@ fn check_write_access(
     Ok(())
 }
 
-fn check_read_access(
+async fn check_read_access(
     state: &Arc<AppState>,
     principal: &Principal,
     repo: Option<&Repo>,
@@ -182,6 +188,7 @@ fn check_read_access(
     }
 
     let has_read = check_repo_permission(state.store.as_ref(), principal, r, Permission::REPO_READ)
+        .await
         .map_err(|_| GitAuthError::InternalError)?;
 
     if !has_read {

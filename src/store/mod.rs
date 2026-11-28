@@ -3,13 +3,16 @@ pub mod path;
 mod schema;
 mod sqlite;
 
+mod async_store;
+pub use async_store::{Store, blocking};
 pub use sqlite::SqliteStore;
 
 use crate::error::Result;
 use crate::types::*;
 
-/// Store defines the database interface.
-pub trait Store: Send + Sync {
+/// Synchronous database interface (the SQLite backend implements this directly).
+/// The server uses the async [`Store`] built on top of it.
+pub trait BlockingStore: Send + Sync {
     fn initialize(&self) -> Result<()>;
     fn initialize_with_extensions(&self, extensions: &[&str]) -> Result<()>;
 

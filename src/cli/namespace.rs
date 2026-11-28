@@ -3,7 +3,7 @@ use inquire::Text;
 use uuid::Uuid;
 
 use crate::server::validation::validate_namespace_name;
-use crate::store::Store;
+use crate::store::BlockingStore;
 use crate::types::Namespace;
 
 use super::init_store;

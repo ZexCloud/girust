@@ -1,7 +1,7 @@
 use chrono::Duration;
 
 use crate::auth::TokenGenerator;
-use crate::store::Store;
+use crate::store::BlockingStore;
 
 use super::init_store;
 use super::pickers::{

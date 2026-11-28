@@ -34,15 +34,17 @@ pub async fn list_repos(
     let cursor = params.cursor.as_deref().unwrap_or("");
 
     let repos = if let Some(ref ns_name) = params.namespace {
-        let ns_id = resolve_namespace_id(store, principal, Some(ns_name))?;
+        let ns_id = resolve_namespace_id(store, principal, Some(ns_name)).await?;
 
-        if check_namespace_permission(store, principal, &ns_id, Permission::NAMESPACE_READ)? {
+        if check_namespace_permission(store, principal, &ns_id, Permission::NAMESPACE_READ).await? {
             store
                 .list_repos(&ns_id, cursor, DEFAULT_PAGE_SIZE + 1)
+                .await
                 .api_err("Failed to list repos")?
         } else {
             store
                 .list_principal_repos_with_grants(&principal.id, &ns_id)
+                .await
                 .api_err("Failed to list repos")?
         }
     } else {
@@ -54,11 +56,13 @@ pub async fn list_repos(
                 cursor,
                 DEFAULT_PAGE_SIZE + 1,
             )
+            .await
             .api_err("Failed to list repos")?;
         all_repos.extend(primary_repos);
 
         let ns_grants = store
             .list_principal_namespace_grants(&principal.id)
+            .await
             .api_err("Failed to list namespace grants")?;
 
         for grant in ns_grants {
@@ -73,6 +77,7 @@ pub async fn list_repos(
             if effective.has(Permission::NAMESPACE_READ) {
                 let repos = store
                     .list_repos(&grant.namespace_id, cursor, DEFAULT_PAGE_SIZE + 1)
+                    .await
                     .api_err("Failed to list repos")?;
                 all_repos.extend(repos);
             }
@@ -80,11 +85,13 @@ pub async fn list_repos(
 
         let repo_grants = store
             .list_principal_repo_grants(&principal.id)
+            .await
             .api_err("Failed to list repo grants")?;
 
         for grant in repo_grants {
             if let Some(repo) = store
                 .get_repo_by_id(&grant.repo_id)
+                .await
                 .api_err("Failed to get repo")?
             {
                 if !all_repos.iter().any(|r| r.id == repo.id) {
@@ -113,12 +120,13 @@ pub async fn create_repo(
 
     validate_repo_name(&req.name)?;
 
-    let ns_id = resolve_namespace_id(store, principal, req.namespace.as_deref())?;
+    let ns_id = resolve_namespace_id(store, principal, req.namespace.as_deref()).await?;
 
-    require_namespace_permission(store, principal, &ns_id, Permission::NAMESPACE_WRITE)?;
+    require_namespace_permission(store, principal, &ns_id, Permission::NAMESPACE_WRITE).await?;
 
     if store
         .get_repo(&ns_id, &req.name)
+        .await
         .api_err("Failed to check repo")?
         .is_some()
     {
@@ -139,7 +147,10 @@ pub async fn create_repo(
         updated_at: now,
     };
 
-    store.create_repo(&repo).api_err("Failed to create repo")?;
+    store
+        .create_repo(&repo)
+        .await
+        .api_err("Failed to create repo")?;
 
     Ok::<_, ApiError>((StatusCode::CREATED, Json(ApiResponse::success(repo))))
 }
@@ -154,10 +165,11 @@ pub async fn get_repo(
 
     let repo = store
         .get_repo_by_id(&id)
+        .await
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_READ)?;
+    require_repo_permission(store, principal, &repo, Permission::REPO_READ).await?;
 
     Ok::<_, ApiError>(Json(ApiResponse::success(repo)))
 }
@@ -173,15 +185,17 @@ pub async fn update_repo(
 
     let mut repo = store
         .get_repo_by_id(&id)
+        .await
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE)?;
+    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE).await?;
 
     if let Some(name) = req.name {
         if name != repo.name
             && store
                 .get_repo(&repo.namespace_id, &name)
+                .await
                 .api_err("Failed to check repo name")?
                 .is_some()
         {
@@ -196,7 +210,10 @@ pub async fn update_repo(
         repo.public = public;
     }
 
-    store.update_repo(&repo).api_err("Failed to update repo")?;
+    store
+        .update_repo(&repo)
+        .await
+        .api_err("Failed to update repo")?;
 
     Ok::<_, ApiError>(Json(ApiResponse::success(repo)))
 }
@@ -211,13 +228,15 @@ pub async fn delete_repo(
 
     let repo = store
         .get_repo_by_id(&id)
+        .await
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_ADMIN)?;
+    require_repo_permission(store, principal, &repo, Permission::REPO_ADMIN).await?;
 
     store
         .delete_repo(&repo.id)
+        .await
         .api_err("Failed to delete repo")?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)

@@ -28,13 +28,14 @@ pub async fn list_tags(
 ) -> impl IntoResponse {
     let principal = &auth.principal;
     let store = state.store.as_ref();
-    let ns_id = resolve_namespace_id(store, principal, params.namespace.as_deref())?;
+    let ns_id = resolve_namespace_id(store, principal, params.namespace.as_deref()).await?;
     let cursor = params.cursor.as_deref().unwrap_or("");
 
-    require_namespace_permission(store, principal, &ns_id, Permission::NAMESPACE_READ)?;
+    require_namespace_permission(store, principal, &ns_id, Permission::NAMESPACE_READ).await?;
 
     let tags = store
         .list_tags(&ns_id, cursor, DEFAULT_PAGE_SIZE + 1)
+        .await
         .api_err("Failed to list tags")?;
 
     let (tags, next_cursor, has_more) =
@@ -50,14 +51,15 @@ pub async fn create_tag(
 ) -> impl IntoResponse {
     let principal = &auth.principal;
     let store = state.store.as_ref();
-    let ns_id = resolve_namespace_id(store, principal, req.namespace.as_deref())?;
+    let ns_id = resolve_namespace_id(store, principal, req.namespace.as_deref()).await?;
 
-    require_namespace_permission(store, principal, &ns_id, Permission::NAMESPACE_WRITE)?;
+    require_namespace_permission(store, principal, &ns_id, Permission::NAMESPACE_WRITE).await?;
 
     validate_tag_name(&req.name)?;
 
     if store
         .get_tag_by_name(&ns_id, &req.name)
+        .await
         .api_err("Failed to check tag")?
         .is_some()
     {
@@ -72,7 +74,10 @@ pub async fn create_tag(
         created_at: Utc::now(),
     };
 
-    store.create_tag(&tag).api_err("Failed to create tag")?;
+    store
+        .create_tag(&tag)
+        .await
+        .api_err("Failed to create tag")?;
 
     Ok::<_, ApiError>((StatusCode::CREATED, Json(ApiResponse::success(tag))))
 }
@@ -87,6 +92,7 @@ pub async fn get_tag(
 
     let tag = store
         .get_tag_by_id(&id)
+        .await
         .api_err("Failed to get tag")?
         .or_not_found("Tag not found")?;
 
@@ -95,7 +101,8 @@ pub async fn get_tag(
         principal,
         &tag.namespace_id,
         Permission::NAMESPACE_READ,
-    )?;
+    )
+    .await?;
 
     Ok::<_, ApiError>(Json(ApiResponse::success(tag)))
 }
@@ -111,6 +118,7 @@ pub async fn update_tag(
 
     let mut tag = store
         .get_tag_by_id(&id)
+        .await
         .api_err("Failed to get tag")?
         .or_not_found("Tag not found")?;
 
@@ -119,7 +127,8 @@ pub async fn update_tag(
         principal,
         &tag.namespace_id,
         Permission::NAMESPACE_WRITE,
-    )?;
+    )
+    .await?;
 
     if let Some(name) = req.name {
         validate_tag_name(&name)?;
@@ -127,6 +136,7 @@ pub async fn update_tag(
         if name != tag.name
             && store
                 .get_tag_by_name(&tag.namespace_id, &name)
+                .await
                 .api_err("Failed to check tag name")?
                 .is_some()
         {
@@ -138,7 +148,10 @@ pub async fn update_tag(
         tag.color = Some(color);
     }
 
-    store.update_tag(&tag).api_err("Failed to update tag")?;
+    store
+        .update_tag(&tag)
+        .await
+        .api_err("Failed to update tag")?;
 
     Ok::<_, ApiError>(Json(ApiResponse::success(tag)))
 }
@@ -154,6 +167,7 @@ pub async fn delete_tag(
 
     let tag = store
         .get_tag_by_id(&id)
+        .await
         .api_err("Failed to get tag")?
         .or_not_found("Tag not found")?;
 
@@ -162,10 +176,12 @@ pub async fn delete_tag(
         principal,
         &tag.namespace_id,
         Permission::NAMESPACE_ADMIN,
-    )?;
+    )
+    .await?;
 
     let repo_count = store
         .count_tag_repos(&tag.id)
+        .await
         .api_err("Failed to count tag repos")?;
 
     if repo_count > 0 && params.force != Some(true) {
@@ -174,7 +190,10 @@ pub async fn delete_tag(
         ));
     }
 
-    store.delete_tag(&tag.id).api_err("Failed to delete tag")?;
+    store
+        .delete_tag(&tag.id)
+        .await
+        .api_err("Failed to delete tag")?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)
 }

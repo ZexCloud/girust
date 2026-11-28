@@ -31,14 +31,16 @@ pub async fn list_repo_folders(
 
     let repo = store
         .get_repo_by_id(&id)
+        .await
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_READ)?;
+    require_repo_permission(store, principal, &repo, Permission::REPO_READ).await?;
 
     let folder = match repo.folder_id {
         Some(folder_id) => store
             .get_folder_by_id(folder_id)
+            .await
             .api_err("Failed to get folder")?,
         None => None,
     };
@@ -58,10 +60,11 @@ pub async fn set_repo_folder(
 
     let repo = store
         .get_repo_by_id(&id)
+        .await
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE)?;
+    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE).await?;
 
     let normalized_path = match &req.folder_path {
         Some(path) => Some(normalize_path(path).map_err(|e| ApiError::bad_request(e.to_string()))?),
@@ -70,10 +73,14 @@ pub async fn set_repo_folder(
 
     let folder_id = store
         .set_repo_folder_by_path(&repo.id, &repo.namespace_id, normalized_path.as_deref())
+        .await
         .api_err("Failed to set repo folder")?;
 
     let folder = match folder_id {
-        Some(id) => store.get_folder_by_id(id).api_err("Failed to get folder")?,
+        Some(id) => store
+            .get_folder_by_id(id)
+            .await
+            .api_err("Failed to get folder")?,
         None => None,
     };
 
@@ -97,15 +104,17 @@ pub async fn clear_repo_folder(
 
     let repo = store
         .get_repo_by_id(&path.id)
+        .await
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE)?;
+    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE).await?;
 
     match repo.folder_id {
         Some(current_folder_id) if current_folder_id == path.folder_id => {
             store
                 .set_repo_folder(&repo.id, None)
+                .await
                 .api_err("Failed to clear repo folder")?;
             Ok::<_, ApiError>(StatusCode::NO_CONTENT.into_response())
         }

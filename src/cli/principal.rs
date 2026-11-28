@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::auth::TokenGenerator;
 use crate::server::validation::validate_namespace_name;
-use crate::store::Store;
+use crate::store::BlockingStore;
 use crate::types::{Namespace, Principal};
 
 use super::init_store;

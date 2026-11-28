@@ -251,7 +251,11 @@ mod tests {
 
         assert!(legacy.starts_with("$argon2id$"));
         assert!(generator.verify(token, &legacy).unwrap());
-        assert!(!generator.verify("girust_12345678_wrongwrongwrongwrong00", &legacy).unwrap());
+        assert!(
+            !generator
+                .verify("girust_12345678_wrongwrongwrongwrong00", &legacy)
+                .unwrap()
+        );
     }
 
     #[test]
