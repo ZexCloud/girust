@@ -1,3 +1,4 @@
+pub mod accounts;
 mod admin;
 pub mod content;
 pub mod dto;

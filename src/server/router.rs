@@ -20,6 +20,8 @@ pub struct AppState {
     pub public_base_url: Option<String>,
     /// Size/time limits for streamed git push and fetch requests.
     pub git_limits: super::git::process::GitLimits,
+    /// Lifetime of a login token (`GIRUST_SESSION_DAYS`, default 30).
+    pub session_ttl: chrono::Duration,
 }
 
 impl AppState {
@@ -30,8 +32,18 @@ impl AppState {
             data_dir,
             public_base_url,
             git_limits: super::git::process::GitLimits::from_env(),
+            session_ttl: session_ttl_from_env(),
         }
     }
+}
+
+fn session_ttl_from_env() -> chrono::Duration {
+    let days = std::env::var("GIRUST_SESSION_DAYS")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|d| (1..=3650).contains(d))
+        .unwrap_or(30);
+    chrono::Duration::days(days)
 }
 
 async fn health() -> &'static str {
@@ -62,8 +74,12 @@ async fn log_request(request: Request, next: Next) -> Response {
 pub fn create_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
-        .nest("/api/v1/admin", admin_router())
+        .nest(
+            "/api/v1/admin",
+            admin_router().merge(super::accounts::admin_router()),
+        )
         .nest("/api/v1", user_router())
+        .nest("/api/v1", super::accounts::public_router())
         .nest("/api/v1", content_router())
         .nest("/git", git_router())
         .layer(middleware::from_fn(log_request))

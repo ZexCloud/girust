@@ -18,7 +18,7 @@ Third-party code and ideas used in the project are listed in [NOTICE](NOTICE).
 - Git over HTTP: clone, fetch, push (streamed, with a configurable size limit), protocol v2, push-to-create
 - Git LFS
 - Namespaces (personal and shared), nestable folders, repo tags
-- API tokens (SHA-256 stored, optionally scoped to one repository) and allow/deny permission bits
+- User accounts with password login (argon2id), sessions, lockout; API tokens (SHA-256 stored, optionally scoped to one repository) and allow/deny permission bits
   at namespace and repository level
 - REST API with an [OpenAPI spec](openapi.yaml): repos, content (commits, trees, blobs, blame, diff,
   compare, archive, README, search, uploads)

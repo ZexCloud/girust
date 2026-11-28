@@ -335,3 +335,20 @@ Caveat: SQLite is still a single `Mutex<Connection>`, so queries serialize with 
 ## 12. Scope decisions
 - 2026-11-28: **no web UI for now** (no HTML pages, templates, CSRF forms). Everything is API-first. M3 (browse UI) is parked.
 - **Login stays in scope**, as API features: user accounts, password login (argon2id), session/API tokens, SSH keys. Cookie sessions and CSRF only matter for a UI and are parked with it.
+
+## 13. Accounts and login (API only) - design as built
+Differs from the plan in §7 because there is no web UI: **no cookie sessions, CSRF tokens or `sessions` table.**
+- `users` (principal-backed; username = primary namespace name via view `user_accounts`; email unique case-insensitively;
+  no `is_admin` yet, admin API access is still the admin token), `login_sessions` (links a token to a user so password-login
+  tokens can be listed/revoked without touching API tokens), `ssh_keys` (fingerprint globally unique). Migration 0002.
+- **Login = mint an ordinary expiring API token** (`POST /api/v1/auth/login`, lifetime `GIRUST_SESSION_DAYS`, default 30). It works for
+  the REST API and as the password for git over HTTP, so no auth layer changed. Logout deletes that token.
+- Passwords: argon2id (19 MiB, t=2, p=1, PHC string), run on the blocking pool behind a 2-permit semaphore, rehashed on login if
+  parameters are outdated; length policy only (8-256 chars). Unknown/disabled/locked/wrong-password all return the same 401 and spend
+  one verification of time (dummy hash). 10 consecutive failures lock the account for 15 minutes; an admin can unlock.
+- Password change needs the current password, revokes the user's other login sessions, leaves API tokens alone. Admin password reset
+  revokes login sessions. **Disabling an account deletes all of its tokens** (login and API).
+- Not done: per-IP rate limiting (needs trusted-proxy handling), `is_admin` for users, email verification/password reset by email,
+  2FA, OAuth, SSH key endpoints and the SSH server (next).
+
+| (this) | Accounts and login API: argon2id passwords, login/logout, `/user`, password change, sessions list/revoke, admin user create/list/get/update, lockout, disable; OpenAPI entries | 11 integration tests (`tests/accounts.rs`, real server), 6 password unit tests, 6 store tests, openapi parse/`$ref` test; full suite green: 62 lib, 11 accounts, hurl 251/251, 38 + 8 CLI, 6 git_http, 2 openapi |

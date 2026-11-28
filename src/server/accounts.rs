@@ -1,0 +1,645 @@
+//! Human accounts over the API: login/logout, the current user, password change, sessions,
+//! and admin user management.
+//!
+//! A login does not introduce a new credential type: it mints an ordinary expiring API token
+//! (marked in `login_sessions`), which works for the REST API and as the password for git over
+//! HTTP. Cookie sessions and CSRF protection only matter for a browser UI and are not part of this.
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header::USER_AGENT},
+    response::IntoResponse,
+    routing::{delete, get, patch, post, put},
+};
+use chrono::{Duration, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::auth::password::{
+    dummy_verify, hash_password_async, needs_rehash, validate_password_policy,
+    verify_password_async,
+};
+use crate::auth::{RequireAdmin, RequirePrincipal, TokenGenerator};
+use crate::error::Error;
+use crate::server::AppState;
+use crate::server::response::{ApiError, ApiResponse, PaginatedResponse, paginate};
+use crate::server::validation::validate_namespace_name;
+use crate::types::{LoginSession, Namespace, Principal, Token, User};
+
+/// Consecutive failed logins before an account is locked.
+const MAX_FAILED_LOGINS: i64 = 10;
+/// How long a locked account refuses logins.
+const LOCKOUT_MINUTES: i64 = 15;
+const MAX_EMAIL_LEN: usize = 254;
+const MAX_DISPLAY_NAME_CHARS: usize = 100;
+const DEFAULT_PAGE_SIZE: i32 = 50;
+
+pub fn public_router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout))
+        .route("/user", get(get_me))
+        .route("/user", patch(update_me))
+        .route("/user/password", put(change_password))
+        .route("/user/sessions", get(list_sessions))
+        .route("/user/sessions", delete(revoke_other_sessions))
+}
+
+pub fn admin_router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/users", post(admin_create_user))
+        .route("/users", get(admin_list_users))
+        .route("/users/{id}", get(admin_get_user))
+        .route("/users/{id}", patch(admin_update_user))
+}
+
+// ---------------------------------------------------------------------------------------------
+// validation
+
+pub fn validate_email(email: &str) -> Result<(), String> {
+    if email.len() > MAX_EMAIL_LEN {
+        return Err("Email address is too long".into());
+    }
+    if email.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Email address cannot contain whitespace".into());
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return Err("Email address must contain '@'".into());
+    };
+    if local.is_empty() || domain.is_empty() || domain.contains('@') {
+        return Err("Email address is not valid".into());
+    }
+    if !domain.contains('.') || domain.starts_with('.') || domain.ends_with('.') {
+        return Err("Email address is not valid".into());
+    }
+    Ok(())
+}
+
+fn validate_display_name(name: &str) -> Result<(), String> {
+    if name.chars().count() > MAX_DISPLAY_NAME_CHARS {
+        return Err(format!(
+            "Display name cannot exceed {MAX_DISPLAY_NAME_CHARS} characters"
+        ));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("Display name cannot contain control characters".into());
+    }
+    Ok(())
+}
+
+fn store_err(what: &'static str) -> impl Fn(Error) -> ApiError {
+    move |e| {
+        tracing::error!("{what}: {e}");
+        ApiError::internal(what)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// login / logout
+
+#[derive(Deserialize)]
+pub struct LoginRequest {
+    /// Username or email address.
+    pub login: String,
+    pub password: String,
+}
+
+#[derive(Serialize)]
+struct LoginResponse {
+    token: String,
+    expires_at: chrono::DateTime<Utc>,
+    user: User,
+}
+
+fn invalid_credentials() -> ApiError {
+    // One message for every failure (unknown user, wrong password, disabled, locked) so the
+    // response does not reveal which accounts exist.
+    ApiError::unauthorized("Invalid credentials")
+}
+
+/// Mints an expiring API token for the user and records it as a login session.
+async fn issue_login_token(
+    state: &Arc<AppState>,
+    user: &User,
+    user_agent: Option<String>,
+) -> Result<(String, chrono::DateTime<Utc>), ApiError> {
+    let generator = TokenGenerator::new();
+    let now = Utc::now();
+    let expires_at = now + state.session_ttl;
+
+    for _ in 0..3 {
+        let (raw, lookup, hash) = generator
+            .generate()
+            .map_err(store_err("Failed to create token"))?;
+        let token = Token {
+            id: Uuid::new_v4().to_string(),
+            token_hash: hash,
+            token_lookup: lookup,
+            is_admin: false,
+            principal_id: Some(user.principal_id.clone()),
+            created_at: now,
+            expires_at: Some(expires_at),
+            last_used_at: None,
+            scope_repo_id: None,
+            scope: None,
+        };
+        let session = LoginSession {
+            token_id: token.id.clone(),
+            user_id: user.id.clone(),
+            ip: None,
+            user_agent: user_agent.clone().map(|ua| ua.chars().take(200).collect()),
+            created_at: now,
+        };
+        match state.store.create_login_session(&token, &session).await {
+            Ok(()) => return Ok((raw, expires_at)),
+            Err(Error::TokenLookupCollision) => continue,
+            Err(e) => return Err(store_err("Failed to create session")(e)),
+        }
+    }
+    Err(ApiError::internal("Failed to create session"))
+}
+
+pub async fn login(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let login = req.login.trim();
+    let user = if login.contains('@') {
+        state.store.get_user_by_email(login).await
+    } else {
+        state
+            .store
+            .get_user_by_username(&login.to_lowercase())
+            .await
+    }
+    .map_err(store_err("Failed to look up user"))?;
+
+    let now = Utc::now();
+
+    // Every failure path below spends the cost of one verification so timing does not reveal
+    // whether the account exists, is disabled, or is locked.
+    let Some(mut user) = user else {
+        dummy_verify(req.password).await;
+        return Err(invalid_credentials());
+    };
+
+    let locked = user.locked_until.is_some_and(|until| until > now);
+    let Some(hash) = user
+        .password_hash
+        .clone()
+        .filter(|_| user.is_active && !locked)
+    else {
+        dummy_verify(req.password).await;
+        return Err(invalid_credentials());
+    };
+
+    let password = req.password;
+    let ok = verify_password_async(password.clone(), hash.clone())
+        .await
+        .map_err(store_err("Failed to verify password"))?;
+
+    if !ok {
+        user.failed_login_count += 1;
+        if user.failed_login_count >= MAX_FAILED_LOGINS {
+            user.locked_until = Some(now + Duration::minutes(LOCKOUT_MINUTES));
+            user.failed_login_count = 0;
+        }
+        state
+            .store
+            .update_user(&user)
+            .await
+            .map_err(store_err("Failed to record login failure"))?;
+        return Err(invalid_credentials());
+    }
+
+    user.failed_login_count = 0;
+    user.locked_until = None;
+    user.last_login_at = Some(now);
+    if needs_rehash(&hash) {
+        // upgrade weaker/older hashes transparently
+        user.password_hash = Some(
+            hash_password_async(password)
+                .await
+                .map_err(store_err("Failed to upgrade password hash"))?,
+        );
+    }
+    state
+        .store
+        .update_user(&user)
+        .await
+        .map_err(store_err("Failed to update user"))?;
+
+    let user_agent = headers
+        .get(USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let (token, expires_at) = issue_login_token(&state, &user, user_agent).await?;
+
+    Ok(Json(ApiResponse::success(LoginResponse {
+        token,
+        expires_at,
+        user,
+    })))
+}
+
+pub async fn logout(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, ApiError> {
+    state
+        .store
+        .delete_token(&auth.token.id)
+        .await
+        .map_err(store_err("Failed to log out"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------------------------
+// the current user
+
+async fn current_user(state: &Arc<AppState>, auth: &RequirePrincipal) -> Result<User, ApiError> {
+    state
+        .store
+        .get_user_by_principal_id(&auth.principal.id)
+        .await
+        .map_err(store_err("Failed to load user"))?
+        .ok_or_else(|| ApiError::not_found("This principal has no user account"))
+}
+
+pub async fn get_me(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(ApiResponse::success(
+        current_user(&state, &auth).await?,
+    )))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateMeRequest {
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+}
+
+pub async fn update_me(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateMeRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut user = current_user(&state, &auth).await?;
+
+    if let Some(email) = req.email {
+        let email = email.trim().to_string();
+        validate_email(&email).map_err(ApiError::bad_request)?;
+        user.email = email;
+    }
+    if let Some(name) = req.display_name {
+        let name = name.trim().to_string();
+        validate_display_name(&name).map_err(ApiError::bad_request)?;
+        user.display_name = name;
+    }
+
+    match state.store.update_user(&user).await {
+        Ok(()) => {}
+        Err(Error::AlreadyExists) => return Err(ApiError::conflict("Email already in use")),
+        Err(e) => return Err(store_err("Failed to update user")(e)),
+    }
+
+    Ok(Json(ApiResponse::success(
+        current_user(&state, &auth).await?,
+    )))
+}
+
+#[derive(Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+pub async fn change_password(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ChangePasswordRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut user = current_user(&state, &auth).await?;
+
+    let Some(hash) = user.password_hash.clone() else {
+        return Err(ApiError::bad_request(
+            "Password login is disabled for this account",
+        ));
+    };
+    let ok = verify_password_async(req.current_password, hash)
+        .await
+        .map_err(store_err("Failed to verify password"))?;
+    if !ok {
+        // 403, not 401: the caller IS authenticated, the extra confirmation failed
+        return Err(ApiError::forbidden("Current password is incorrect"));
+    }
+
+    validate_password_policy(&req.new_password).map_err(ApiError::bad_request)?;
+    user.password_hash = Some(
+        hash_password_async(req.new_password)
+            .await
+            .map_err(store_err("Failed to hash password"))?,
+    );
+    state
+        .store
+        .update_user(&user)
+        .await
+        .map_err(store_err("Failed to update password"))?;
+
+    // every other login session is revoked; API tokens are left alone on purpose
+    state
+        .store
+        .delete_user_login_tokens(&user.id, Some(&auth.token.id))
+        .await
+        .map_err(store_err("Failed to revoke sessions"))?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+struct SessionResponse {
+    token_id: String,
+    current: bool,
+    created_at: chrono::DateTime<Utc>,
+    expires_at: Option<chrono::DateTime<Utc>>,
+    last_used_at: Option<chrono::DateTime<Utc>>,
+    user_agent: Option<String>,
+}
+
+pub async fn list_sessions(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let user = current_user(&state, &auth).await?;
+    let sessions = state
+        .store
+        .list_user_login_sessions(&user.id)
+        .await
+        .map_err(store_err("Failed to list sessions"))?;
+
+    let mut out = Vec::with_capacity(sessions.len());
+    for s in sessions {
+        let token = state
+            .store
+            .get_token_by_id(&s.token_id)
+            .await
+            .map_err(store_err("Failed to load session token"))?;
+        out.push(SessionResponse {
+            current: s.token_id == auth.token.id,
+            expires_at: token.as_ref().and_then(|t| t.expires_at),
+            last_used_at: token.as_ref().and_then(|t| t.last_used_at),
+            token_id: s.token_id,
+            created_at: s.created_at,
+            user_agent: s.user_agent,
+        });
+    }
+    Ok(Json(ApiResponse::success(out)))
+}
+
+/// "Log out everywhere else": revokes every login session except the one making the request.
+pub async fn revoke_other_sessions(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let user = current_user(&state, &auth).await?;
+    state
+        .store
+        .delete_user_login_tokens(&user.id, Some(&auth.token.id))
+        .await
+        .map_err(store_err("Failed to revoke sessions"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------------------------
+// admin: user management
+
+#[derive(Deserialize)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub email: String,
+    pub password: String,
+    #[serde(default)]
+    pub display_name: String,
+}
+
+pub async fn admin_create_user(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateUserRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    validate_namespace_name(&req.username).map_err(ApiError::bad_request)?;
+    let email = req.email.trim().to_string();
+    validate_email(&email).map_err(ApiError::bad_request)?;
+    let display_name = req.display_name.trim().to_string();
+    validate_display_name(&display_name).map_err(ApiError::bad_request)?;
+    validate_password_policy(&req.password).map_err(ApiError::bad_request)?;
+
+    let password_hash = hash_password_async(req.password)
+        .await
+        .map_err(store_err("Failed to hash password"))?;
+
+    let now = Utc::now();
+    let ns = Namespace {
+        id: Uuid::new_v4().to_string(),
+        name: req.username.clone(),
+        created_at: now,
+        repo_limit: None,
+        storage_limit_bytes: None,
+        external_id: None,
+    };
+    let principal = Principal {
+        id: Uuid::new_v4().to_string(),
+        primary_namespace_id: ns.id.clone(),
+        created_at: now,
+        updated_at: now,
+    };
+    let user = User {
+        id: Uuid::new_v4().to_string(),
+        principal_id: principal.id.clone(),
+        username: req.username,
+        email,
+        display_name,
+        password_hash: Some(password_hash),
+        is_active: true,
+        failed_login_count: 0,
+        locked_until: None,
+        last_login_at: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    match state
+        .store
+        .create_user_account(&ns, &principal, &user)
+        .await
+    {
+        Ok(()) => {}
+        Err(Error::AlreadyExists) => {
+            return Err(ApiError::conflict("Username or email already in use"));
+        }
+        Err(e) => return Err(store_err("Failed to create user")(e)),
+    }
+
+    Ok((StatusCode::CREATED, Json(ApiResponse::success(user))))
+}
+
+#[derive(Deserialize)]
+pub struct ListUsersQuery {
+    pub cursor: Option<String>,
+}
+
+pub async fn admin_list_users(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ListUsersQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let cursor = query.cursor.as_deref().unwrap_or("");
+    let users = state
+        .store
+        .list_users(cursor, DEFAULT_PAGE_SIZE + 1)
+        .await
+        .map_err(store_err("Failed to list users"))?;
+    let (users, next_cursor, has_more) =
+        paginate(users, DEFAULT_PAGE_SIZE as usize, |u| u.id.clone());
+    Ok(Json(PaginatedResponse::new(users, next_cursor, has_more)))
+}
+
+pub async fn admin_get_user(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let user = state
+        .store
+        .get_user(&id)
+        .await
+        .map_err(store_err("Failed to load user"))?
+        .ok_or_else(|| ApiError::not_found("User not found"))?;
+    Ok(Json(ApiResponse::success(user)))
+}
+
+#[derive(Deserialize)]
+pub struct AdminUpdateUserRequest {
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    pub is_active: Option<bool>,
+    /// Sets a new password and revokes the user's login sessions.
+    pub password: Option<String>,
+    /// Clears a lockout early.
+    #[serde(default)]
+    pub unlock: bool,
+}
+
+pub async fn admin_update_user(
+    _admin: RequireAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<AdminUpdateUserRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut user = state
+        .store
+        .get_user(&id)
+        .await
+        .map_err(store_err("Failed to load user"))?
+        .ok_or_else(|| ApiError::not_found("User not found"))?;
+
+    let mut revoke_logins = false;
+    let mut disable = false;
+
+    if let Some(email) = req.email {
+        let email = email.trim().to_string();
+        validate_email(&email).map_err(ApiError::bad_request)?;
+        user.email = email;
+    }
+    if let Some(name) = req.display_name {
+        let name = name.trim().to_string();
+        validate_display_name(&name).map_err(ApiError::bad_request)?;
+        user.display_name = name;
+    }
+    if let Some(password) = req.password {
+        validate_password_policy(&password).map_err(ApiError::bad_request)?;
+        user.password_hash = Some(
+            hash_password_async(password)
+                .await
+                .map_err(store_err("Failed to hash password"))?,
+        );
+        revoke_logins = true;
+    }
+    if let Some(active) = req.is_active {
+        disable = user.is_active && !active;
+        user.is_active = active;
+    }
+    if req.unlock {
+        user.locked_until = None;
+        user.failed_login_count = 0;
+    }
+
+    match state.store.update_user(&user).await {
+        Ok(()) => {}
+        Err(Error::AlreadyExists) => return Err(ApiError::conflict("Email already in use")),
+        Err(e) => return Err(store_err("Failed to update user")(e)),
+    }
+
+    if disable {
+        // a disabled account loses ALL access: API tokens as well as login sessions
+        let tokens = state
+            .store
+            .list_principal_tokens(&user.principal_id)
+            .await
+            .map_err(store_err("Failed to list tokens"))?;
+        for t in tokens {
+            state
+                .store
+                .delete_token(&t.id)
+                .await
+                .map_err(store_err("Failed to revoke token"))?;
+        }
+    } else if revoke_logins {
+        state
+            .store
+            .delete_user_login_tokens(&user.id, None)
+            .await
+            .map_err(store_err("Failed to revoke sessions"))?;
+    }
+
+    let user = state
+        .store
+        .get_user(&id)
+        .await
+        .map_err(store_err("Failed to load user"))?
+        .ok_or_else(|| ApiError::not_found("User not found"))?;
+    Ok(Json(ApiResponse::success(user)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn email_validation() {
+        for ok in ["a@b.co", "first.last+tag@sub.example.org", "x@y.z"] {
+            assert!(validate_email(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "", "plain", "@b.co", "a@", "a@b", "a@@b.co", "a b@c.de", "a@b..", "a@.b.c", "a@b.c.",
+            "a\n@b.co",
+        ] {
+            assert!(validate_email(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_email(&format!("{}@b.co", "a".repeat(260))).is_err());
+    }
+
+    #[test]
+    fn display_name_validation() {
+        assert!(validate_display_name("Ada Lovelace — 🦀").is_ok());
+        assert!(validate_display_name("").is_ok());
+        assert!(validate_display_name("bad\nname").is_err());
+        assert!(validate_display_name(&"x".repeat(101)).is_err());
+    }
+}

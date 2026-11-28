@@ -18,6 +18,10 @@ servers:
     description: Local development server
 
 tags:
+  - name: accounts
+    description: User accounts, login and sessions
+  - name: admin-users
+    description: Admin user management
   - name: health
     description: Health check endpoints
   - name: admin-namespaces
@@ -3602,6 +3606,203 @@ paths:
   # ============================================================================
   # GIT PROTOCOL - Smart HTTP
   # ============================================================================
+  /api/v1/auth/login:
+    post:
+      tags: [accounts]
+      summary: Log in with a password.
+      description: >
+        Verifies a username-or-email and password and returns an expiring API token (lifetime set by
+        GIRUST_SESSION_DAYS, default 30). The token works for the REST API and as the password for
+        git over HTTP. Every failure (unknown user, wrong password, disabled or locked account)
+        returns the same 401. After 10 consecutive failures an account is locked for 15 minutes.
+      operationId: authLogin
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [login, password]
+              properties:
+                login: {type: string, description: Username or email address}
+                password: {type: string}
+      responses:
+        '200':
+          description: Logged in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      token: {type: string}
+                      expires_at: {type: string, format: date-time}
+                      user: {$ref: '#/components/schemas/User'}
+                  error: {type: string, nullable: true}
+        '401':
+          description: Invalid credentials
+  /api/v1/auth/logout:
+    post:
+      tags: [accounts]
+      summary: Revoke the token used for this request.
+      operationId: authLogout
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Token revoked
+  /api/v1/user:
+    get:
+      tags: [accounts]
+      summary: The authenticated user.
+      operationId: getCurrentUser
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: '#/components/schemas/User'}
+                  error: {type: string, nullable: true}
+        '404':
+          description: The token's principal has no user account
+    patch:
+      tags: [accounts]
+      summary: Update email and display name.
+      operationId: updateCurrentUser
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: {type: string}
+                display_name: {type: string, maxLength: 100}
+      responses:
+        '200': {description: Updated user}
+        '400': {description: Invalid email or display name}
+        '409': {description: Email already in use}
+  /api/v1/user/password:
+    put:
+      tags: [accounts]
+      summary: Change the password.
+      description: Requires the current password. Revokes every other login session; API tokens are not affected.
+      operationId: changePassword
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: {type: string}
+                new_password: {type: string, minLength: 8, maxLength: 256}
+      responses:
+        '204': {description: Password changed}
+        '400': {description: New password does not meet the policy}
+        '403': {description: Current password is incorrect}
+  /api/v1/user/sessions:
+    get:
+      tags: [accounts]
+      summary: List login sessions.
+      operationId: listSessions
+      security:
+        - bearerAuth: []
+      responses:
+        '200': {description: Login sessions, with the calling one marked current}
+    delete:
+      tags: [accounts]
+      summary: Revoke every other login session.
+      operationId: revokeOtherSessions
+      security:
+        - bearerAuth: []
+      responses:
+        '204': {description: Other sessions revoked}
+  /api/v1/admin/users:
+    post:
+      tags: [admin-users]
+      summary: Create a user account.
+      description: Creates the personal namespace, principal and user in one transaction.
+      operationId: adminCreateUser
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, email, password]
+              properties:
+                username: {type: string, description: Becomes the personal namespace name; lowercase, not reserved}
+                email: {type: string}
+                password: {type: string, minLength: 8, maxLength: 256}
+                display_name: {type: string, maxLength: 100}
+      responses:
+        '201': {description: User created}
+        '400': {description: Invalid username, email, display name or password}
+        '409': {description: Username or email already in use}
+    get:
+      tags: [admin-users]
+      summary: List users.
+      operationId: adminListUsers
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        '200': {description: A page of users}
+  /api/v1/admin/users/{id}:
+    get:
+      tags: [admin-users]
+      summary: Get a user.
+      operationId: adminGetUser
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: The user}
+        '404': {description: Not found}
+    patch:
+      tags: [admin-users]
+      summary: Update a user.
+      description: >
+        Setting a password revokes the user's login sessions. Setting is_active to false revokes ALL
+        of the user's tokens (login sessions and API tokens). unlock clears a lockout.
+      operationId: adminUpdateUser
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: {type: string}
+                display_name: {type: string}
+                is_active: {type: boolean}
+                password: {type: string}
+                unlock: {type: boolean}
+      responses:
+        '200': {description: Updated user}
+        '404': {description: Not found}
   /git/{namespace}/{repo}/info/refs:
     get:
       tags:
@@ -3959,6 +4160,19 @@ components:
       description: HTTP Basic authentication for Git protocol endpoints. Use any username with your bearer token as the password.
 
   schemas:
+    User:
+      type: object
+      properties:
+        id: {type: string}
+        principal_id: {type: string}
+        username: {type: string, description: Name of the personal namespace}
+        email: {type: string}
+        display_name: {type: string}
+        is_active: {type: boolean}
+        last_login_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
     # ============================================================================
     # Error Response
     # ============================================================================
