@@ -10,7 +10,7 @@
 //!   `VACUUM INTO <db>.pre-migration-<N>.bak`.
 //! * Foreign keys are switched off while a migration runs (SQLite's documented procedure
 //!   for schema changes) and `PRAGMA foreign_key_check` must come back empty before commit.
-//! * Databases created by cutman versions before this runner existed (they have the
+//! * Databases created by girust versions before this runner existed (they have the
 //!   baseline tables but no `schema_migrations`) are adopted: missing legacy columns are
 //!   added and migration 1 is recorded without being re-run destructively (the baseline
 //!   SQL is idempotent `CREATE ... IF NOT EXISTS`).
@@ -37,7 +37,7 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
     post: Some(ensure_legacy_token_scope_columns),
 }];
 
-/// Cutman's original ad-hoc migration: tokens gained `scope_repo_id` / `scope_bits`.
+/// Girust's original ad-hoc migration: tokens gained `scope_repo_id` / `scope_bits`.
 fn ensure_legacy_token_scope_columns(tx: &Transaction<'_>) -> Result<()> {
     let has_scope: bool = tx.query_row(
         "SELECT COUNT(*) FROM pragma_table_info('tokens') WHERE name = 'scope_repo_id'",
@@ -217,7 +217,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("legacy.db");
         {
-            // a database as older cutman versions created it: no scope columns, no schema_migrations
+            // a database as older girust versions created it: no scope columns, no schema_migrations
             let legacy_schema = SCHEMA
                 .replace("    scope_repo_id TEXT REFERENCES repos(id) ON DELETE CASCADE,\n", "")
                 .replace("    scope_bits INTEGER,\n", "");

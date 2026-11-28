@@ -234,7 +234,7 @@ pub fn run_repo_tag(
         anyhow::bail!("--tags is required in non-interactive mode");
     } else {
         if tags_resp.data.is_empty() {
-            println!("No tags available. Create tags first with 'cutman tag create'.");
+            println!("No tags available. Create tags first with 'girust tag create'.");
             return Ok(());
         }
 

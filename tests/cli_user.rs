@@ -12,7 +12,7 @@ use std::process::Command as ProcessCommand;
 use common::TestServer;
 
 fn cli_cmd(config_dir: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("cutman").expect("failed to find binary");
+    let mut cmd = Command::cargo_bin("girust").expect("failed to find binary");
     cmd.env("NO_COLOR", "1");
     cmd.env("HOME", config_dir.path());
     cmd.env("XDG_CONFIG_HOME", config_dir.path());
@@ -163,7 +163,7 @@ fn auth_login_requires_server_in_non_interactive_mode() {
             "auth",
             "login",
             "--token",
-            "cutman_test",
+            "girust_test",
             "--non-interactive",
         ])
         .assert()
@@ -245,7 +245,7 @@ async fn auth_login_and_credential_helper_roundtrip() {
         .expect("credential get");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("username=cutman"));
+    assert!(stdout.contains("username=girust"));
     assert!(stdout.contains(&format!("password={}", principal.principal_token)));
 
     let output = cli_cmd(&config_dir)

@@ -2,17 +2,17 @@
 set -e
 
 if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
-    exec cutman "$@"
+    exec girust "$@"
 fi
 
-if [ ! -f "$CUTMAN_DATA_DIR/.admin_token" ]; then
-    cutman admin init --data-dir "$CUTMAN_DATA_DIR" --non-interactive
+if [ ! -f "$GIRUST_DATA_DIR/.admin_token" ]; then
+    girust admin init --data-dir "$GIRUST_DATA_DIR" --non-interactive
 fi
 
-set -- serve --data-dir "$CUTMAN_DATA_DIR" --host 0.0.0.0 --port "$CUTMAN_PORT" "$@"
+set -- serve --data-dir "$GIRUST_DATA_DIR" --host 0.0.0.0 --port "$GIRUST_PORT" "$@"
 
-if [ -n "$CUTMAN_PUBLIC_BASE_URL" ]; then
-    set -- "$@" --public-base-url "$CUTMAN_PUBLIC_BASE_URL"
+if [ -n "$GIRUST_PUBLIC_BASE_URL" ]; then
+    set -- "$@" --public-base-url "$GIRUST_PUBLIC_BASE_URL"
 fi
 
-exec cutman "$@"
+exec girust "$@"

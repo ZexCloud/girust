@@ -58,12 +58,12 @@ pub fn run_auth_login(
         anyhow::bail!("--token is required in non-interactive mode");
     } else {
         Text::new("Token:")
-            .with_placeholder("cutman_...")
+            .with_placeholder("girust_...")
             .prompt()?
     };
 
-    if !token.starts_with("cutman_") {
-        anyhow::bail!("Invalid token format. Token should start with 'cutman_'");
+    if !(token.starts_with("girust_") || token.starts_with("cutman_")) {
+        anyhow::bail!("Invalid token format. Token should start with 'girust_'");
     }
 
     let creds = Credentials {

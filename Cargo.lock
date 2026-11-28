@@ -470,46 +470,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cutman"
-version = "0.0.2"
-dependencies = [
- "anyhow",
- "argon2",
- "assert_cmd",
- "assert_fs",
- "async-compression",
- "axum",
- "base64",
- "bytes",
- "chrono",
- "clap",
- "flate2",
- "futures-util",
- "git2",
- "glob",
- "hex",
- "inquire",
- "predicates",
- "rand 0.8.5",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "toml",
- "tower",
- "tracing",
- "tracing-subscriber",
- "urlencoding",
- "uuid",
-]
-
-[[package]]
 name = "difflib"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -747,6 +707,46 @@ dependencies = [
  "r-efi",
  "wasip2",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "girust"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "assert_cmd",
+ "assert_fs",
+ "async-compression",
+ "axum",
+ "base64",
+ "bytes",
+ "chrono",
+ "clap",
+ "flate2",
+ "futures-util",
+ "git2",
+ "glob",
+ "hex",
+ "inquire",
+ "predicates",
+ "rand 0.8.5",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "urlencoding",
+ "uuid",
 ]
 
 [[package]]

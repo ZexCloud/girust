@@ -32,7 +32,7 @@ impl TestServer {
 
         let temp_dir = TempDir::new().expect("create temp dir");
         let data_dir = temp_dir.path();
-        let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/cutman");
+        let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/girust");
 
         let init_output = Command::new(&binary)
             .args(["admin", "init", "--data-dir"])

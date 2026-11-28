@@ -8,8 +8,8 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
-use cutman::auth::TokenGenerator;
-use cutman::cli::{
+use girust::auth::TokenGenerator;
+use girust::cli::{
     AdminCommands, AuthCommands, CredentialCommands, FolderCommands, NamespaceCommands,
     PermissionCommands, PrincipalCommands, RepoCommands, TagCommands, TokenCommands,
     print_credential_help, run_auth_login, run_auth_logout, run_credential_erase,
@@ -20,10 +20,10 @@ use cutman::cli::{
     run_repo_delete, run_repo_move, run_repo_tag, run_tag_create, run_tag_delete, run_token_create,
     run_token_revoke,
 };
-use cutman::config::{ServerConfig, ServerConfigOverrides};
-use cutman::server::{AppState, create_router};
-use cutman::store::{SqliteStore, Store};
-use cutman::types::{Namespace, Principal, Token};
+use girust::config::{ServerConfig, ServerConfigOverrides};
+use girust::server::{AppState, create_router};
+use girust::store::{SqliteStore, Store};
+use girust::types::{Namespace, Principal, Token};
 
 fn create_token(
     generator: &TokenGenerator,
@@ -55,7 +55,7 @@ fn set_restrictive_permissions(path: &std::path::Path) {
 }
 
 #[derive(Parser)]
-#[command(name = "cutman")]
+#[command(name = "girust")]
 #[command(about = "A Git hosting server", long_about = None)]
 struct Cli {
     #[command(subcommand)]
@@ -72,7 +72,7 @@ enum Commands {
 
     /// Start the server
     Serve {
-        /// Config file path (default: ./server.toml or /etc/cutman/server.toml)
+        /// Config file path (default: ./server.toml or /etc/girust/server.toml)
         #[arg(long, short)]
         config: Option<String>,
 
@@ -122,7 +122,7 @@ enum Commands {
         command: TagCommands,
     },
 
-    /// Git credential helper (use: git config credential.helper "cutman credential")
+    /// Git credential helper (use: git config credential.helper "girust credential")
     Credential {
         #[command(subcommand)]
         command: Option<CredentialCommands>,
@@ -139,7 +139,7 @@ fn run_init(data_dir: String, non_interactive: bool) -> anyhow::Result<()> {
     let data_path: std::path::PathBuf = data_dir.into();
     fs::create_dir_all(&data_path)?;
 
-    let db_path = data_path.join("cutman.db");
+    let db_path = data_path.join("girust.db");
     let store = SqliteStore::new(&db_path)?;
     store.initialize()?;
 
@@ -242,7 +242,7 @@ fn create_default_principal_prompt(
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env().add_directive("cutman=info".parse()?))
+        .with_env_filter(EnvFilter::from_default_env().add_directive("girust=info".parse()?))
         .init();
 
     let cli = Cli::parse();
@@ -509,7 +509,7 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
     let token_file = config.data_dir.join(".admin_token");
     if !token_file.exists() {
         bail!(
-            "Server not initialized. Run 'cutman admin init' first to create the database and admin token."
+            "Server not initialized. Run 'girust admin init' first to create the database and admin token."
         );
     }
 
@@ -517,7 +517,7 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
     store.initialize()?;
     if !store.has_admin_token()? {
         bail!(
-            "Server not initialized. Run 'cutman admin init' first to create the database and admin token."
+            "Server not initialized. Run 'girust admin init' first to create the database and admin token."
         );
     }
 

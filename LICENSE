@@ -1,6 +1,28 @@
+NOTE ABOUT LICENSING (please read)
+==================================
+
+girust is in early development and is currently distributed under the MIT License
+(the full text is below). This is the licence of the code as it stands today, including
+the code inherited from bantamhq/cutman.
+
+The project may move to a more strongly copyleft licence (for example the GNU AGPL-3.0)
+as features that require it are added, for instance code ported from projects that
+are themselves under GPL-family licences. If that happens:
+
+  * code that is already published under the MIT License stays available under the MIT
+    License to anyone who received it under those terms;
+  * new files and new versions may carry a different licence, which will be stated in the
+    file headers and in this LICENSE file, together with the date of the change;
+  * third-party code keeps its own licence; see NOTICE.
+
+Until a change is announced here, everything in this repository is MIT-licensed.
+
+----------------------------------------------------------------------------------------
+
 MIT License
 
 Copyright (c) 2025 Bantam
+Copyright (c) 2026 girust contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

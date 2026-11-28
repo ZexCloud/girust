@@ -58,7 +58,7 @@ impl fmt::Display for TokenDisplay {
         };
         write!(
             f,
-            "cutman_{}...  {}  created {}  {}",
+            "girust_{}...  {}  created {}  {}",
             self.token.token_lookup, user, created, last_used
         )
     }

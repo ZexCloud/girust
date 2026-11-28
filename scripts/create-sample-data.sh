@@ -1,6 +1,6 @@
 #!/bin/bash
 # Creates sample data for testing the TUI
-# Uses credentials from ~/.config/cutman/credentials.toml
+# Uses credentials from ~/.config/girust/credentials.toml
 
 set -e
 
@@ -11,10 +11,10 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 # Parse credentials file
-CREDS_FILE="${HOME}/.config/cutman/credentials.toml"
+CREDS_FILE="${HOME}/.config/girust/credentials.toml"
 
 if [ ! -f "$CREDS_FILE" ]; then
-    echo -e "${RED}Error: Not logged in. Run 'cutman auth login' first.${NC}"
+    echo -e "${RED}Error: Not logged in. Run 'girust auth login' first.${NC}"
     exit 1
 fi
 
@@ -212,4 +212,4 @@ echo "  - 10 repos in various folders"
 echo "  - 2 empty folders (ios, android)"
 echo "  - 5 tags"
 echo ""
-echo "Run 'cutman manage' to test the TUI"
+echo "Run 'girust manage' to test the TUI"

@@ -43,7 +43,7 @@ fn git_error_response(err: GitAuthError) -> Response {
     if err.requires_auth_header() {
         response.headers_mut().insert(
             "WWW-Authenticate",
-            "Basic realm=\"cutman\"".parse().unwrap(),
+            "Basic realm=\"girust\"".parse().unwrap(),
         );
     }
 

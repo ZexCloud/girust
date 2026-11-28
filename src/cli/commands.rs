@@ -343,7 +343,7 @@ pub enum RepoCommands {
 pub enum CredentialCommands {
     /// Output credentials for git (reads from stdin)
     Get,
-    /// No-op (use 'cutman auth login' instead)
+    /// No-op (use 'girust auth login' instead)
     Store,
     /// Clear credentials if host matches
     Erase,

@@ -928,7 +928,7 @@ fn get_commit_author(state: &AppState, principal: &crate::types::Principal) -> (
         .flatten()
         .map(|ns| ns.name)
         .unwrap_or_else(|| "Unknown".to_string());
-    let email = format!("{}@noreply.cutman", name);
+    let email = format!("{}@noreply.girust", name);
     (name, email)
 }
 

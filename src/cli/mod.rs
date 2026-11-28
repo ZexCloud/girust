@@ -40,11 +40,11 @@ use crate::store::SqliteStore;
 /// Initialize store from data directory, checking it exists
 pub fn init_store(data_dir: &str) -> anyhow::Result<SqliteStore> {
     let data_path: std::path::PathBuf = data_dir.into();
-    let db_path = data_path.join("cutman.db");
+    let db_path = data_path.join("girust.db");
 
     if !db_path.exists() {
         anyhow::bail!(
-            "Database not found at {}. Run 'cutman admin init' first.",
+            "Database not found at {}. Run 'girust admin init' first.",
             db_path.display()
         );
     }

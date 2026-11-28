@@ -35,17 +35,17 @@ impl Default for GitLimits {
 }
 
 impl GitLimits {
-    /// Reads `FORGE_MAX_PUSH_BYTES` and `FORGE_GIT_TIMEOUT_SECS`, falling back to defaults.
+    /// Reads `GIRUST_MAX_PUSH_BYTES` and `GIRUST_GIT_TIMEOUT_SECS`, falling back to defaults.
     #[must_use]
     pub fn from_env() -> Self {
         let mut limits = Self::default();
-        if let Some(v) = std::env::var("FORGE_MAX_PUSH_BYTES")
+        if let Some(v) = std::env::var("GIRUST_MAX_PUSH_BYTES")
             .ok()
             .and_then(|v| v.parse().ok())
         {
             limits.max_body_bytes = v;
         }
-        if let Some(v) = std::env::var("FORGE_GIT_TIMEOUT_SECS")
+        if let Some(v) = std::env::var("GIRUST_GIT_TIMEOUT_SECS")
             .ok()
             .and_then(|v| v.parse().ok())
         {

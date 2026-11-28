@@ -1,4 +1,4 @@
-//! # Cutman
+//! # Girust
 //!
 //! A Git hosting server, usable both as a standalone binary and as a library.
 //!
@@ -6,16 +6,16 @@
 //!
 //! ```toml
 //! [dependencies]
-//! cutman = { version = "0.1", default-features = false }
+//! girust = { version = "0.1", default-features = false }
 //! ```
 //!
 //! ```rust,ignore
 //! use std::sync::Arc;
 //! use std::path::PathBuf;
-//! use cutman::server::{AppState, create_router};
-//! use cutman::store::SqliteStore;
+//! use girust::server::{AppState, create_router};
+//! use girust::store::SqliteStore;
 //!
-//! let store = SqliteStore::new(&PathBuf::from("./data/cutman.db")).unwrap();
+//! let store = SqliteStore::new(&PathBuf::from("./data/girust.db")).unwrap();
 //! store.initialize().unwrap();
 //!
 //! let state = Arc::new(AppState::new(

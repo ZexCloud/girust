@@ -35,7 +35,7 @@ echo "Data directory: $DATA_DIR"
 echo "Server URL: $BASE_URL"
 
 echo "=== Initializing server ==="
-"$PROJECT_ROOT/target/release/cutman" admin init --data-dir "$DATA_DIR" --non-interactive
+"$PROJECT_ROOT/target/release/girust" admin init --data-dir "$DATA_DIR" --non-interactive
 
 # Read admin token from the token file
 ADMIN_TOKEN=$(cat "$DATA_DIR/.admin_token" 2>/dev/null || echo "")
@@ -46,7 +46,7 @@ fi
 echo "Admin token captured"
 
 echo "=== Starting server ==="
-"$PROJECT_ROOT/target/release/cutman" serve --data-dir "$DATA_DIR" --host "$HOST" --port "$PORT" &
+"$PROJECT_ROOT/target/release/girust" serve --data-dir "$DATA_DIR" --host "$HOST" --port "$PORT" &
 SERVER_PID=$!
 
 # Wait for server to start

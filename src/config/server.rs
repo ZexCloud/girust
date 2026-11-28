@@ -42,7 +42,7 @@ pub struct ServerConfigOverrides {
 
 impl ServerConfig {
     /// Default config file search paths.
-    const SEARCH_PATHS: &'static [&'static str] = &["./server.toml", "/etc/cutman/server.toml"];
+    const SEARCH_PATHS: &'static [&'static str] = &["./server.toml", "/etc/girust/server.toml"];
 
     pub fn socket_addr(&self) -> Result<SocketAddr, std::net::AddrParseError> {
         format!("{}:{}", self.host, self.port).parse()
@@ -50,7 +50,7 @@ impl ServerConfig {
 
     #[must_use]
     pub fn db_path(&self) -> PathBuf {
-        self.data_dir.join("cutman.db")
+        self.data_dir.join("girust.db")
     }
 
     /// Load config from a specific file path.

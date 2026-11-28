@@ -83,7 +83,7 @@ pub fn run_token_revoke(
 
     let confirmed = confirm_action(
         &format!(
-            "Revoke token cutman_{}... for user '{}'?",
+            "Revoke token girust_{}... for user '{}'?",
             token.token_lookup, user_label
         ),
         yes,

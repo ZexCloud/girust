@@ -41,7 +41,7 @@ fn credentials_match_host(stored_url: &str, requested_host: &str) -> bool {
     }
 }
 
-/// Handle `cutman credential get`
+/// Handle `girust credential get`
 pub fn run_credential_get() -> anyhow::Result<()> {
     let attrs = parse_credential_input()?;
 
@@ -63,23 +63,23 @@ pub fn run_credential_get() -> anyhow::Result<()> {
     let stdout = io::stdout();
     let mut handle = stdout.lock();
 
-    // Use "cutman" as the username (or could extract from token)
-    writeln!(handle, "username=cutman")?;
+    // Use "girust" as the username (or could extract from token)
+    writeln!(handle, "username=girust")?;
     writeln!(handle, "password={}", creds.token)?;
 
     Ok(())
 }
 
-/// Handle `cutman credential store`
+/// Handle `girust credential store`
 ///
-/// This is a no-op because users should use `cutman auth login` to store credentials.
+/// This is a no-op because users should use `girust auth login` to store credentials.
 pub fn run_credential_store() -> anyhow::Result<()> {
     // Consume stdin but don't actually store anything
     let _ = parse_credential_input();
     Ok(())
 }
 
-/// Handle `cutman credential erase`
+/// Handle `girust credential erase`
 ///
 /// Clears stored credentials if the host matches.
 pub fn run_credential_erase() -> anyhow::Result<()> {
@@ -106,20 +106,20 @@ pub fn run_credential_erase() -> anyhow::Result<()> {
 pub fn print_credential_help() {
     let path = credentials_path()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "~/.config/cutman/credentials.toml".to_string());
+        .unwrap_or_else(|_| "~/.config/girust/credentials.toml".to_string());
 
-    eprintln!("Git credential helper for cutman.");
+    eprintln!("Git credential helper for girust.");
     eprintln!();
     eprintln!("Usage:");
-    eprintln!("  git config --global credential.helper 'cutman credential'");
+    eprintln!("  git config --global credential.helper 'girust credential'");
     eprintln!();
     eprintln!("First, authenticate with:");
-    eprintln!("  cutman auth login --server <URL> --token <TOKEN>");
+    eprintln!("  girust auth login --server <URL> --token <TOKEN>");
     eprintln!();
     eprintln!("Credentials are stored at: {path}");
     eprintln!();
     eprintln!("Subcommands:");
     eprintln!("  get    - Output credentials for git (reads from stdin)");
-    eprintln!("  store  - No-op (use 'cutman auth login' instead)");
+    eprintln!("  store  - No-op (use 'girust auth login' instead)");
     eprintln!("  erase  - Clear credentials if host matches");
 }

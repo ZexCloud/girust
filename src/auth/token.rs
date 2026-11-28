@@ -15,7 +15,9 @@ const ARGON2_OUTPUT_LEN: usize = 32;
 /// Prefix of the stored hash for tokens hashed with SHA-256 (the current scheme).
 const SHA256_PREFIX: &str = "sha256$";
 
-const TOKEN_PREFIX: &str = "cutman";
+const TOKEN_PREFIX: &str = "girust";
+/// Tokens minted before the project was renamed (from upstream cutman) keep working.
+const LEGACY_TOKEN_PREFIX: &str = "cutman";
 const LOOKUP_LENGTH: usize = 8;
 const SECRET_LENGTH: usize = 24;
 const SECRET_BYTES: usize = 12;
@@ -46,7 +48,7 @@ impl TokenGenerator {
         }
     }
 
-    /// Generates a new token with the format: cutman_<lookup>_<secret>
+    /// Generates a new token with the format: girust_<lookup>_<secret>
     /// Returns (raw_token, lookup, hash)
     pub fn generate(&self) -> Result<(String, String, String)> {
         let lookup = generate_lookup();
@@ -121,8 +123,10 @@ fn build_token(lookup: &str, secret: &str) -> String {
 
 /// Parses a token string into its components (lookup, secret)
 pub fn parse_token(token: &str) -> Result<(String, String)> {
-    let prefix = format!("{TOKEN_PREFIX}_");
-    if !token.starts_with(&prefix) {
+    let has_known_prefix = [TOKEN_PREFIX, LEGACY_TOKEN_PREFIX]
+        .iter()
+        .any(|prefix| token.starts_with(&format!("{prefix}_")));
+    if !has_known_prefix {
         return Err(Error::InvalidTokenFormat);
     }
 
@@ -164,12 +168,12 @@ mod tests {
         let generator = TokenGenerator::new();
         let (token, lookup, _hash) = generator.generate().unwrap();
 
-        assert!(token.starts_with("cutman_"));
+        assert!(token.starts_with("girust_"));
         assert_eq!(lookup.len(), 8);
 
         let parts: Vec<&str> = token.split('_').collect();
         assert_eq!(parts.len(), 3);
-        assert_eq!(parts[0], "cutman");
+        assert_eq!(parts[0], "girust");
         assert_eq!(parts[1].len(), 8);
         assert_eq!(parts[2].len(), 24);
     }
@@ -193,9 +197,15 @@ mod tests {
 
     #[test]
     fn test_parse_token_valid() {
-        let (lookup, secret) = parse_token("cutman_12345678_123456789012345678901234").unwrap();
+        let (lookup, secret) = parse_token("girust_12345678_123456789012345678901234").unwrap();
         assert_eq!(lookup, "12345678");
         assert_eq!(secret, "123456789012345678901234");
+    }
+
+    #[test]
+    fn test_parse_token_accepts_legacy_cutman_prefix() {
+        let (lookup, _) = parse_token("cutman_12345678_123456789012345678901234").unwrap();
+        assert_eq!(lookup, "12345678");
     }
 
     #[test]
@@ -206,7 +216,7 @@ mod tests {
 
     #[test]
     fn test_parse_token_wrong_parts() {
-        let result = parse_token("cutman_12345678");
+        let result = parse_token("girust_12345678");
         assert!(result.is_err());
     }
 
@@ -231,7 +241,7 @@ mod tests {
         use argon2::password_hash::{PasswordHasher, SaltString, rand_core::OsRng};
 
         let generator = TokenGenerator::new();
-        let token = "cutman_12345678_123456789012345678901234";
+        let token = "girust_12345678_123456789012345678901234";
         let salt = SaltString::generate(&mut OsRng);
         let legacy = generator
             .argon2
@@ -241,7 +251,7 @@ mod tests {
 
         assert!(legacy.starts_with("$argon2id$"));
         assert!(generator.verify(token, &legacy).unwrap());
-        assert!(!generator.verify("cutman_12345678_wrongwrongwrongwrong00", &legacy).unwrap());
+        assert!(!generator.verify("girust_12345678_wrongwrongwrongwrong00", &legacy).unwrap());
     }
 
     #[test]

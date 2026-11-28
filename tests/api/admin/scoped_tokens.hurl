@@ -72,7 +72,7 @@ Content-Type: application/json
 }
 HTTP 201
 [Asserts]
-jsonpath "$.data.token" startsWith "cutman_"
+jsonpath "$.data.token" startsWith "girust_"
 jsonpath "$.data.metadata.scope.repo_id" == "{{repo_id}}"
 jsonpath "$.data.metadata.scope.allow" includes "repo:write"
 jsonpath "$.data.metadata.expires_at" exists

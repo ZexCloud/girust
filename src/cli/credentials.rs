@@ -17,16 +17,16 @@ pub struct CredentialsFile {
 pub fn credentials_path() -> anyhow::Result<PathBuf> {
     let home = std::env::var("HOME")
         .map_err(|_| anyhow::anyhow!("Could not determine home directory. Is $HOME set?"))?;
-    Ok(PathBuf::from(home).join(".config/cutman/credentials.toml"))
+    Ok(PathBuf::from(home).join(".config/girust/credentials.toml"))
 }
 
 pub fn load_credentials() -> anyhow::Result<Credentials> {
     let path = credentials_path()?;
     let content = fs::read_to_string(&path)
-        .map_err(|_| anyhow::anyhow!("Not logged in. Run 'cutman auth login' first."))?;
+        .map_err(|_| anyhow::anyhow!("Not logged in. Run 'girust auth login' first."))?;
     let file: CredentialsFile = toml::from_str(&content)?;
     file.default.ok_or_else(|| {
-        anyhow::anyhow!("Credentials file is corrupted. Run 'cutman auth login' to fix.")
+        anyhow::anyhow!("Credentials file is corrupted. Run 'girust auth login' to fix.")
     })
 }
 

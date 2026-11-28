@@ -1,4 +1,4 @@
-//! CLI integration tests for cutman admin commands.
+//! CLI integration tests for girust admin commands.
 //!
 //! Each test uses an isolated temp directory for the database, ensuring tests
 //! can run in parallel safely.
@@ -10,8 +10,8 @@ use std::path::Path;
 use assert_cmd::Command;
 use assert_fs::TempDir;
 use chrono::Utc;
-use cutman::store::{SqliteStore, Store};
-use cutman::types::Repo;
+use girust::store::{SqliteStore, Store};
+use girust::types::Repo;
 use predicates::prelude::*;
 use serde_json::Value;
 use uuid::Uuid;
@@ -36,7 +36,7 @@ impl TestContext {
     }
 
     fn init(&self) -> assert_cmd::assert::Assert {
-        Command::cargo_bin("cutman")
+        Command::cargo_bin("girust")
             .expect("failed to find binary")
             .args([
                 "admin",
@@ -49,7 +49,7 @@ impl TestContext {
     }
 
     fn cmd(&self) -> Command {
-        let mut cmd = Command::cargo_bin("cutman").expect("failed to find binary");
+        let mut cmd = Command::cargo_bin("girust").expect("failed to find binary");
         cmd.env("NO_COLOR", "1");
         cmd
     }
@@ -247,7 +247,7 @@ fn find_last_token_for_principal<'a>(tokens: &'a [Value], principal_id: &str) ->
 }
 
 fn open_store(ctx: &TestContext) -> SqliteStore {
-    let db_path = ctx.data_dir().join("cutman.db");
+    let db_path = ctx.data_dir().join("girust.db");
     SqliteStore::new(&db_path).expect("open store")
 }
 
@@ -280,12 +280,12 @@ fn init_creates_database_file_and_admin_token_file() {
 
     ctx.init().success();
 
-    assert!(ctx.data_dir().join("cutman.db").exists());
+    assert!(ctx.data_dir().join("girust.db").exists());
     assert!(ctx.data_dir().join(".admin_token").exists());
 
     let token_content = std::fs::read_to_string(ctx.data_dir().join(".admin_token"))
         .expect("failed to read token file");
-    assert!(token_content.starts_with("cutman_"));
+    assert!(token_content.starts_with("girust_"));
 }
 
 #[test]
@@ -1225,7 +1225,7 @@ fn permission_repo_grant_and_revoke_work() {
 fn serve_requires_initialization() {
     let temp_dir = TempDir::new().expect("failed to create temp dir");
 
-    Command::cargo_bin("cutman")
+    Command::cargo_bin("girust")
         .expect("failed to find binary")
         .args(["serve", "--data-dir"])
         .arg(temp_dir.path())

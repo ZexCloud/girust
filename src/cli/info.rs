@@ -175,7 +175,7 @@ pub fn run_info(data_dir: String, json: bool) -> anyhow::Result<()> {
         };
 
         println!();
-        println!("Cutman Server Status");
+        println!("Girust Server Status");
         println!("{}", "─".repeat(20));
         println!("Principals:  {}", info.principals);
         println!(

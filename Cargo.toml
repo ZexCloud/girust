@@ -1,21 +1,21 @@
 [package]
-name = "cutman"
+name = "girust"
 version = "0.0.2"
 edition = "2024"
 rust-version = "1.85"
-description = "A lightweight, self-hostable git server built for organizing code, experiments, and AI context."
+description = "A self-hostable Git forge written in Rust (early development; started from bantamhq/cutman)."
 license = "MIT"
-repository = "https://github.com/bantamhq/cutman"
-homepage = "https://github.com/bantamhq/cutman"
+repository = "https://github.com/ZexCloud/girust"
+homepage = "https://github.com/ZexCloud/girust"
 readme = "README.md"
-keywords = ["git", "server", "self-hosted", "cli"]
+keywords = ["git", "forge", "server", "self-hosted"]
 categories = ["command-line-utilities", "development-tools"]
 
 [lib]
 doctest = false
 
 [[bin]]
-name = "cutman"
+name = "girust"
 path = "src/main.rs"
 test = false
 required-features = ["cli"]

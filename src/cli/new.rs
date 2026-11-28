@@ -35,7 +35,7 @@ pub fn run_new(name: Option<String>, remote: String) -> anyhow::Result<()> {
         let name = original_dir
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or_else(|| anyhow::anyhow!("Could not determine repository name from folder. Use 'cutman new <name>' to specify one."))?
+            .ok_or_else(|| anyhow::anyhow!("Could not determine repository name from folder. Use 'girust new <name>' to specify one."))?
             .to_string();
         (None, name, original_dir.clone())
     };
@@ -79,7 +79,7 @@ pub fn run_new(name: Option<String>, remote: String) -> anyhow::Result<()> {
             } else {
                 // Remote exists with different URL - ask user what to do
                 let options = vec![
-                    format!("Update '{}' to point to cutman", remote),
+                    format!("Update '{}' to point to girust", remote),
                     "Add a new remote with a different name".to_string(),
                     "Cancel".to_string(),
                 ];
@@ -98,8 +98,8 @@ pub fn run_new(name: Option<String>, remote: String) -> anyhow::Result<()> {
                     remote
                 } else if choice.starts_with("Add") {
                     let new_remote = Text::new("Remote name:")
-                        .with_placeholder("cutman")
-                        .with_default("cutman")
+                        .with_placeholder("girust")
+                        .with_default("girust")
                         .prompt()?;
 
                     if existing_remotes.lines().any(|r| r == new_remote) {

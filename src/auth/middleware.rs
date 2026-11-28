@@ -70,7 +70,7 @@ impl IntoResponse for AuthError {
         if status == StatusCode::UNAUTHORIZED {
             response.headers_mut().insert(
                 "WWW-Authenticate",
-                "Bearer realm=\"cutman\"".parse().unwrap(),
+                "Bearer realm=\"girust\"".parse().unwrap(),
             );
         }
 

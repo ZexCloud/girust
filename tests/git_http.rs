@@ -108,7 +108,7 @@ async fn large_push_and_clone_roundtrip() {
 
 #[tokio::test]
 async fn push_over_configured_limit_is_rejected_but_small_push_works() {
-    let server = TestServer::start_with_env(&[("FORGE_MAX_PUSH_BYTES", "1000000")]).await;
+    let server = TestServer::start_with_env(&[("GIRUST_MAX_PUSH_BYTES", "1000000")]).await;
     let user = make_user(&server, "bob").await;
     let work = tempfile::tempdir().unwrap();
     let src = work.path().join("src");
