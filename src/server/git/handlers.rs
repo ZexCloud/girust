@@ -82,7 +82,7 @@ async fn resolve_git_context(
 
     let namespace = state
         .store
-        .get_namespace_by_name(&params.namespace)
+        .get_namespace_by_name(&params.namespace.to_lowercase())
         .map_err(|_| GitAuthError::InternalError)?
         .ok_or(GitAuthError::NamespaceNotFound)?;
 

@@ -262,3 +262,41 @@ async fn allow_write_deny_read_cannot_push() {
     assert!(!git(&src, &["push", &url, "main:bob-bad"]).status.success(), "push must fail when read is denied");
     assert!(!git(work.path(), &["clone", "-q", &url, "x"]).status.success(), "clone must fail when read is denied");
 }
+
+#[tokio::test]
+async fn names_are_lowercase_and_urls_are_case_insensitive() {
+    let server = TestServer::start().await;
+    let alice = make_user(&server, "alice").await;
+    let client = reqwest::Client::new();
+
+    // uppercase repo names are refused (they would be unreachable over git otherwise)
+    let r = client
+        .post(format!("{}/api/v1/repos", server.base_url))
+        .bearer_auth(&alice.token)
+        .json(&serde_json::json!({"name": "MyRepo"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+
+    // reserved / invalid account names are refused
+    for bad in ["admin", "Settings", "-x", "a.b"] {
+        let r = client
+            .post(format!("{}/api/v1/admin/principals", server.base_url))
+            .bearer_auth(&server.admin_token)
+            .json(&serde_json::json!({ "namespace_name": bad }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 400, "{bad} should be rejected");
+    }
+
+    // a lowercase repo is reachable through mixed-case URL segments
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    local_repo_with_blob(&src, 1000);
+    ok(&git(&src, &["push", &remote_url(&server, &alice, "proj"), "main"]), "push");
+    let url = remote_url(&server, &alice, "proj").replace("/alice/proj", "/ALICE/Proj");
+    ok(&git(work.path(), &["clone", "-q", &url, "c"]), "clone via mixed-case url");
+}
