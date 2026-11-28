@@ -1,3 +1,4 @@
+pub mod migrations;
 pub mod path;
 mod schema;
 mod sqlite;

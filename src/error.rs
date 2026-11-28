@@ -17,6 +17,9 @@ pub enum Error {
     #[error("cannot grant permissions to primary namespace owner")]
     PrimaryNamespaceGrant,
 
+    #[error("migration error: {0}")]
+    Migration(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 

@@ -5,7 +5,6 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Store;
-use super::schema::SCHEMA;
 use crate::error::{Error, Result};
 use crate::types::*;
 
@@ -27,23 +26,6 @@ impl SqliteStore {
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn migrate(conn: &Connection) -> Result<()> {
-        let has_scope: bool = conn.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('tokens') WHERE name = 'scope_repo_id'",
-            [],
-            |row| row.get::<_, i64>(0).map(|count| count > 0),
-        )?;
-
-        if !has_scope {
-            conn.execute_batch(
-                "ALTER TABLE tokens ADD COLUMN scope_repo_id TEXT REFERENCES repos(id) ON DELETE CASCADE;
-                 ALTER TABLE tokens ADD COLUMN scope_bits INTEGER;",
-            )?;
-        }
-
-        Ok(())
     }
 
     /// Returns a guard to the underlying database connection.
@@ -93,9 +75,8 @@ impl Store for SqliteStore {
     }
 
     fn initialize_with_extensions(&self, extensions: &[&str]) -> Result<()> {
-        let conn = self.conn();
-        conn.execute_batch(SCHEMA)?;
-        Self::migrate(&conn)?;
+        let mut conn = self.conn();
+        super::migrations::run(&mut conn)?;
         for extension in extensions {
             conn.execute_batch(extension)?;
         }
