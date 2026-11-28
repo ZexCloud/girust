@@ -17,11 +17,17 @@ Legend used throughout: **[ran]** = I executed it and saw the result. **[read]**
   with tokens, repo create, `git push`/`git clone` over HTTP, anonymous / read-only / write / deny / scoped-token
   cases, big pushes, push-to-create. **[ran]**
 
-### What I did NOT run
-- `run_tests.sh` (hurl-based API suite; it is an untrusted script and needs `hurl`). `tests/api.rs` has a single test; I did
-  not check whether it drives the hurl files, so treat REST-API coverage by the cargo suite as unverified.
-- LFS upload/download, `cutman new`/`repo`/`folder`/`tag` CLI against the server, archive/blame/search endpoints,
-  Docker image, token expiry paths, concurrent load, Windows/macOS builds.
+### Correction (added after the first report) and later runs
+The first `cargo test` run **silently skipped** the REST suite: `tests/api.rs::api_hurl_tests` returns early when
+`hurl` is not on PATH, so the "74 passed" did not include it. With permission, I installed hurl 8.1.0 (official release
+tarball, sha256 verified; it needed a private `libxml2.so.2 -> libxml2.so.16` symlink shim via `LD_LIBRARY_PATH`, test-only)
+and re-ran: **24 hurl files / 251 requests, all pass** on unmodified cutman **[ran]** (covers git protocol, LFS,
+content mutations, archive, blame, compare, tags, folders, grants, scoped tokens).
+
+### Not run
+- The `run_tests.sh` wrapper itself (the cargo test drives the same hurl files), the CLI `new/repo/folder/tag`
+  commands against a live server beyond what `tests/cli*.rs` cover, the Docker image, token expiry in a live server,
+  concurrent load, Windows/macOS builds.
 
 ### What works **[ran]**
 | Check | Result |
@@ -49,7 +55,9 @@ Legend used throughout: **[ran]** = I executed it and saw the result. **[read]**
    expand, so the subtraction leaves write without read. Fix: deny expansion must be downward-closed
    (deny read ⇒ deny write ⇒ deny admin), or require read for any write.
 4. **`deny` has no effect on public repos.** `deny:[repo:read]` on a public repo did not stop bob cloning it, because
-   `check_read_access` returns early on `repo.public`. Decide the semantics (I suggest: explicit deny beats public).
+   `check_read_access` returns early on `repo.public`. **Re-assessed: not a bug to fix.** Anyone can read a public repo
+   anonymously (git only sends credentials after a 401, so a denied user can simply drop them), so a deny cannot
+   revoke what is public to everyone. Document it: "deny restricts private repos; make a repo private to exclude people."
 5. **Existence leak.** For an authenticated user, an existing-but-forbidden repo gives **403** and a missing repo gives
    **404**; anonymous gets 401 for both existing-private and missing repo, but 404 for a missing *namespace*. Gitea
    returns 404 for both to hide private repos; use that.
@@ -303,3 +311,15 @@ M0–M2 is "a working foundation" (~2–3 weeks). M5 is by far the largest and s
 - **R7. Licence hygiene.** Mixed MIT/WTFPL/GPL/AGPL inputs; keep NOTICE current and run `cargo deny`. rgit and bile pull heavy
   optional deps (tree-sitter grammar bundle, onig); check their licences before adopting.
 - **R8. Scope.** A Gitea-class forge is years of work; M5–M7 should be gated on M0–M4 being used daily.
+
+## 11. Progress log (code in `~/git/forge-work/forge`, a local fork repo with no remote)
+
+| Commit | What | Verified [ran] |
+|---|---|---|
+| `ed4abd0` | M0: stream push/fetch bodies (no more 2 MB limit or full-pack buffering), `FORGE_MAX_PUSH_BYTES` (default 1 GiB, 0 = off, applied after gzip decode) and `FORGE_GIT_TIMEOUT_SECS`, `kill_on_drop`, `env_clear` + allowlist, `GIT_CONFIG_NOSYSTEM`/`GLOBAL=/dev/null`, `GIT_PROTOCOL` passthrough, v2 advertisement without service preamble | new `tests/git_http.rs`: 12 MB push+clone byte-identical, limit rejection, v2 clone negotiates v2 |
+| next | Permissions: deny is downward-closed (`Permission::expand_denied`), private repos the caller cannot read return 404 on git routes | 6 new unit tests (permission matrix on a real SQLite store), 2 new HTTP tests; hurl expectations updated in 3 places (403 -> 404 on the unreadable-private-repo cases) |
+
+Full suite after these changes: 35 lib tests, hurl 24 files / 251 requests, 38 + 8 CLI tests, 5 git_http tests, all pass.
+
+Still open from §0: argon2 on the async runtime (items 8), 1 MB junk -> 500 (item 6, now a git error after the stream
+starts, status is 200 with a failed pack; revisit), content-API 403 vs 404 (UUID-addressed, low value), M1 onwards.
