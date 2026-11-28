@@ -1,0 +1,30 @@
+NOTICE — third-party code and ideas incorporated into this project
+==================================================================
+Project licence: MIT today (see LICENSE); likely to become AGPL-3.0 or similar once copyleft code is ported in.
+Rule of thumb: nothing may be ported in that is incompatible with the licence the project is moving to.
+Each entry records source repo, file(s), licence and how it is used.
+Status: PLANNED = read only, nothing copied yet. IDEA = inspiration only, no code taken.
+Update to PORTED/COPIED (with commit hash of the source) when code actually lands.
+
+| Source              | Files                                       | Licence           | Use                                         | Status  |
+|---------------------|---------------------------------------------|-------------------|---------------------------------------------|---------|
+| bantamhq/cutman     | whole base (src/**)                         | MIT               | Fork base; keep upstream LICENSE + copyright| PLANNED |
+| w4/rgit             | src/unified_diff_builder.rs                 | WTFPL             | Diff rendering with styling callback        | PLANNED |
+| w4/rgit             | src/syntax_highlight.rs, src/theme.rs       | WTFPL             | tree-sitter highlighting approach           | IDEA    |
+| wayverd/bile        | src/git/*.rs, src/handlers/*, templates/*,  | AGPL-3.0-or-later | Commit/tag/refs/log views, Atom feeds,      | PLANNED |
+|                     | src/utils/markdown.rs                       |                   | comrak markdown                             |         |
+| hydroid7/gitenator  | src/ssh/commands.rs                         | MIT               | exec_request handling, push-to-create flow  | IDEA    |
+| lowlevl/furrow      | src/id/base.rs                              | GPL-3.0           | Name validation rules (a-z0-9-_.)           | IDEA    |
+| lowlevl/furrow      | src/entries/keychain.rs                     | GPL-3.0           | ssh_key::PublicKey comparison               | IDEA    |
+| josh-project/josh   | josh-gix-ext/src/merge.rs                   | MIT               | PR merge via gix-merge                      | PLANNED |
+| KwaminaWhyte/rivetr | CI/CD worker (last phase)                   | MIT               | Reference only                              | IDEA    |
+
+Rules
+- NEVER copy from repos with no licence (my_git, giraffe, paper-git, Axosoft/git-rs).
+- MPL-2.0 files keep their header and stay MPL-2.0 per file.
+- MIT/WTFPL: keep the copyright line in the ported file's header and list the file here.
+- GPL-3.0 (furrow) -> AGPL-3.0 combination is allowed by GPLv3 s.13. Furrow is therefore marked IDEA: prefer
+  clean-room re-implementation of its small pieces; copy only if a file is clearly worth it.
+- Dependency licences are checked in CI with `cargo deny` (milestone M0).
+- Verified licences (read from each repo's LICENSE/Cargo.toml on 2026-11-28): rgit WTFPL, bile AGPL-3.0-or-later,
+  gitenator MIT, furrow GPL-3.0, josh MIT (LICENSE file text), rivetr MIT, cutman MIT.

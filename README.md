@@ -5,7 +5,7 @@ A self-hostable Git forge written in Rust, in the spirit of Gitea and Forgejo.
 > **Status: early development.** It is a working git server today (smart HTTP, LFS, REST API,
 > namespaces, tokens, permissions). It is **not** yet a full forge: there is no web UI, no
 > human accounts or SSH, and no issues or pull requests. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-> for the plan and [the progress log](docs/ARCHITECTURE.md#11-progress-log-code-in-forge-work-forge-a-local-fork-repo-with-no-remote).
+> for the plan and its progress log.
 
 ## Where it comes from
 
