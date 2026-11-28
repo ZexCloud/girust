@@ -18,6 +18,8 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// Public base URL for external access. Used for LFS action URLs.
     pub public_base_url: Option<String>,
+    /// Size/time limits for streamed git push and fetch requests.
+    pub git_limits: super::git::process::GitLimits,
 }
 
 impl AppState {
@@ -27,6 +29,7 @@ impl AppState {
             store,
             data_dir,
             public_base_url,
+            git_limits: super::git::process::GitLimits::from_env(),
         }
     }
 }

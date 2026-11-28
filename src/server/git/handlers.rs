@@ -1,22 +1,20 @@
 use std::sync::Arc;
 
-use async_compression::tokio::bufread::GzipDecoder;
 use axum::{
-    body::Bytes,
+    body::Body,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use chrono::Utc;
 use serde::Deserialize;
-use tokio::io::AsyncReadExt;
 use tracing::warn;
 use uuid::Uuid;
 
 use super::auth::{GitAuth, GitAuthError, check_git_access, extract_git_auth};
 use super::process::{
     GitService, calculate_repo_size, format_pkt_line_header, init_bare_repo, repo_path,
-    run_git_command,
+    run_git_command, stream_git_service, wants_protocol_v2,
 };
 use crate::server::AppState;
 use crate::types::{Namespace, Repo};
@@ -101,8 +99,35 @@ async fn resolve_git_context(
     })
 }
 
-fn build_git_response(body: Vec<u8>, content_type: &str) -> Response {
-    let mut response = body.into_response();
+fn git_protocol_header(headers: &HeaderMap) -> Option<&str> {
+    headers.get("Git-Protocol").and_then(|v| v.to_str().ok())
+}
+
+fn is_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get("Content-Encoding")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("gzip"))
+}
+
+/// Rejects up front a request whose declared `Content-Length` exceeds the configured limit
+/// (chunked bodies are capped while streaming instead).
+fn check_declared_length(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    let max = state.git_limits.max_body_bytes;
+    let declared = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    match declared {
+        Some(len) if max != 0 && len > max => {
+            Err((StatusCode::PAYLOAD_TOO_LARGE, "Request body too large").into_response())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn build_git_response(body: impl Into<Body>, content_type: &str) -> Response {
+    let mut response = Response::new(body.into());
     response
         .headers_mut()
         .insert("Content-Type", content_type.parse().unwrap());
@@ -168,7 +193,8 @@ pub async fn info_refs(
         return git_error_response(GitAuthError::RepoNotFound);
     }
 
-    let output = match run_git_command(&path, service, true, None).await {
+    let git_protocol = git_protocol_header(&headers);
+    let output = match run_git_command(&path, service, true, None, git_protocol).await {
         Ok(o) => o,
         Err(e) => {
             warn!("Git command failed: {e}");
@@ -182,7 +208,12 @@ pub async fn info_refs(
         return (StatusCode::INTERNAL_SERVER_ERROR, "Git command failed").into_response();
     }
 
-    let mut body = format_pkt_line_header(service);
+    // Protocol v2 responses have no "# service=" preamble.
+    let mut body = if wants_protocol_v2(git_protocol) {
+        Vec::new()
+    } else {
+        format_pkt_line_header(service)
+    };
     body.extend_from_slice(&output.stdout);
 
     build_git_response(body, service.advertisement_content_type())
@@ -192,7 +223,7 @@ pub async fn git_upload_pack(
     State(state): State<Arc<AppState>>,
     Path(params): Path<GitPathParams>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let ctx = match resolve_git_context(&state, &headers, &params).await {
         Ok(ctx) => ctx,
@@ -214,27 +245,32 @@ pub async fn git_upload_pack(
         return git_error_response(GitAuthError::RepoNotFound);
     }
 
-    let input = match decompress_if_gzip(&headers, body).await {
-        Ok(data) => data,
-        Err(e) => return e,
-    };
+    if let Err(resp) = check_declared_length(&state, &headers) {
+        return resp;
+    }
 
-    let output = match run_git_command(&path, GitService::UploadPack, false, Some(&input)).await {
-        Ok(o) => o,
+    match stream_git_service(
+        &path,
+        GitService::UploadPack,
+        git_protocol_header(&headers),
+        body,
+        is_gzip(&headers),
+        state.git_limits,
+        |_ok| async {},
+    ) {
+        Ok(out) => build_git_response(out, GitService::UploadPack.content_type()),
         Err(e) => {
-            warn!("git-upload-pack failed: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Git command failed").into_response();
+            warn!("git-upload-pack failed to start: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Git command failed").into_response()
         }
-    };
-
-    build_git_response(output.stdout, GitService::UploadPack.content_type())
+    }
 }
 
 pub async fn git_receive_pack(
     State(state): State<Arc<AppState>>,
     Path(params): Path<GitPathParams>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let ctx = match resolve_git_context(&state, &headers, &params).await {
         Ok(ctx) => ctx,
@@ -249,6 +285,10 @@ pub async fn git_receive_pack(
         true,
     ) {
         return git_error_response(e);
+    }
+
+    if let Err(resp) = check_declared_length(&state, &headers) {
+        return resp;
     }
 
     let repo = match ctx.repo {
@@ -272,50 +312,36 @@ pub async fn git_receive_pack(
         }
     }
 
-    let input = match decompress_if_gzip(&headers, body).await {
-        Ok(data) => data,
-        Err(e) => return e,
-    };
+    let after_state = Arc::clone(&state);
+    let after_path = path.clone();
+    let repo_id = repo.id.clone();
 
-    let output = match run_git_command(&path, GitService::ReceivePack, false, Some(&input)).await {
-        Ok(o) => o,
+    match stream_git_service(
+        &path,
+        GitService::ReceivePack,
+        git_protocol_header(&headers),
+        body,
+        is_gzip(&headers),
+        state.git_limits,
+        move |ok| async move {
+            if !ok {
+                return;
+            }
+            if let Err(e) = after_state.store.update_repo_last_push(&repo_id) {
+                warn!("Failed to update last_push_at: {e}");
+            }
+            if let Ok(size) = calculate_repo_size(&after_path).await {
+                if let Err(e) = after_state.store.update_repo_size(&repo_id, size) {
+                    warn!("Failed to update repo size: {e}");
+                }
+            }
+        },
+    ) {
+        Ok(out) => build_git_response(out, GitService::ReceivePack.content_type()),
         Err(e) => {
-            warn!("git-receive-pack failed: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Git command failed").into_response();
+            warn!("git-receive-pack failed to start: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Git command failed").into_response()
         }
-    };
-
-    if let Err(e) = state.store.update_repo_last_push(&repo.id) {
-        warn!("Failed to update last_push_at: {e}");
-    }
-
-    if let Ok(size) = calculate_repo_size(&path).await {
-        if let Err(e) = state.store.update_repo_size(&repo.id, size) {
-            warn!("Failed to update repo size: {e}");
-        }
-    }
-
-    build_git_response(output.stdout, GitService::ReceivePack.content_type())
-}
-
-async fn decompress_if_gzip(headers: &HeaderMap, body: Bytes) -> Result<Vec<u8>, Response> {
-    let content_encoding = headers
-        .get("Content-Encoding")
-        .and_then(|v| v.to_str().ok());
-
-    if content_encoding == Some("gzip") {
-        let reader = std::io::Cursor::new(body);
-        let mut decoder = GzipDecoder::new(tokio::io::BufReader::new(reader));
-        let mut decompressed = Vec::new();
-
-        decoder
-            .read_to_end(&mut decompressed)
-            .await
-            .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid gzip body").into_response())?;
-
-        Ok(decompressed)
-    } else {
-        Ok(body.to_vec())
     }
 }
 

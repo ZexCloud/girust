@@ -1,6 +1,6 @@
 pub mod auth;
 mod handlers;
-mod process;
+pub mod process;
 
 use std::sync::Arc;
 

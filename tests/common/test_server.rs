@@ -23,6 +23,11 @@ static BUILD_RELEASE: LazyLock<()> = LazyLock::new(|| {
 
 impl TestServer {
     pub async fn start() -> Self {
+        Self::start_with_env(&[]).await
+    }
+
+    /// Starts a server with extra environment variables (e.g. git limits).
+    pub async fn start_with_env(env: &[(&str, &str)]) -> Self {
         LazyLock::force(&BUILD_RELEASE);
 
         let temp_dir = TempDir::new().expect("create temp dir");
@@ -57,6 +62,7 @@ impl TestServer {
             .arg(data_dir)
             .args(["--host", "127.0.0.1", "--port"])
             .arg(port.to_string())
+            .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
