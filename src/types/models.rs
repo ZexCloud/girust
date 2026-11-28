@@ -149,3 +149,52 @@ pub struct RepoWithTags {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<Tag>,
 }
+
+/// A human account. It is a principal with credentials; the username is the name of the
+/// principal's primary namespace (read-only here, filled from the `user_accounts` view).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: String,
+    pub principal_id: String,
+    pub username: String,
+    pub email: String,
+    pub display_name: String,
+    #[serde(skip)]
+    pub password_hash: Option<String>,
+    pub is_active: bool,
+    #[serde(skip)]
+    pub failed_login_count: i64,
+    #[serde(skip)]
+    pub locked_until: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_login_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Marks an API token as the result of a password login.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginSession {
+    pub token_id: String,
+    pub user_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SshKey {
+    pub id: String,
+    pub user_id: String,
+    pub title: String,
+    pub key_type: String,
+    pub public_key: String,
+    pub fingerprint_sha256: String,
+    pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+}

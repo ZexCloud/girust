@@ -69,6 +69,53 @@ fn row_to_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<Token> {
     })
 }
 
+const USER_COLUMNS: &str = "id, principal_id, username, email, display_name, password_hash, is_active, failed_login_count, locked_until, last_login_at, created_at, updated_at";
+
+fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
+    Ok(User {
+        id: row.get(0)?,
+        principal_id: row.get(1)?,
+        username: row.get(2)?,
+        email: row.get(3)?,
+        display_name: row.get(4)?,
+        password_hash: row.get(5)?,
+        is_active: row.get(6)?,
+        failed_login_count: row.get(7)?,
+        locked_until: row.get::<_, Option<String>>(8)?.map(|s| parse_datetime(&s)),
+        last_login_at: row.get::<_, Option<String>>(9)?.map(|s| parse_datetime(&s)),
+        created_at: parse_datetime(&row.get::<_, String>(10)?),
+        updated_at: parse_datetime(&row.get::<_, String>(11)?),
+    })
+}
+
+const SSH_KEY_COLUMNS: &str = "id, user_id, title, key_type, public_key, fingerprint_sha256, created_at, last_used_at, expires_at";
+
+fn row_to_ssh_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<SshKey> {
+    Ok(SshKey {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        title: row.get(2)?,
+        key_type: row.get(3)?,
+        public_key: row.get(4)?,
+        fingerprint_sha256: row.get(5)?,
+        created_at: parse_datetime(&row.get::<_, String>(6)?),
+        last_used_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
+        expires_at: row.get::<_, Option<String>>(8)?.map(|s| parse_datetime(&s)),
+    })
+}
+
+/// Maps a UNIQUE/constraint failure to `AlreadyExists`, anything else to a database error.
+fn unique_to_exists(e: rusqlite::Error) -> Error {
+    match e {
+        rusqlite::Error::SqliteFailure(err, _)
+            if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            Error::AlreadyExists
+        }
+        other => Error::from(other),
+    }
+}
+
 impl BlockingStore for SqliteStore {
     fn initialize(&self) -> Result<()> {
         self.initialize_with_extensions(&[])
@@ -1321,6 +1368,295 @@ impl BlockingStore for SqliteStore {
         Ok(size.unwrap_or(0))
     }
 
+    // User (account) operations
+
+    fn create_user_account(
+        &self,
+        ns: &Namespace,
+        principal: &Principal,
+        user: &User,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO namespaces (id, name, created_at, repo_limit, storage_limit_bytes, external_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                ns.id,
+                ns.name,
+                format_datetime(&ns.created_at),
+                ns.repo_limit,
+                ns.storage_limit_bytes,
+                ns.external_id,
+            ],
+        )
+        .map_err(unique_to_exists)?;
+        tx.execute(
+            "INSERT INTO principals (id, primary_namespace_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                principal.id,
+                principal.primary_namespace_id,
+                format_datetime(&principal.created_at),
+                format_datetime(&principal.updated_at),
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO users (id, principal_id, email, display_name, password_hash, is_active,
+                                failed_login_count, locked_until, last_login_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                user.id,
+                user.principal_id,
+                user.email,
+                user.display_name,
+                user.password_hash,
+                user.is_active,
+                user.failed_login_count,
+                user.locked_until.as_ref().map(format_datetime),
+                user.last_login_at.as_ref().map(format_datetime),
+                format_datetime(&user.created_at),
+                format_datetime(&user.updated_at),
+            ],
+        )
+        .map_err(unique_to_exists)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn get_user(&self, id: &str) -> Result<Option<User>> {
+        self.conn()
+            .query_row(
+                &format!("SELECT {USER_COLUMNS} FROM user_accounts WHERE id = ?1"),
+                params![id],
+                row_to_user,
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    fn get_user_by_principal_id(&self, principal_id: &str) -> Result<Option<User>> {
+        self.conn()
+            .query_row(
+                &format!("SELECT {USER_COLUMNS} FROM user_accounts WHERE principal_id = ?1"),
+                params![principal_id],
+                row_to_user,
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    fn get_user_by_username(&self, username: &str) -> Result<Option<User>> {
+        self.conn()
+            .query_row(
+                &format!("SELECT {USER_COLUMNS} FROM user_accounts WHERE username = ?1"),
+                params![username],
+                row_to_user,
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    fn get_user_by_email(&self, email: &str) -> Result<Option<User>> {
+        // the column has NOCASE collation, so this comparison ignores case
+        self.conn()
+            .query_row(
+                &format!("SELECT {USER_COLUMNS} FROM user_accounts WHERE email = ?1"),
+                params![email],
+                row_to_user,
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    fn list_users(&self, cursor: &str, limit: i32) -> Result<Vec<User>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {USER_COLUMNS} FROM user_accounts WHERE id > ?1 ORDER BY id LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![cursor, limit], row_to_user)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    fn update_user(&self, user: &User) -> Result<()> {
+        let rows = self
+            .conn()
+            .execute(
+                "UPDATE users SET email = ?2, display_name = ?3, password_hash = ?4, is_active = ?5,
+                        failed_login_count = ?6, locked_until = ?7, last_login_at = ?8, updated_at = ?9
+                 WHERE id = ?1",
+                params![
+                    user.id,
+                    user.email,
+                    user.display_name,
+                    user.password_hash,
+                    user.is_active,
+                    user.failed_login_count,
+                    user.locked_until.as_ref().map(format_datetime),
+                    user.last_login_at.as_ref().map(format_datetime),
+                    format_datetime(&Utc::now()),
+                ],
+            )
+            .map_err(unique_to_exists)?;
+        if rows == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(())
+    }
+
+    // Login sessions
+
+    fn create_login_session(&self, token: &Token, session: &LoginSession) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO tokens (id, token_hash, token_lookup, is_admin, principal_id, created_at, expires_at, scope_repo_id, scope_bits)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                token.id,
+                token.token_hash,
+                token.token_lookup,
+                token.is_admin,
+                token.principal_id,
+                format_datetime(&token.created_at),
+                token.expires_at.as_ref().map(format_datetime),
+                token.scope_repo_id,
+                token.scope.map(i64::from),
+            ],
+        )
+        .map_err(|e| match unique_to_exists(e) {
+            Error::AlreadyExists => Error::TokenLookupCollision,
+            other => other,
+        })?;
+        tx.execute(
+            "INSERT INTO login_sessions (token_id, user_id, ip, user_agent, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                session.token_id,
+                session.user_id,
+                session.ip,
+                session.user_agent,
+                format_datetime(&session.created_at),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn list_user_login_sessions(&self, user_id: &str) -> Result<Vec<LoginSession>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT token_id, user_id, ip, user_agent, created_at FROM login_sessions
+             WHERE user_id = ?1 ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map(params![user_id], |row| {
+            Ok(LoginSession {
+                token_id: row.get(0)?,
+                user_id: row.get(1)?,
+                ip: row.get(2)?,
+                user_agent: row.get(3)?,
+                created_at: parse_datetime(&row.get::<_, String>(4)?),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    fn delete_user_login_tokens(
+        &self,
+        user_id: &str,
+        except_token_id: Option<&str>,
+    ) -> Result<usize> {
+        // login_sessions rows go with their token (ON DELETE CASCADE)
+        let rows = self.conn().execute(
+            "DELETE FROM tokens WHERE id IN (
+                 SELECT token_id FROM login_sessions
+                 WHERE user_id = ?1 AND token_id != COALESCE(?2, ''))",
+            params![user_id, except_token_id],
+        )?;
+        Ok(rows)
+    }
+
+    fn purge_expired_tokens(&self) -> Result<usize> {
+        // expires_at is RFC3339 UTC text written by the app; lexical comparison is correct for
+        // that format. Tokens without an expiry are never purged.
+        let now = format_datetime(&Utc::now());
+        let rows = self.conn().execute(
+            "DELETE FROM tokens WHERE expires_at IS NOT NULL AND expires_at < ?1",
+            params![now],
+        )?;
+        Ok(rows)
+    }
+
+    // SSH key operations
+
+    fn create_ssh_key(&self, key: &SshKey) -> Result<()> {
+        self.conn()
+            .execute(
+                "INSERT INTO ssh_keys (id, user_id, title, key_type, public_key, fingerprint_sha256, created_at, last_used_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    key.id,
+                    key.user_id,
+                    key.title,
+                    key.key_type,
+                    key.public_key,
+                    key.fingerprint_sha256,
+                    format_datetime(&key.created_at),
+                    key.last_used_at.as_ref().map(format_datetime),
+                    key.expires_at.as_ref().map(format_datetime),
+                ],
+            )
+            .map_err(unique_to_exists)?;
+        Ok(())
+    }
+
+    fn get_ssh_key(&self, id: &str) -> Result<Option<SshKey>> {
+        self.conn()
+            .query_row(
+                &format!("SELECT {SSH_KEY_COLUMNS} FROM ssh_keys WHERE id = ?1"),
+                params![id],
+                row_to_ssh_key,
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    fn get_ssh_key_by_fingerprint(&self, fingerprint: &str) -> Result<Option<SshKey>> {
+        self.conn()
+            .query_row(
+                &format!("SELECT {SSH_KEY_COLUMNS} FROM ssh_keys WHERE fingerprint_sha256 = ?1"),
+                params![fingerprint],
+                row_to_ssh_key,
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    fn list_user_ssh_keys(&self, user_id: &str) -> Result<Vec<SshKey>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SSH_KEY_COLUMNS} FROM ssh_keys WHERE user_id = ?1 ORDER BY created_at, id"
+        ))?;
+        let rows = stmt.query_map(params![user_id], row_to_ssh_key)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    fn delete_ssh_key(&self, id: &str) -> Result<bool> {
+        let rows = self
+            .conn()
+            .execute("DELETE FROM ssh_keys WHERE id = ?1", params![id])?;
+        Ok(rows > 0)
+    }
+
+    fn update_ssh_key_last_used(&self, id: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE ssh_keys SET last_used_at = ?1 WHERE id = ?2",
+            params![format_datetime(&Utc::now()), id],
+        )?;
+        Ok(())
+    }
+
     fn has_admin_token(&self) -> Result<bool> {
         let conn = self.conn();
         let count: i32 = conn.query_row(
@@ -1471,5 +1807,264 @@ mod tests {
 
         let result = store.create_token(&token2);
         assert!(matches!(result, Err(Error::TokenLookupCollision)));
+    }
+}
+
+#[cfg(test)]
+mod user_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn store() -> (TempDir, SqliteStore) {
+        let dir = TempDir::new().unwrap();
+        let store = SqliteStore::new(dir.path().join("t.db")).unwrap();
+        store.initialize().unwrap();
+        (dir, store)
+    }
+
+    fn account(name: &str, email: &str) -> (Namespace, Principal, User) {
+        let now = Utc::now();
+        let ns = Namespace {
+            id: format!("ns-{name}"),
+            name: name.to_string(),
+            created_at: now,
+            repo_limit: None,
+            storage_limit_bytes: None,
+            external_id: None,
+        };
+        let principal = Principal {
+            id: format!("p-{name}"),
+            primary_namespace_id: ns.id.clone(),
+            created_at: now,
+            updated_at: now,
+        };
+        let user = User {
+            id: format!("u-{name}"),
+            principal_id: principal.id.clone(),
+            username: String::new(), // ignored on insert; comes from the namespace name
+            email: email.to_string(),
+            display_name: "Display Name".to_string(),
+            password_hash: Some("hash".to_string()),
+            is_active: true,
+            failed_login_count: 0,
+            locked_until: None,
+            last_login_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        (ns, principal, user)
+    }
+
+    fn token(id: &str, principal_id: &str, expires: Option<DateTime<Utc>>) -> Token {
+        Token {
+            id: id.to_string(),
+            token_hash: "sha256$x".to_string(),
+            token_lookup: id.to_string(),
+            is_admin: false,
+            principal_id: Some(principal_id.to_string()),
+            created_at: Utc::now(),
+            expires_at: expires,
+            last_used_at: None,
+            scope_repo_id: None,
+            scope: None,
+        }
+    }
+
+    #[test]
+    fn account_roundtrip_and_username_comes_from_namespace() {
+        let (_d, s) = store();
+        let (ns, p, u) = account("alice", "Alice@Example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+
+        let by_name = s.get_user_by_username("alice").unwrap().unwrap();
+        assert_eq!(by_name.id, "u-alice");
+        assert_eq!(by_name.username, "alice");
+        assert_eq!(by_name.display_name, "Display Name");
+        assert_eq!(s.get_user("u-alice").unwrap().unwrap().username, "alice");
+        assert_eq!(
+            s.get_user_by_principal_id("p-alice").unwrap().unwrap().id,
+            "u-alice"
+        );
+        // email lookups ignore case
+        assert_eq!(
+            s.get_user_by_email("alice@example.ORG")
+                .unwrap()
+                .unwrap()
+                .id,
+            "u-alice"
+        );
+        assert!(s.get_user_by_username("nobody").unwrap().is_none());
+        assert_eq!(s.list_users("", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn duplicate_email_or_username_is_refused_and_leaves_nothing_behind() {
+        let (_d, s) = store();
+        let (ns, p, u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+
+        // same email (different case), new username
+        let (ns2, p2, u2) = account("bob", "A@EXAMPLE.ORG");
+        assert!(matches!(
+            s.create_user_account(&ns2, &p2, &u2),
+            Err(Error::AlreadyExists)
+        ));
+        assert!(
+            s.get_namespace_by_name("bob").unwrap().is_none(),
+            "failed account creation must roll back the namespace"
+        );
+        assert!(s.get_principal("p-bob").unwrap().is_none());
+
+        // same username, new email
+        let (ns3, mut p3, mut u3) = account("alice", "other@example.org");
+        let (ns3_id, p3_id) = ("ns-other".to_string(), "p-other".to_string());
+        let mut ns3 = ns3;
+        ns3.id = ns3_id.clone();
+        p3.id = p3_id.clone();
+        p3.primary_namespace_id = ns3_id;
+        u3.id = "u-other".into();
+        u3.principal_id = p3_id;
+        assert!(matches!(
+            s.create_user_account(&ns3, &p3, &u3),
+            Err(Error::AlreadyExists)
+        ));
+    }
+
+    #[test]
+    fn update_user_persists_login_bookkeeping() {
+        let (_d, s) = store();
+        let (ns, p, u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+
+        let mut user = s.get_user("u-alice").unwrap().unwrap();
+        user.failed_login_count = 3;
+        user.locked_until = Some(Utc::now() + chrono::Duration::minutes(15));
+        user.last_login_at = Some(Utc::now());
+        user.is_active = false;
+        s.update_user(&user).unwrap();
+
+        let back = s.get_user("u-alice").unwrap().unwrap();
+        assert_eq!(back.failed_login_count, 3);
+        assert!(back.locked_until.is_some() && back.last_login_at.is_some());
+        assert!(!back.is_active);
+
+        user.id = "missing".into();
+        assert!(matches!(s.update_user(&user), Err(Error::NotFound)));
+    }
+
+    #[test]
+    fn login_tokens_can_be_revoked_without_touching_api_tokens() {
+        let (_d, s) = store();
+        let (ns, p, u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+
+        let session = |tid: &str| LoginSession {
+            token_id: tid.to_string(),
+            user_id: "u-alice".to_string(),
+            ip: Some("127.0.0.1".into()),
+            user_agent: None,
+            created_at: Utc::now(),
+        };
+        s.create_login_session(&token("login1", "p-alice", None), &session("login1"))
+            .unwrap();
+        s.create_login_session(&token("login2", "p-alice", None), &session("login2"))
+            .unwrap();
+        s.create_token(&token("api1", "p-alice", None)).unwrap();
+        assert_eq!(s.list_user_login_sessions("u-alice").unwrap().len(), 2);
+
+        // keep login2, drop everything else that came from a login
+        assert_eq!(
+            s.delete_user_login_tokens("u-alice", Some("login2"))
+                .unwrap(),
+            1
+        );
+        assert!(s.get_token_by_id("login1").unwrap().is_none());
+        assert!(s.get_token_by_id("login2").unwrap().is_some());
+        assert!(
+            s.get_token_by_id("api1").unwrap().is_some(),
+            "API tokens must survive"
+        );
+
+        assert_eq!(s.delete_user_login_tokens("u-alice", None).unwrap(), 1);
+        assert!(s.list_user_login_sessions("u-alice").unwrap().is_empty());
+        assert!(s.get_token_by_id("api1").unwrap().is_some());
+    }
+
+    #[test]
+    fn expired_tokens_are_purged_and_unexpiring_ones_kept() {
+        let (_d, s) = store();
+        let (ns, p, u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+        s.create_token(&token(
+            "old",
+            "p-alice",
+            Some(Utc::now() - chrono::Duration::hours(1)),
+        ))
+        .unwrap();
+        s.create_token(&token(
+            "new",
+            "p-alice",
+            Some(Utc::now() + chrono::Duration::hours(1)),
+        ))
+        .unwrap();
+        s.create_token(&token("forever", "p-alice", None)).unwrap();
+
+        assert_eq!(s.purge_expired_tokens().unwrap(), 1);
+        assert!(s.get_token_by_id("old").unwrap().is_none());
+        assert!(s.get_token_by_id("new").unwrap().is_some());
+        assert!(s.get_token_by_id("forever").unwrap().is_some());
+    }
+
+    #[test]
+    fn ssh_keys_are_unique_per_fingerprint_and_cascade_with_the_account() {
+        let (_d, s) = store();
+        let (ns, p, u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+        let (ns2, p2, u2) = account("bob", "b@example.org");
+        s.create_user_account(&ns2, &p2, &u2).unwrap();
+
+        let key = |id: &str, user: &str, fp: &str| SshKey {
+            id: id.to_string(),
+            user_id: user.to_string(),
+            title: "laptop".into(),
+            key_type: "ssh-ed25519".into(),
+            public_key: "ssh-ed25519 AAAA".into(),
+            fingerprint_sha256: fp.to_string(),
+            created_at: Utc::now(),
+            last_used_at: None,
+            expires_at: None,
+        };
+        s.create_ssh_key(&key("k1", "u-alice", "SHA256:aaa"))
+            .unwrap();
+        // the same key cannot be attached to a second account (or twice to the same one)
+        assert!(matches!(
+            s.create_ssh_key(&key("k2", "u-bob", "SHA256:aaa")),
+            Err(Error::AlreadyExists)
+        ));
+        assert!(matches!(
+            s.create_ssh_key(&key("k3", "u-alice", "SHA256:aaa")),
+            Err(Error::AlreadyExists)
+        ));
+        s.create_ssh_key(&key("k4", "u-alice", "SHA256:bbb"))
+            .unwrap();
+
+        assert_eq!(s.list_user_ssh_keys("u-alice").unwrap().len(), 2);
+        assert!(s.list_user_ssh_keys("u-bob").unwrap().is_empty());
+        assert_eq!(
+            s.get_ssh_key_by_fingerprint("SHA256:bbb")
+                .unwrap()
+                .unwrap()
+                .id,
+            "k4"
+        );
+        s.update_ssh_key_last_used("k4").unwrap();
+        assert!(s.get_ssh_key("k4").unwrap().unwrap().last_used_at.is_some());
+        assert!(s.delete_ssh_key("k4").unwrap());
+        assert!(!s.delete_ssh_key("k4").unwrap());
+
+        // deleting the principal removes the user and its keys
+        assert!(s.delete_principal("p-alice").unwrap());
+        assert!(s.get_user("u-alice").unwrap().is_none());
+        assert!(s.get_ssh_key("k1").unwrap().is_none());
     }
 }

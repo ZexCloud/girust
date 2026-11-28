@@ -127,6 +127,41 @@ pub trait BlockingStore: Send + Sync {
     fn delete_lfs_object(&self, repo_id: &str, oid: &str) -> Result<bool>;
     fn get_repo_lfs_size(&self, repo_id: &str) -> Result<i64>;
 
+    // User (account) operations
+    /// Creates namespace, principal and user in ONE transaction. Returns `AlreadyExists` if the
+    /// username (namespace name) or the email is taken.
+    fn create_user_account(&self, ns: &Namespace, principal: &Principal, user: &User)
+    -> Result<()>;
+    fn get_user(&self, id: &str) -> Result<Option<User>>;
+    fn get_user_by_principal_id(&self, principal_id: &str) -> Result<Option<User>>;
+    fn get_user_by_username(&self, username: &str) -> Result<Option<User>>;
+    fn get_user_by_email(&self, email: &str) -> Result<Option<User>>;
+    fn list_users(&self, cursor: &str, limit: i32) -> Result<Vec<User>>;
+    /// Updates email, display name, password hash, active flag and login bookkeeping.
+    fn update_user(&self, user: &User) -> Result<()>;
+
+    // Login sessions (API tokens minted by a password login)
+    /// Inserts the token and its login-session marker in one transaction.
+    fn create_login_session(&self, token: &Token, session: &LoginSession) -> Result<()>;
+    fn list_user_login_sessions(&self, user_id: &str) -> Result<Vec<LoginSession>>;
+    /// Deletes the user's login tokens (not their API tokens), optionally keeping one.
+    /// Returns how many were deleted.
+    fn delete_user_login_tokens(
+        &self,
+        user_id: &str,
+        except_token_id: Option<&str>,
+    ) -> Result<usize>;
+    /// Deletes expired tokens of any kind. Returns how many were deleted.
+    fn purge_expired_tokens(&self) -> Result<usize>;
+
+    // SSH key operations
+    fn create_ssh_key(&self, key: &SshKey) -> Result<()>;
+    fn get_ssh_key(&self, id: &str) -> Result<Option<SshKey>>;
+    fn get_ssh_key_by_fingerprint(&self, fingerprint: &str) -> Result<Option<SshKey>>;
+    fn list_user_ssh_keys(&self, user_id: &str) -> Result<Vec<SshKey>>;
+    fn delete_ssh_key(&self, id: &str) -> Result<bool>;
+    fn update_ssh_key_last_used(&self, id: &str) -> Result<()>;
+
     // Admin token check
     fn has_admin_token(&self) -> Result<bool>;
 

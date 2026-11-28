@@ -30,12 +30,20 @@ pub struct Migration {
 }
 
 /// All migrations, in order. Never edit a shipped entry; append a new one.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "baseline",
-    sql: SCHEMA,
-    post: Some(ensure_legacy_token_scope_columns),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "baseline",
+        sql: SCHEMA,
+        post: Some(ensure_legacy_token_scope_columns),
+    },
+    Migration {
+        version: 2,
+        name: "users_ssh_keys",
+        sql: include_str!("migrations/0002_users_ssh_keys.sql"),
+        post: None,
+    },
+];
 
 /// Girust's original ad-hoc migration: tokens gained `scope_repo_id` / `scope_bits`.
 fn ensure_legacy_token_scope_columns(tx: &Transaction<'_>) -> Result<()> {
@@ -202,9 +210,11 @@ mod tests {
     #[test]
     fn fresh_database_gets_baseline_and_rerun_is_a_noop() {
         let mut conn = Connection::open_in_memory().unwrap();
-        assert_eq!(run(&mut conn).unwrap(), vec![1]);
-        assert!(has_table(&conn, "tokens") && has_table(&conn, "repos"));
-        assert_eq!(versions(&conn), vec![1]);
+        assert_eq!(run(&mut conn).unwrap(), vec![1, 2]);
+        assert!(
+            has_table(&conn, "tokens") && has_table(&conn, "repos") && has_table(&conn, "users")
+        );
+        assert_eq!(versions(&conn), vec![1, 2]);
         assert!(run(&mut conn).unwrap().is_empty());
         let applied_at: String = conn
             .query_row("SELECT applied_at FROM schema_migrations", [], |r| r.get(0))
@@ -235,7 +245,7 @@ mod tests {
         }
 
         let mut conn = Connection::open(&path).unwrap();
-        assert_eq!(run(&mut conn).unwrap(), vec![1]);
+        assert_eq!(run(&mut conn).unwrap(), vec![1, 2]);
 
         let (id, scope): (String, Option<String>) = conn
             .query_row("SELECT id, scope_repo_id FROM tokens", [], |r| {
