@@ -317,9 +317,13 @@ M0–M2 is "a working foundation" (~2–3 weeks). M5 is by far the largest and s
 | Commit | What | Verified [ran] |
 |---|---|---|
 | `ed4abd0` | M0: stream push/fetch bodies (no more 2 MB limit or full-pack buffering), `FORGE_MAX_PUSH_BYTES` (default 1 GiB, 0 = off, applied after gzip decode) and `FORGE_GIT_TIMEOUT_SECS`, `kill_on_drop`, `env_clear` + allowlist, `GIT_CONFIG_NOSYSTEM`/`GLOBAL=/dev/null`, `GIT_PROTOCOL` passthrough, v2 advertisement without service preamble | new `tests/git_http.rs`: 12 MB push+clone byte-identical, limit rejection, v2 clone negotiates v2 |
-| next | Permissions: deny is downward-closed (`Permission::expand_denied`), private repos the caller cannot read return 404 on git routes | 6 new unit tests (permission matrix on a real SQLite store), 2 new HTTP tests; hurl expectations updated in 3 places (403 -> 404 on the unreadable-private-repo cases) |
+| `ad39098` | Permissions: deny is downward-closed (`Permission::expand_denied`), private repos the caller cannot read return 404 on git routes | 6 new unit tests (permission matrix on a real SQLite store), 2 new HTTP tests; hurl expectations updated in 3 places (403 -> 404 on the unreadable-private-repo cases) |
 
-Full suite after these changes: 35 lib tests, hurl 24 files / 251 requests, 38 + 8 CLI tests, 5 git_http tests, all pass.
+| `0a2e9ba` | Tokens hashed with SHA-256 (`sha256$<hex>`, constant-time compare); legacy argon2id rows still verify. Removes the per-request 64 MiB argon2 | 5 new token unit tests incl. legacy verify. **Measured:** the hurl suite (251 requests, mostly token-authenticated) went from ~8.5 req/s to ~820-850 req/s on this machine (about 100x) |
+| `b5fd7b5` | Names: lowercase-only; reserved account names (admin, api, login, settings, git, ...); repo names reject `.`, `..`, trailing `.`, `.git` suffix; git/LFS namespace URL segment case-insensitive. Fixes API-created upper-case repos being unreachable over git (they were stored as typed but git lowercases the URL) | 4 validation unit tests + 1 HTTP test (mixed-case URL clone, uppercase/reserved names rejected) |
+| (this) | Migration runner (`store/migrations.rs`): `schema_migrations` with checksums, transactional, FK check, `VACUUM INTO` backup, refuses edited/newer migrations, adopts pre-runner databases | 4 unit tests (fresh, legacy+data, rollback, tamper); **also ran** the new binary on a copy of the real upstream DB from my first e2e run: adopted as v1, backup written, data intact, an old argon2 token still authenticated |
 
-Still open from §0: argon2 on the async runtime (items 8), 1 MB junk -> 500 (item 6; **[inferred, not re-tested]** with streaming the
+Full suite after these changes: 47 lib tests, hurl 24 files / 251 requests, 38 + 8 CLI tests, 6 git_http tests, all pass.
+
+Still open from §0: (argon2 item 8 is resolved above) 1 MB junk -> 500 (item 6; **[inferred, not re-tested]** with streaming the
 status line is sent before git finishes, so junk input probably now yields 200 plus a failed pack; revisit), content-API 403 vs 404 (UUID-addressed, low value), M1 onwards.
