@@ -1,0 +1,305 @@
+# Architecture (working name: see §2)
+
+A self-hosted Git forge in Rust, Gitea/Forgejo style, **AGPL-3.0**. Base: fork of `bantamhq/cutman` (MIT).
+Date of audit: 2026-11-28. Cutman commit audited: `--depth 1` clone of default branch (v0.0.2).
+
+Legend used throughout: **[ran]** = I executed it and saw the result. **[read]** = I read the code only.
+**[inferred]** = conclusion from reading, not verified by running.
+
+---
+
+## 0. Audit of cutman (task 1)
+
+### What I ran
+- `cargo build --release` with `CARGO_BUILD_JOBS=2`: succeeded, 5 min on this 6-core / 7 GB machine. **[ran]**
+- `cargo test --release`: **74 passed, 0 failed** (27 lib unit tests, 1 in `tests/api.rs`, 38 in `tests/cli.rs`, 8 in `tests/cli_user.rs`; the last binary takes ~80 s). **[ran]**
+- Manual end-to-end against a live server (script: `design/e2e.sh`, plus ad-hoc curl): init, two principals
+  with tokens, repo create, `git push`/`git clone` over HTTP, anonymous / read-only / write / deny / scoped-token
+  cases, big pushes, push-to-create. **[ran]**
+
+### What I did NOT run
+- `run_tests.sh` (hurl-based API suite; it is an untrusted script and needs `hurl`). `tests/api.rs` has a single test; I did
+  not check whether it drives the hurl files, so treat REST-API coverage by the cargo suite as unverified.
+- LFS upload/download, `cutman new`/`repo`/`folder`/`tag` CLI against the server, archive/blame/search endpoints,
+  Docker image, token expiry paths, concurrent load, Windows/macOS builds.
+
+### What works **[ran]**
+| Check | Result |
+|---|---|
+| Anonymous clone of public repo | works |
+| Anonymous clone / push of private repo | refused, git asks for credentials (401) |
+| Anonymous push to public repo | refused (401) |
+| Read-only repo grant → clone ok, push refused (403 "Permission denied") | correct |
+| Upgrade grant to `repo:write` → push ok | correct |
+| `allow:[write] deny:[write]` → push refused | deny wins, correct |
+| Scoped (single-repo, read-only) token → clone that repo ok, push refused | correct |
+| Admin token used on `/git/*` → 403, on `/api/v1/repos` → 403 | admin token is API-admin only (by design) |
+| Push-to-create (`git push` to a repo that does not exist) | works, repo is created |
+| Bad token header → 401; wrong role on admin route → 403 | correct |
+| Granting a permission on another principal's *personal* namespace | 400, by design (see below) |
+
+### What breaks or is questionable **[ran]** unless marked
+1. **Pushes larger than 2 MB fail.** A 3 MB POST to `git-receive-pack` returns **413**; a 6 MB-pack `git push` dies
+   with "unexpected disconnect". Cause **[inferred]**: axum's default 2 MB `Bytes` body limit; I grepped and found no
+   `DefaultBodyLimit` anywhere in `src/`. This alone makes the server unusable for real repos. Fix in M0.
+2. **Whole packs are buffered in RAM** in both directions (`run_git_command` takes `&[u8]`, uses
+   `wait_with_output`). Even with the limit raised, big pushes/clones cost memory = pack size. **[read]**
+3. **`allow write` + `deny read` still permits push.** Bob with `allow:[repo:write] deny:[repo:read]` was refused on
+   clone but his push succeeded (and the `info/refs` advertisement leaks refs). `allow` expands write→read, `deny` does not
+   expand, so the subtraction leaves write without read. Fix: deny expansion must be downward-closed
+   (deny read ⇒ deny write ⇒ deny admin), or require read for any write.
+4. **`deny` has no effect on public repos.** `deny:[repo:read]` on a public repo did not stop bob cloning it, because
+   `check_read_access` returns early on `repo.public`. Decide the semantics (I suggest: explicit deny beats public).
+5. **Existence leak.** For an authenticated user, an existing-but-forbidden repo gives **403** and a missing repo gives
+   **404**; anonymous gets 401 for both existing-private and missing repo, but 404 for a missing *namespace*. Gitea
+   returns 404 for both to hide private repos; use that.
+6. **1 MB of junk to `git-receive-pack` → 500** rather than 400. Minor.
+7. **Git protocol v2 is not served.** A request with `Git-Protocol: version=2` got a v0 advertisement
+   (`multi_ack thin-pack ...`). Clone still works; it is just slower. Cause **[inferred]**: `GIT_PROTOCOL` env is never
+   passed to the child. Easy fix.
+8. **Argon2 on every request, on the async runtime.** Token verify uses argon2id on each git/API request and is
+   called from `async fn` with no `spawn_blocking` (0 uses in `src/`). Memory parameter is `64 * 1024`
+   with a comment saying "64KB"; argon2's `m_cost` is KiB, so it is 64 MiB **[inferred from the crate's API, not measured]**.
+   Tokens have 96 bits of randomness, so a fast hash (SHA-256 of the secret, GitHub-style) is sufficient and
+   removes a cheap DoS (many unauthenticated requests × 64 MiB). Keep argon2id for human passwords only.
+9. **Child process hygiene** **[read]**: no `kill_on_drop` (on the 300 s timeout the future is dropped but the git
+   child is not killed), no `env_clear`, so the child inherits the server's environment; repo path is built from DB
+   values (good) but there is no explicit `--strict`/`safe.directory` consideration. See risks §9.
+10. **Timestamps are mixed formats** (`datetime('now')` defaults vs RFC3339 written by Rust). `parse_datetime`
+    tolerates both and no SQL compares them, so it works today, but never `ORDER BY` a mixed column. **[read]**
+11. **Personal namespaces cannot be shared** (grant to another principal's primary namespace → 400, enforced in
+    `upsert_namespace_grant`). Collaboration on personal repos must use *repo-level* grants; org namespaces use
+    namespace grants. That is a coherent model but the UI must explain it. **[ran + read]**
+12. Principals have **no name column**; the username *is* the primary namespace name. The admin principals list API
+    returns ids only. Good for us (one source of truth) but the data-model gap for users is real (§7).
+
+### Quality of the permission model
+Good bones, small bugs. Bitmask with six bits (repo/namespace × read/write/admin), allow/deny per grant, grants at
+namespace and repo level, `expand_implied()` for allow, owner of the primary namespace bypasses grants, scoped tokens
+can only narrow. It is pure functions over the store, so it is easy to unit-test and to reuse for web sessions and SSH.
+Issues are items 3–5 above plus: owner bypass ignores deny (fine), deny is a union across grant levels so a repo-level
+allow can never override a namespace-level deny (fine, but document it). Error handling: a typed `Error` with
+`thiserror`, mapped to an `ApiError` JSON envelope `{data, error}`; consistent. Git endpoints use a separate
+`GitAuthError` with proper `WWW-Authenticate` on 401. **[read + ran]**
+
+### Store boundary (task 1, last part) **[read, counted with grep]**
+- `store/mod.rs`: `pub trait Store: Send + Sync` with **69 methods**, one implementation `SqliteStore` in
+  `store/sqlite.rs` (1,494 lines). The server holds `Arc<dyn Store>`.
+- `rusqlite` appears in **3 places only**: `store/sqlite.rs` (145 matching lines: `params!`, `prepare`, `query_row`,
+  `execute`, `Connection`, 76 SQL statements, 4 transactions), **`src/error.rs:6`** (`Database(#[from] rusqlite::Error)`),
+  and `Cargo.toml`. Plus one leak at `sqlite.rs:327` matching on `rusqlite::ErrorCode::ConstraintViolation` (inside
+  the store, fine).
+- **Outside `store/` there are zero rusqlite call sites.** `SqliteStore::connection()` is a public escape hatch
+  that returns the raw `MutexGuard<Connection>`; nothing in `src/` calls it (grep), so it can simply be deleted.
+- Callers: 99 `.store` uses and 8 `dyn Store` mentions outside `store/`.
+- So: **the trait boundary is already clean.** To add a second backend you change: `error.rs` (1 line, make it a
+  backend-neutral error), the `Store` impl (a new file), the constructor in `main.rs`/`cli`. If the trait goes async,
+  add `.await` at ~99 call sites (mechanical).
+- Weaknesses: the SQLite impl holds a single `Mutex<Connection>`, so *every* DB call serializes, and it runs inside
+  `async fn` handlers without `spawn_blocking`, blocking tokio workers during queries. Migrations are one
+  `pragma_table_info` check in `migrate()`.
+
+---
+
+## 1. Decisions carried over (not re-litigated)
+Fork cutman; shell out to `git` for wire protocol and rebase; `git2` (already used) for reads; SQL only behind a
+trait, SQLite only for now (no Turso work); server-rendered UI (axum + askama + light JS/htmx); AGPL-3.0 final with
+the licence rules in `NOTICE`.
+
+## 2. Name and workspace layout
+
+**Name:** I have not checked crates.io / GitHub for collisions. Candidates: **`kiln`**, `tarn`, `hearthgit`.
+Placeholder below: `forge`. Pick one; renaming a Cargo workspace is cheap before the first release.
+
+```
+forge/                         (workspace, AGPL-3.0-only, + NOTICE, LICENSE-cutman-MIT)
+├─ crates/
+│  ├─ forge-core/     types, Permission bitmask, ids, name validation, Error kinds. No I/O. (cutman: types/*, error.rs)
+│  ├─ forge-store/    `Store` traits + StoreError, migration runner, MemoryStore for tests
+│  │   └─ forge-store-sqlite/   rusqlite impl + SQL migrations (embedded with include_str!)
+│  ├─ forge-git/      subprocess runner (upload/receive-pack, merge-tree, rebase), git2 read API, merge logic
+│  ├─ forge-auth/     AuthContext, token hashing, password hashing, sessions, CSRF, ssh-key parsing, access checks
+│  ├─ forge-web/      axum router for HTML: askama templates, static assets, htmx glue
+│  ├─ forge-api/      REST + OpenAPI (cutman: server/*, openapi.yaml)
+│  ├─ forge-ssh/      russh server (M4)
+│  └─ forge-server/   binary: config, wiring, `serve`, `admin` CLI (cutman: main.rs, cli/*)
+└─ docs/
+```
+Start with fewer crates (core, store(+sqlite as a module), git, server) and split when a boundary hurts; premature
+crate-splitting costs compile time on this machine (a release build is ~5 min at 2 jobs). `forge-store-sqlite` stays a
+separate crate only if a second backend is real.
+
+## 3. Request flow
+
+```
+browser ──HTTP──▶ axum Router
+                    ├─ /            (HTML)   ─▶ SessionLayer ─▶ AuthContext{principal, via=Session}
+                    ├─ /api/v1/*   (JSON)    ─▶ BearerLayer  ─▶ AuthContext{principal, via=Token, scope}
+                    ├─ /git/*.git  (smart HTTP) ─▶ BasicLayer ─▶ AuthContext (token as password) or anonymous
+                    └─ ssh (russh) ──────────────────────────▶ AuthContext{principal, via=SshKey, scope}
+                                     │
+                           authorize(ctx, resource, Permission)   ← ONE function (forge-auth), unchanged from cutman
+                                     │
+          ┌──────────────────────────┴───────────────────────────┐
+     reads (log/tree/blob/diff/refs)                      wire protocol / writes
+     git2 in spawn_blocking (bounded pool)                `git upload-pack|receive-pack --stateless-rpc` child,
+     → askama templates / JSON                            streamed stdin/stdout, timeout + kill_on_drop,
+                                                          env_clear + allowlist, GIT_PROTOCOL passthrough
+          └──────────────▶ Store (async trait) ◀──────────────┘
+```
+Rules: HTML routes accept cookies only; `/api` and `/git` never accept cookies (so the API needs no CSRF defence and
+a stolen page cannot push). Every handler gets an `AuthContext`, never raw tokens. 404 for both "missing" and
+"forbidden" on repos the caller cannot read.
+
+## 4. One auth model for sessions, tokens and SSH keys
+
+Everything resolves to a **principal** (cutman's permission holder). A human account is a `users` row 1:1 with a
+principal; the username is the principal's primary namespace name.
+
+```rust
+pub struct AuthContext { principal: Principal, via: Credential, scope: Option<Scope> }
+pub enum Credential { Session(SessionId), Token(TokenId), SshKey(KeyId), Anonymous }
+pub struct Scope { repo_id: RepoId, bits: Permission }   // tokens and deploy keys: can only narrow
+```
+- Web session → `sessions.user_id` → `users.principal_id` → principal. Full principal rights.
+- API token / git-over-HTTP password → `tokens` (existing) → principal; optional repo scope.
+- SSH key → `ssh_keys.fingerprint_sha256` → user → principal; `scope_repo_id` set means deploy key (narrowed).
+- `authorize()` = cutman's `check_repo_permission` / `check_namespace_permission` with the fixes from §0 items 3–5;
+  `Scope` is applied after, exactly like cutman's scoped-token check. Admin = `users.is_admin` for web;
+  cutman's separate admin *token* stays for bootstrap/CLI only.
+
+## 5. Storage trait
+
+**Recommendation: make it async now, split by domain, keep SQL out of everything else.**
+- Why async now: a native-async backend (Turso) would force it later, and the retrofit is ~99 `.await`s today but
+  grows with every new feature. Also `Mutex<Connection>` inside `async fn` is a latent stall.
+- How: `#[async_trait] pub trait Store: NamespaceStore + PrincipalStore + TokenStore + RepoStore + FolderStore
+  + TagStore + UserStore + SessionStore + SshKeyStore + Send + Sync`. Handlers take small bounds
+  (`impl UserStore`) in tests, `Arc<dyn Store>` in the server. The SQLite impl uses a small pool of rusqlite
+  connections (WAL: many readers, one writer) behind `spawn_blocking`.
+- Transactions: don't leak a `Tx` through an async dyn trait. Keep multi-statement operations as single trait methods
+  (cutman already does this: `set_repo_tags`, `ensure_folder_path`) and add them for new flows
+  (`merge_pull_request`, `next_issue_number`).
+- Errors: `StoreError { NotFound, Conflict(which), ForeignKey, Backend(Box<dyn Error+Send+Sync>) }`; the
+  `#[from] rusqlite::Error` at `error.rs:6` goes away.
+- Migrations: forward-only, numbered `NNNN_name.sql` embedded in the backend; runner table
+  `schema_migrations(version, name, checksum, applied_at)`; each migration in one transaction; checksum mismatch
+  aborts startup; `VACUUM INTO backup-<version>.db` before applying. **Existing cutman databases** (have `tokens`,
+  no `schema_migrations`): ensure `tokens.scope_repo_id` exists (cutman's lazy ALTER), then stamp `0001`
+  without running it. Validated by hand in Python's sqlite3 against a copy of the DB from my e2e run (§7). **[ran]**
+- Alternative if you want less churn: keep the trait **sync** and wrap calls in one `spawn_blocking` helper in the
+  server. Cheaper now (zero handler changes beyond the wrapper) but blocks native-async backends. Not recommended
+  unless Turso is dropped.
+- Portability discipline: dates as RFC3339 text written by the app; no `datetime('now')` in app queries;
+  `pragma_table_info` only inside the migration runner; avoid triggers.
+
+## 6. Error handling and config
+- `forge-core::Error` (kinds: BadRequest, Unauthorized, Forbidden, NotFound, Conflict, Internal) with a single
+  `IntoResponse` per surface: JSON for `/api`, HTML error page for web (askama), `WWW-Authenticate` for git.
+- Never put internal error text in responses; log with a request id (`tower-http` trace layer). Cutman's
+  `ApiError` envelope is kept for the API.
+- Config: one TOML (`forge.toml`) via serde + env overrides (`FORGE_*`); cutman's `server.toml` fields carry over.
+  Settings needed early: `public_base_url`, `data_dir`, `cookie_secure`, `session_ttl`, `max_push_bytes`,
+  `git_binary`, `registration = disabled|open|admin-only` (default **disabled**: first user becomes admin via CLI).
+
+## 7. Phase 1 data model, migrations, login flow
+
+Files: `design/migrations/0001_cutman_baseline.sql` (cutman's SCHEMA, extracted verbatim) and
+`0002_users_sessions_ssh_keys.sql`. **Validated [ran]** with Python 3 stdlib `sqlite3` (SQLite 3.53.4): applied cleanly
+on an empty DB and on an online-backup copy of the real DB from my e2e run (2 principals); `PRAGMA foreign_key_check`
+empty; FK cascade principal→users→sessions/ssh_keys verified; rejected: second user per principal, bad FK,
+case-insensitive duplicate email, duplicate fingerprint. Not tested: rusqlite itself (same engine), Turso.
+
+Design choices worth reviewing:
+- **No `username` column.** `users.principal_id` → principal → primary namespace → `name`. The view `user_accounts`
+  exposes `username`. One source of truth, rename-safe, and uniqueness comes from `namespaces.name UNIQUE`. If you
+  prefer the plain column you asked for, add `username TEXT UNIQUE` plus an application invariant; I advise against it.
+- `users.email COLLATE NOCASE` unique; `password_hash` nullable (future SSO / disabled-password accounts).
+- Lockout fields (`failed_login_count`, `locked_until`), `must_change_password`, `is_active` for admin disable.
+- `sessions.token_hash` = hex SHA-256 of the cookie value; the cookie value itself is never stored.
+- `ssh_keys.fingerprint_sha256` is **globally unique** (a key maps to exactly one account, as in Gitea);
+  `scope_repo_id`/`scope_bits` mirror `tokens` so deploy keys reuse the same narrowing code.
+
+### Login flow
+1. **Register/bootstrap**: CLI `forge admin user add` (creates namespace + principal + user in one transaction).
+   Open registration is a later, off-by-default setting.
+2. **Password hashing**: argon2id, reuse cutman's `argon2` crate and PHC-string handling, but **separate parameters**:
+   start at m=19 MiB, t=2, p=1 (OWASP minimum) or m=46 MiB, t=1; calibrate to ~100 ms on target hardware. Run in
+   `spawn_blocking` behind a `Semaphore` (e.g. 2 permits) so logins cannot exhaust RAM/CPU. Store as PHC string
+   (params embedded), rehash on login if params are outdated.
+3. **GET /login**: set a short-lived pre-auth CSRF cookie (random, `HttpOnly`, `SameSite=Lax`) and render the form
+   with a matching hidden token (login CSRF defence).
+4. **POST /login**: verify CSRF + `Origin`/`Referer` host; look up by username or email; if no such user, verify
+   against a dummy hash anyway (constant-ish time, no user enumeration); check `is_active`, `locked_until`; verify
+   password; on failure increment counter, lock after N (e.g. 10) for an increasing time, and apply a per-IP limiter;
+   on success reset counter, set `last_login_at`.
+5. **Session**: generate 256 random bits (`OsRng`), base64url → cookie value; store SHA-256 in `sessions`; generate
+   a fresh `csrf_token`; **always create a new session at login** (no fixation). Cookie: `__Host-session` when
+   `cookie_secure` (Secure, Path=/, no Domain), `HttpOnly`, `SameSite=Lax`. Idle timeout 14 d sliding (update
+   `last_seen_at` at most once a minute), absolute 30 d (`expires_at`). Purge expired rows hourly.
+6. **CSRF for state changes**: synchronizer token from the session in a hidden field / `hx-headers`, checked on every
+   non-GET HTML route; plus `Origin` check; GET never changes state. API/git ignore cookies entirely.
+7. **Logout**: POST with CSRF, delete the session row, expire the cookie. "Log out everywhere" deletes all rows for the
+   user. Changing the password or email deletes all *other* sessions.
+8. **Settings pages**: profile, password change (re-enter current), SSH keys (add/remove, fingerprint shown),
+   sessions list, API tokens (reuse cutman's token create/revoke; shown once).
+9. Response headers: `Content-Security-Policy` without inline script, `X-Content-Type-Options`, `Referrer-Policy`,
+   `Cache-Control: no-store` on authenticated pages.
+
+## 8. Where each borrowed piece lands (details and statuses in `NOTICE`)
+
+| Piece | Licence | Lands in | Notes |
+|---|---|---|---|
+| cutman base | MIT | everything | keep `LICENSE-cutman-MIT` and copyright header |
+| rgit `unified_diff_builder.rs` | WTFPL | `forge-git` / web diff view | depends on `gix::diff::blob`; with git2 we can use `Diff::print` instead — decide in M3 |
+| rgit syntax highlighting | WTFPL | `forge-web` | rgit uses `tree-sitter-highlight` + a local grammar crate (heavy build); bile uses `syntect` (onig). Pick one in M3 by build-time and binary size |
+| bile git views, feeds, markdown | AGPL-3.0-or-later | `forge-git` reads, `forge-web` handlers/templates | same engine as cutman (git2) and same AGPL, so closest port. comrak with default options (raw HTML escaped) — still add ammonia-style sanitising for issue/PR markdown |
+| gitenator SSH exec handling | MIT | `forge-ssh` | **idea only**: it splits the command with `shell_words` and maps the path by string cleaning; we must instead parse `git-upload-pack '<ns>/<repo>'`, then resolve namespace+repo **through the DB** and never build paths from user input |
+| furrow `Base` name validation, keychain | GPL-3.0 | `forge-core`, `forge-auth` | reimplement; trivial. Names `[a-z0-9-_.]`, no leading/trailing dot, no `.git` suffix, ≤255 |
+| josh `josh-gix-ext/src/merge.rs` | MIT | `forge-git::merge` (optional) | 284 lines wrapping `gix_merge::{tree, commit}`; josh pins `gix 0.86`. See risk R4: I recommend starting with `git merge-tree --write-tree` and keeping this as an alternative |
+| rivetr | MIT | CI phase | read-only reference until M7 |
+
+## 9. Milestones (sizes = focused engineering days, rough)
+
+| # | Milestone | Size |
+|---|---|---|
+| M0 | Fork hygiene: rename, licence files + NOTICE, `cargo deny` (licences + advisories), CI; **fix 2 MB push limit**, stream git stdin/stdout, `kill_on_drop`, `env_clear`, `GIT_PROTOCOL`, `spawn_blocking` for argon2; fix permission bugs §0.3–5 with tests | 3–5 |
+| M1 | Migration runner + baseline stamping; async `Store` split by domain; pooled SQLite; backend-neutral errors | 4–6 |
+| M2 | users/sessions/ssh_keys tables, login/logout/CSRF/settings pages, `admin user add` | 5–7 |
+| M3 | Browsing UI: repo list/folders, tree, blob + highlight, log, commit diff, refs, README | 10–15 |
+| M4 | SSH server on russh, key auth from `ssh_keys`, push-to-create, deploy keys | 5–8 |
+| M5 | Issues, comments, labels, PRs (merge/squash/rebase), reviews, notifications; shared number sequence | 25–40 |
+| M6 | Webhooks (HMAC), delivery log + redelivery, protected branches (enforced in a `pre-receive` path) | 8–12 |
+| M7 | CI: runners, jobs, logs, secrets | 30+ |
+
+M0–M2 is "a working foundation" (~2–3 weeks). M5 is by far the largest and should itself be split.
+
+## 10. Biggest risks
+
+- **R1. Data-model gaps in cutman.** No human users, usernames only via namespaces, no email, no sessions, no repo
+  numbering sequence for issues/PRs, no audit log, no soft delete, flat permission bits with no teams/org membership
+  model (orgs are namespaces + individual grants; there is no "team"). Phases 4–6 need teams or role bundles sooner than planned. Mitigation: design
+  `repo_counters(repo_id, next_number)` and a `teams` table before M5.
+- **R2. Git subprocess security.** Untrusted refs/paths/args reach `git`. Rules: argv only (never a shell), repo path
+  from DB id, never from request text; reject names starting with `-`; `env_clear` + explicit `PATH/HOME/GIT_PROTOCOL`;
+  set `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null`; per-repo `core.hooksPath` pointing at our hooks only;
+  timeouts + `kill_on_drop` + memory/CPU limits (cgroup or `prlimit`); cap concurrent children; cap request sizes;
+  never run `git` with a worktree of untrusted content for server-side rebase without a disposable clone (rebase
+  can run hooks/filters/attributes — disable with `-c core.hooksPath=/dev/null -c core.fsmonitor=false` and
+  `--no-verify`, and check `.gitattributes` filter drivers are not honoured). Git itself has a CVE history here.
+- **R3. Auth surface grows from 1 to 3 credential types**; session fixation, CSRF, login rate limit, SSH key mapping to the
+  wrong user, and the `403`/`404` existence leak are the likely bugs. Keep the single `authorize()` and test it
+  with a table-driven matrix (credential × repo visibility × grants × deny).
+- **R4. PR merge correctness.** Three strategies × conflict detection × atomic ref update. `gix-merge` is young and
+  its blob-merge options (which josh sets explicitly) are easy to get subtly different from `git`. `git merge-tree
+  --write-tree` (git ≥ 2.38) is the reference implementation, gives conflict info, and needs no worktree.
+  Rebase/squash must run in a throwaway worktree/clone with hooks disabled; the final `update-ref` must be a
+  compare-and-swap on the old target SHA so concurrent pushes cannot be lost. Build a differential test comparing
+  our merge results with plain `git` on generated histories before shipping M5.
+- **R5. Single-writer SQLite under load.** WAL + a writer queue is fine for a small forge; CI logs and webhook
+  deliveries are write-heavy and should be split into a separate table/file or batched.
+- **R6. Large pushes/LFS and repo size.** Streaming and disk quotas (`repo_limit`, `storage_limit_bytes` columns
+  exist but are only ever set to `None` in `src/`; grep found no enforcement **[read]**).
+- **R7. Licence hygiene.** Mixed MIT/WTFPL/GPL/AGPL inputs; keep NOTICE current and run `cargo deny`. rgit and bile pull heavy
+  optional deps (tree-sitter grammar bundle, onig); check their licences before adopting.
+- **R8. Scope.** A Gitea-class forge is years of work; M5–M7 should be gated on M0–M4 being used daily.
