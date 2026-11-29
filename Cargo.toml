@@ -21,14 +21,17 @@ test = false
 required-features = ["cli"]
 
 [features]
-default = ["cli"]
-cli = ["dep:clap", "dep:inquire", "dep:reqwest"]
+default = ["cli", "sqlite"]
+# The SQLite storage backend. Everything outside `store::sqlite` (and its migrations/pool) is
+# backend-neutral and compiles without it, so another backend can be added behind its own feature.
+sqlite = ["dep:rusqlite"]
+cli = ["sqlite", "dep:clap", "dep:inquire", "dep:reqwest"]
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["macros", "multipart"] }
 tower = "0.5"
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

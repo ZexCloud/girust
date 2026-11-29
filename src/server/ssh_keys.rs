@@ -45,10 +45,7 @@ pub fn router() -> Router<Arc<AppState>> {
 }
 
 fn store_err(what: &'static str) -> impl Fn(Error) -> ApiError {
-    move |e| {
-        tracing::error!("{what}: {e}");
-        ApiError::internal(what)
-    }
+    move |e| ApiError::from_store(e, what)
 }
 
 /// What API clients see: the key plus, for deploy keys, whether it is read-only.

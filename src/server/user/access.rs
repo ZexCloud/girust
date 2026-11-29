@@ -113,7 +113,7 @@ pub async fn require_repo_permission(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use chrono::Utc;
 

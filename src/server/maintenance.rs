@@ -44,7 +44,7 @@ pub fn spawn(state: Arc<AppState>) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
     use crate::store::{BlockingStore, SqliteStore};

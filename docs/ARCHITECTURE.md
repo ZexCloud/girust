@@ -188,8 +188,7 @@ pub struct Scope { repo_id: RepoId, bits: Permission }   // tokens and deploy ke
 - Transactions: don't leak a `Tx` through an async dyn trait. Keep multi-statement operations as single trait methods
   (cutman already does this: `set_repo_tags`, `ensure_folder_path`) and add them for new flows
   (`merge_pull_request`, `next_issue_number`).
-- Errors: `StoreError { NotFound, Conflict(which), ForeignKey, Backend(Box<dyn Error+Send+Sync>) }`; the
-  `#[from] rusqlite::Error` at `error.rs:6` goes away.
+- Errors: realised in section 19 (neutral variants on the existing `Error`, not a separate `StoreError` type).
 - Migrations: forward-only, numbered `NNNN_name.sql` embedded in the backend; runner table
   `schema_migrations(version, name, checksum, applied_at)`; each migration in one transaction; checksum mismatch
   aborts startup; `VACUUM INTO backup-<version>.db` before applying. **Existing cutman databases** (have `tokens`,
@@ -435,3 +434,18 @@ Migration 0003 adds `ssh_keys.scope_repo_id` (FK to repos, `ON DELETE CASCADE`) 
   4 integration tests with the real OpenSSH client (confinement and read-only, public-repo fence, who may manage keys incl. 404/403 rules and a key dying when its owner's grant is revoked,
   revocation/duplicates/owner disable/repo deletion). **Negative control:** with the key-scope check disabled the two confinement tests fail.
 - **Not done:** key expiry (the column exists, nothing sets it), deploy keys over HTTP (they are SSH keys), per-key last-used display beyond the existing field, admin-level listing of all deploy keys.
+
+## 19. Backend-neutral errors and the `sqlite` feature (2026-11-29)
+- `Error::Database` no longer wraps `rusqlite::Error`; it boxes any `Error + Send + Sync`. The SQLite module owns `impl From<rusqlite::Error> for Error`, which classifies failures:
+  UNIQUE/PRIMARY KEY -> `AlreadyExists`, FOREIGN KEY -> `ForeignKey` (new), lock contention past the busy timeout -> `Busy` (new), everything else (incl. NOT NULL/CHECK, which are bugs) -> `Database`.
+  Side fix: `create_token` used to report ANY constraint failure as a "lookup collision"; only a UNIQUE clash is one now.
+- One mapping to HTTP, `ApiError::from_store`: `AlreadyExists`/`ForeignKey` -> 409, `NotFound` -> 404, `LimitExceeded` -> 403, `Busy` -> 503 + `Retry-After`, anything unexpected -> logged server-side and a
+  generic 500 (details never reach the client). `api_err()` and the handlers' `store_err()` helpers use it, so a lost race on a unique constraint is a 409 instead of a 500.
+- SQLite is an optional Cargo feature (`sqlite`, on by default; `cli` implies it). **Proof of the boundary:** `cargo check --lib --no-default-features` compiles with zero warnings, `cargo clippy` is clean in both
+  configurations, and `cargo tree --no-default-features` contains no `rusqlite`/`libsqlite3-sys` (the default tree has them). Everything outside `store::{sqlite, pool, migrations, schema}` is backend-neutral.
+  A second backend adds its own feature and implements `BlockingStore` (or `Store` directly); nothing else needs to change. The binary still needs a backend, so it requires `cli` (and thus `sqlite`).
+- **Verified [ran]:** 3 error-classification unit tests (including real constraint violations from SQLite), 3 HTTP-mapping unit tests, 3 race tests against a real server (16 concurrent user creations -> exactly 1
+  created + 15 x 409; 16 concurrent repo creations -> 1 + 15 x 409; 12 racing creations for a limit of 3 -> exactly 3). **Negative control:** with every database error made opaque the user-creation race
+  test FAILS (the losers no longer get 409). The repository race test passed in that control too (the handler's own pre-check catches most duplicates), so it does not discriminate.
+- **Not done:** no second backend exists (Turso was explicitly out of scope), so the "pluggable" claim is demonstrated by compilation and error design, not by a running second implementation; `Busy` -> 503 is
+  covered by a mapping unit test only (a real 5-second lock wait was not provoked in a test).

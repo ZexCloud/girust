@@ -51,6 +51,11 @@ Behind a reverse proxy, tell girust which proxies to believe with `--trusted-pro
 Environment settings: `GIRUST_MAX_PUSH_BYTES` (default 1 GiB, `0` = unlimited) and
 `GIRUST_GIT_TIMEOUT_SECS` (default 3600) for git requests. Docker: see the [Dockerfile](Dockerfile).
 
+## Cargo features
+
+`sqlite` (default) enables the SQLite storage backend; `cli` (default) builds the command-line tool and implies `sqlite`. The library
+compiles without any backend (`cargo check --lib --no-default-features`), which is how a different backend would be added.
+
 ## Tests
 
 ```bash

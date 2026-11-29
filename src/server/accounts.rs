@@ -92,10 +92,7 @@ fn validate_display_name(name: &str) -> Result<(), String> {
 }
 
 fn store_err(what: &'static str) -> impl Fn(Error) -> ApiError {
-    move |e| {
-        tracing::error!("{what}: {e}");
-        ApiError::internal(what)
-    }
+    move |e| ApiError::from_store(e, what)
 }
 
 // ---------------------------------------------------------------------------------------------

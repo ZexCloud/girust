@@ -147,16 +147,36 @@ fn row_to_ssh_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<SshKey> {
     })
 }
 
-/// Maps a UNIQUE/constraint failure to `AlreadyExists`, anything else to a database error.
-fn unique_to_exists(e: rusqlite::Error) -> Error {
-    match e {
-        rusqlite::Error::SqliteFailure(err, _)
-            if err.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
-            Error::AlreadyExists
+/// Classifies SQLite failures into backend-neutral error kinds, so nothing outside this file
+/// needs to know about `rusqlite`:
+/// * UNIQUE / PRIMARY KEY violations -> `AlreadyExists`
+/// * FOREIGN KEY violations -> `ForeignKey`
+/// * lock contention that outlasted the busy timeout -> `Busy`
+/// * everything else (including NOT NULL / CHECK violations, which are bugs) -> `Database`
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode;
+        use rusqlite::ffi;
+        if let rusqlite::Error::SqliteFailure(err, _) = &e {
+            match err.code {
+                ErrorCode::ConstraintViolation => match err.extended_code {
+                    ffi::SQLITE_CONSTRAINT_UNIQUE | ffi::SQLITE_CONSTRAINT_PRIMARYKEY => {
+                        return Error::AlreadyExists;
+                    }
+                    ffi::SQLITE_CONSTRAINT_FOREIGNKEY => return Error::ForeignKey,
+                    _ => {}
+                },
+                ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => return Error::Busy,
+                _ => {}
+            }
         }
-        other => Error::from(other),
+        Error::database(e)
     }
+}
+
+/// Kept for readability at the call sites that insert rows with unique constraints.
+fn unique_to_exists(e: rusqlite::Error) -> Error {
+    Error::from(e)
 }
 
 impl BlockingStore for SqliteStore {
@@ -394,12 +414,12 @@ impl BlockingStore for SqliteStore {
 
         match result {
             Ok(_) => Ok(()),
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
-            {
-                Err(Error::TokenLookupCollision)
-            }
-            Err(e) => Err(Error::from(e)),
+            // only a UNIQUE clash (the 8-character lookup id) is a collision worth retrying;
+            // e.g. a foreign-key failure must not be reported as one
+            Err(e) => Err(match Error::from(e) {
+                Error::AlreadyExists => Error::TokenLookupCollision,
+                other => other,
+            }),
         }
     }
 
@@ -2239,13 +2259,14 @@ mod limit_tests {
     }
 
     #[test]
-    fn duplicate_repo_names_still_fail_normally() {
+    fn duplicate_repo_names_are_reported_as_already_exists() {
         let (_d, s) = store();
         s.create_namespace(&ns("n", Some(5))).unwrap();
         s.create_repo(&repo("n", "a", 0)).unwrap();
+        // a duplicate is a classified conflict (HTTP 409), not an opaque database failure
         assert!(matches!(
             s.create_repo(&repo("n", "a", 0)),
-            Err(Error::Database(_))
+            Err(Error::AlreadyExists)
         ));
     }
 
@@ -2652,5 +2673,141 @@ mod deploy_key_tests {
             old.scope_repo_id.is_none() && old.scope.is_none(),
             "existing keys stay account keys"
         );
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+    use rusqlite::ErrorCode;
+    use rusqlite::ffi;
+    use tempfile::TempDir;
+
+    fn failure(code: ErrorCode, extended: i32) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(
+            ffi::Error {
+                code,
+                extended_code: extended,
+            },
+            None,
+        )
+    }
+
+    #[test]
+    fn constraint_failures_are_classified_by_kind() {
+        use ErrorCode::ConstraintViolation as C;
+        assert!(matches!(
+            Error::from(failure(C, ffi::SQLITE_CONSTRAINT_UNIQUE)),
+            Error::AlreadyExists
+        ));
+        assert!(matches!(
+            Error::from(failure(C, ffi::SQLITE_CONSTRAINT_PRIMARYKEY)),
+            Error::AlreadyExists
+        ));
+        assert!(matches!(
+            Error::from(failure(C, ffi::SQLITE_CONSTRAINT_FOREIGNKEY)),
+            Error::ForeignKey
+        ));
+        // NOT NULL / CHECK violations are programming errors: they stay opaque
+        assert!(matches!(
+            Error::from(failure(C, ffi::SQLITE_CONSTRAINT_NOTNULL)),
+            Error::Database(_)
+        ));
+        assert!(matches!(
+            Error::from(failure(C, ffi::SQLITE_CONSTRAINT_CHECK)),
+            Error::Database(_)
+        ));
+    }
+
+    #[test]
+    fn lock_contention_is_busy_and_other_failures_keep_their_cause() {
+        assert!(matches!(
+            Error::from(failure(ErrorCode::DatabaseBusy, ffi::SQLITE_BUSY)),
+            Error::Busy
+        ));
+        assert!(matches!(
+            Error::from(failure(ErrorCode::DatabaseLocked, ffi::SQLITE_LOCKED)),
+            Error::Busy
+        ));
+        let other = Error::from(rusqlite::Error::InvalidQuery);
+        assert!(matches!(other, Error::Database(_)));
+        assert!(other.to_string().starts_with("database error: "), "{other}");
+    }
+
+    fn store() -> (TempDir, SqliteStore) {
+        let dir = TempDir::new().unwrap();
+        let s = SqliteStore::new(dir.path().join("t.db")).unwrap();
+        s.initialize().unwrap();
+        (dir, s)
+    }
+
+    #[test]
+    fn real_constraint_violations_surface_as_the_neutral_kinds() {
+        let (_d, s) = store();
+        let now = Utc::now();
+        let ns = Namespace {
+            id: "n".into(),
+            name: "n".into(),
+            created_at: now,
+            repo_limit: None,
+            storage_limit_bytes: None,
+            external_id: None,
+        };
+        s.create_namespace(&ns).unwrap();
+        // UNIQUE (namespace name)
+        let dup = Namespace {
+            id: "other-id".into(),
+            ..ns.clone()
+        };
+        assert!(matches!(
+            s.create_namespace(&dup),
+            Err(Error::AlreadyExists)
+        ));
+        // PRIMARY KEY (namespace id)
+        let same_id = Namespace {
+            name: "different".into(),
+            ..ns.clone()
+        };
+        assert!(matches!(
+            s.create_namespace(&same_id),
+            Err(Error::AlreadyExists)
+        ));
+
+        // FOREIGN KEY: a grant for a repository that does not exist
+        s.create_principal(&Principal {
+            id: "p".into(),
+            primary_namespace_id: "n".into(),
+            created_at: now,
+            updated_at: now,
+        })
+        .unwrap();
+        let grant = RepoGrant {
+            principal_id: "p".into(),
+            repo_id: "no-such-repo".into(),
+            allow_bits: Permission::REPO_READ,
+            deny_bits: Permission::default(),
+            created_at: now,
+            updated_at: now,
+        };
+        assert!(matches!(
+            s.upsert_repo_grant(&grant),
+            Err(Error::ForeignKey)
+        ));
+
+        // a token for a principal that does not exist is a foreign-key problem, NOT a
+        // "lookup collision" (the old code reported every constraint failure as one)
+        let token = Token {
+            id: "t".into(),
+            token_hash: "sha256$x".into(),
+            token_lookup: "abcd1234".into(),
+            is_admin: false,
+            principal_id: Some("ghost".into()),
+            created_at: now,
+            expires_at: None,
+            last_used_at: None,
+            scope_repo_id: None,
+            scope: None,
+        };
+        assert!(matches!(s.create_token(&token), Err(Error::ForeignKey)));
     }
 }

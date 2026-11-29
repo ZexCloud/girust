@@ -1,11 +1,16 @@
+#[cfg(feature = "sqlite")]
 pub mod migrations;
 pub mod path;
+#[cfg(feature = "sqlite")]
 mod pool;
+#[cfg(feature = "sqlite")]
 mod schema;
+#[cfg(feature = "sqlite")]
 mod sqlite;
 
 mod async_store;
 pub use async_store::{Store, blocking};
+#[cfg(feature = "sqlite")]
 pub use sqlite::SqliteStore;
 
 use crate::error::Result;
