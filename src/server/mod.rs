@@ -5,6 +5,7 @@ pub mod dto;
 pub mod git;
 mod lfs;
 pub mod maintenance;
+pub mod ratelimit;
 pub mod response;
 mod router;
 pub mod ssh_keys;

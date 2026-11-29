@@ -42,6 +42,9 @@ SSH is off unless you pass `--ssh-port` (and optionally `--ssh-host`); clone wit
 Requires a recent stable Rust toolchain and the `git` binary on `PATH` (girust runs `git upload-pack` /
 `git receive-pack` for the wire protocol).
 
+Behind a reverse proxy, tell girust which proxies to believe with `--trusted-proxy <ip-or-cidr>` (repeatable, or
+`trusted_proxies` in server.toml); otherwise login rate limits use the connecting address and ignore `X-Forwarded-For`.
+
 Environment settings: `GIRUST_MAX_PUSH_BYTES` (default 1 GiB, `0` = unlimited) and
 `GIRUST_GIT_TIMEOUT_SECS` (default 3600) for git requests. Docker: see the [Dockerfile](Dockerfile).
 

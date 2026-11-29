@@ -35,6 +35,10 @@ pub struct ServerConfig {
     /// Address the SSH server binds to (defaults to `host`).
     #[serde(default)]
     pub ssh_host: Option<String>,
+    /// Reverse proxies (IP addresses or CIDR ranges) whose `X-Forwarded-For` header is trusted
+    /// for per-client rate limiting. Leave empty unless the server runs behind a proxy.
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
 }
 
 /// CLI overrides that can be applied on top of a config file.
@@ -46,6 +50,7 @@ pub struct ServerConfigOverrides {
     pub public_base_url: Option<String>,
     pub ssh_port: Option<u16>,
     pub ssh_host: Option<String>,
+    pub trusted_proxies: Vec<String>,
 }
 
 impl ServerConfig {
@@ -63,6 +68,23 @@ impl ServerConfig {
         };
         let host = self.ssh_host.as_deref().unwrap_or(&self.host);
         format!("{host}:{port}").parse().map(Some)
+    }
+
+    /// Parses `trusted_proxies`. Plain addresses are accepted as single-host ranges.
+    pub fn trusted_proxy_nets(&self) -> anyhow::Result<Vec<ipnet::IpNet>> {
+        self.trusted_proxies
+            .iter()
+            .map(|entry| {
+                entry
+                    .parse::<ipnet::IpNet>()
+                    .or_else(|_| entry.parse::<std::net::IpAddr>().map(ipnet::IpNet::from))
+                    .map_err(|_| {
+                        anyhow::anyhow!(
+                            "invalid trusted proxy '{entry}' (expected an IP address or CIDR range)"
+                        )
+                    })
+            })
+            .collect()
     }
 
     /// Where the SSH host key is stored.
@@ -127,6 +149,9 @@ impl ServerConfig {
         if overrides.ssh_host.is_some() {
             config.ssh_host = overrides.ssh_host;
         }
+        if !overrides.trusted_proxies.is_empty() {
+            config.trusted_proxies = overrides.trusted_proxies;
+        }
 
         Ok(config)
     }
@@ -141,6 +166,7 @@ impl Default for ServerConfig {
             public_base_url: None,
             ssh_port: None,
             ssh_host: None,
+            trusted_proxies: Vec::new(),
         }
     }
 }

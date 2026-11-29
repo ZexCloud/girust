@@ -3644,6 +3644,11 @@ paths:
                   error: {type: string, nullable: true}
         '401':
           description: Invalid credentials
+        '429':
+          description: >
+            Too many attempts from this client address (30 attempts per minute, or 20 failures per
+            15 minutes). Carries a Retry-After header in seconds. A blocked client is refused even
+            with the correct password until the window passes.
   /api/v1/auth/logout:
     post:
       tags: [accounts]

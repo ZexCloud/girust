@@ -13,6 +13,12 @@ pub const INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Expired tokens already fail authentication, so purging is only about not letting the table
 /// grow forever (every login mints one).
 pub async fn run_once(state: &Arc<AppState>) -> usize {
+    // forget rate-limit entries whose window has passed (keeps the tables small)
+    let dropped = state.login_limits.purge(std::time::Instant::now());
+    if dropped > 0 {
+        tracing::debug!("maintenance: dropped {dropped} idle rate-limit entries");
+    }
+
     match state.store.purge_expired_tokens().await {
         Ok(n) => {
             if n > 0 {

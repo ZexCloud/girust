@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{HeaderMap, StatusCode, header::USER_AGENT},
     response::IntoResponse,
     routing::{delete, get, patch, post, put},
@@ -25,6 +25,7 @@ use crate::auth::password::{
 use crate::auth::{RequireAdmin, RequirePrincipal, TokenGenerator};
 use crate::error::Error;
 use crate::server::AppState;
+use crate::server::ratelimit::{ClientKey, client_ip};
 use crate::server::response::{ApiError, ApiResponse, PaginatedResponse, paginate};
 use crate::server::validation::validate_namespace_name;
 use crate::types::{LoginSession, Namespace, Principal, Token, User};
@@ -125,6 +126,7 @@ async fn issue_login_token(
     state: &Arc<AppState>,
     user: &User,
     user_agent: Option<String>,
+    ip: Option<String>,
 ) -> Result<(String, chrono::DateTime<Utc>), ApiError> {
     let generator = TokenGenerator::new();
     let now = Utc::now();
@@ -149,7 +151,7 @@ async fn issue_login_token(
         let session = LoginSession {
             token_id: token.id.clone(),
             user_id: user.id.clone(),
-            ip: None,
+            ip: ip.clone(),
             user_agent: user_agent.clone().map(|ua| ua.chars().take(200).collect()),
             created_at: now,
         };
@@ -162,11 +164,50 @@ async fn issue_login_token(
     Err(ApiError::internal("Failed to create session"))
 }
 
+/// Wait the client is told to observe after hitting a login limit.
+fn too_many_logins(wait: std::time::Duration) -> ApiError {
+    ApiError::too_many_requests("Too many login attempts, try again later", wait)
+}
+
 pub async fn login(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ip = client_ip(peer, &headers, &state.trusted_proxies);
+    let key = ClientKey::from_ip(ip);
+    let now = std::time::Instant::now();
+
+    // Refused before any password work is done. Limits are per client address; a blocked client
+    // is refused even with the right password until the window passes.
+    state
+        .login_limits
+        .failures
+        .check(key, now)
+        .map_err(too_many_logins)?;
+    state
+        .login_limits
+        .attempts
+        .check_and_record(key, now)
+        .map_err(too_many_logins)?;
+
+    let result = login_inner(&state, &headers, req, ip).await;
+    if let Err(e) = &result {
+        if e.status == StatusCode::UNAUTHORIZED {
+            // every kind of credential failure counts: unknown user, wrong password, locked...
+            state.login_limits.failures.record(key, now);
+        }
+    }
+    result
+}
+
+async fn login_inner(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    req: LoginRequest,
+    ip: std::net::IpAddr,
+) -> Result<impl IntoResponse + use<>, ApiError> {
     let login = req.login.trim();
     let user = if login.contains('@') {
         state.store.get_user_by_email(login).await
@@ -237,7 +278,8 @@ pub async fn login(
         .get(USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let (token, expires_at) = issue_login_token(&state, &user, user_agent).await?;
+    let (token, expires_at) =
+        issue_login_token(state, &user, user_agent, Some(ip.to_string())).await?;
 
     Ok(Json(ApiResponse::success(LoginResponse {
         token,
@@ -370,6 +412,7 @@ struct SessionResponse {
     expires_at: Option<chrono::DateTime<Utc>>,
     last_used_at: Option<chrono::DateTime<Utc>>,
     user_agent: Option<String>,
+    ip: Option<String>,
 }
 
 pub async fn list_sessions(
@@ -397,6 +440,7 @@ pub async fn list_sessions(
             token_id: s.token_id,
             created_at: s.created_at,
             user_agent: s.user_agent,
+            ip: s.ip,
         });
     }
     Ok(Json(ApiResponse::success(out)))

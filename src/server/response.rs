@@ -57,6 +57,8 @@ impl<T: Serialize> PaginatedResponse<T> {
 pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
+    /// Sent as the `Retry-After` header (seconds) when set.
+    pub retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -65,6 +67,7 @@ impl ApiError {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: message.into(),
+            retry_after: None,
         }
     }
 
@@ -73,6 +76,7 @@ impl ApiError {
         Self {
             status: StatusCode::NOT_FOUND,
             message: message.into(),
+            retry_after: None,
         }
     }
 
@@ -81,6 +85,7 @@ impl ApiError {
         Self {
             status: StatusCode::CONFLICT,
             message: message.into(),
+            retry_after: None,
         }
     }
 
@@ -89,6 +94,7 @@ impl ApiError {
         Self {
             status: StatusCode::FORBIDDEN,
             message: message.into(),
+            retry_after: None,
         }
     }
 
@@ -97,6 +103,7 @@ impl ApiError {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: message.into(),
+            retry_after: None,
         }
     }
 
@@ -105,6 +112,17 @@ impl ApiError {
         Self {
             status: StatusCode::UNAUTHORIZED,
             message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    /// 429 with a `Retry-After` header; the wait is rounded up to whole seconds (at least 1).
+    #[must_use]
+    pub fn too_many_requests(message: impl Into<String>, retry_after: std::time::Duration) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            message: message.into(),
+            retry_after: Some(retry_after.as_secs_f64().ceil().max(1.0) as u64),
         }
     }
 
@@ -113,6 +131,7 @@ impl ApiError {
         Self {
             status: StatusCode::PAYLOAD_TOO_LARGE,
             message: message.into(),
+            retry_after: None,
         }
     }
 }
@@ -120,7 +139,15 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = json!({ "data": null, "error": self.message });
-        (self.status, Json(body)).into_response()
+        let mut response = (self.status, Json(body)).into_response();
+        if let Some(secs) = self.retry_after {
+            if let Ok(value) = secs.to_string().parse() {
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, value);
+            }
+        }
+        response
     }
 }
 

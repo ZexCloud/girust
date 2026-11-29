@@ -38,7 +38,16 @@ impl TestServer {
         Self::start_with_options(&[], true).await
     }
 
+    /// Starts a server with extra command-line arguments for `serve` (e.g. `--trusted-proxy`).
+    pub async fn start_with_args(extra_args: &[&str]) -> Self {
+        Self::start_full(&[], false, extra_args).await
+    }
+
     pub async fn start_with_options(env: &[(&str, &str)], ssh: bool) -> Self {
+        Self::start_full(env, ssh, &[]).await
+    }
+
+    async fn start_full(env: &[(&str, &str)], ssh: bool, extra_args: &[&str]) -> Self {
         LazyLock::force(&BUILD_RELEASE);
 
         let temp_dir = TempDir::new().expect("create temp dir");
@@ -84,6 +93,7 @@ impl TestServer {
                     .iter()
                     .flat_map(|p| ["--ssh-port".to_string(), p.to_string()]),
             )
+            .args(extra_args)
             .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

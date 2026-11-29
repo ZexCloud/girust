@@ -22,9 +22,20 @@ pub struct AppState {
     pub git_limits: super::git::process::GitLimits,
     /// Lifetime of a login token (`GIRUST_SESSION_DAYS`, default 30).
     pub session_ttl: chrono::Duration,
+    /// Rate limits for password logins (per client address).
+    pub login_limits: super::ratelimit::LoginLimits,
+    /// Reverse proxies whose `X-Forwarded-For` header is believed (empty = trust nobody).
+    pub trusted_proxies: Vec<ipnet::IpNet>,
 }
 
 impl AppState {
+    /// Sets the reverse proxies whose `X-Forwarded-For` header is trusted.
+    #[must_use]
+    pub fn with_trusted_proxies(mut self, proxies: Vec<ipnet::IpNet>) -> Self {
+        self.trusted_proxies = proxies;
+        self
+    }
+
     #[must_use]
     pub fn new(store: Arc<dyn Store>, data_dir: PathBuf, public_base_url: Option<String>) -> Self {
         Self {
@@ -33,6 +44,8 @@ impl AppState {
             public_base_url,
             git_limits: super::git::process::GitLimits::from_env(),
             session_ttl: session_ttl_from_env(),
+            login_limits: super::ratelimit::LoginLimits::standard(),
+            trusted_proxies: Vec::new(),
         }
     }
 }

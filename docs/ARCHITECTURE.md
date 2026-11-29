@@ -348,7 +348,7 @@ Differs from the plan in §7 because there is no web UI: **no cookie sessions, C
   one verification of time (dummy hash). 10 consecutive failures lock the account for 15 minutes; an admin can unlock.
 - Password change needs the current password, revokes the user's other login sessions, leaves API tokens alone. Admin password reset
   revokes login sessions. **Disabling an account deletes all of its tokens** (login and API).
-- Not done: per-IP rate limiting (needs trusted-proxy handling), `is_admin` for users, email verification/password reset by email,
+- Per-IP rate limiting: see section 17. Not done: `is_admin` for users, email verification/password reset by email,
   2FA, OAuth, SSH key endpoints and the SSH server (next).
 
 | (this) | Accounts and login API: argon2id passwords, login/logout, `/user`, password change, sessions list/revoke, admin user create/list/get/update, lockout, disable; OpenAPI entries | 11 integration tests (`tests/accounts.rs`, real server), 6 password unit tests, 6 store tests, openapi parse/`$ref` test; full suite green: 62 lib, 11 accounts, hurl 251/251, 38 + 8 CLI, 6 git_http, 2 openapi |
@@ -405,3 +405,19 @@ First run on upstream's lockfile: **20+ advisories** (stale lockfile: TLS stack,
 - Measured with `bench_read_throughput` (8 threads, list + get, 6-core machine): pool 1 = 2.2k reads/s (the old single-connection behaviour), pool 2 = 8.4k, pool 4 = 18.3k, pool 8 = 23.8k.
 - Tests: 3 pool unit tests (size limits, blocking until a connection returns, panic does not leak a connection) and 6 store tests (pragmas on every connection, readers not blocked by a busy connection, cross-connection visibility, concurrent writers, exact limit under a race, size configuration).
 - Not covered: behaviour under a database on a network filesystem (SQLite WAL does not support those), very long write transactions starving others beyond the 5 s timeout, and Turso (this pool is SQLite-specific by design).
+
+## 17. Login rate limiting per client (2026-11-29)
+`server/ratelimit.rs`. Two sliding-window limits per client, checked **before** any password work: 30 attempts per minute (all attempts, bounds the CPU spent on hashing) and 20
+failures per 15 minutes (every 401 counts: unknown user, wrong password, locked or disabled account). A blocked client gets `429` + `Retry-After`, even with the right
+password, until the window passes; refused requests do not extend the block. Other endpoints, existing tokens, git and SSH are unaffected. This sits on top of the per-account
+lockout (10 failures, 15 minutes), which protects one account from a distributed attack while this protects the server from one client.
+- **Client address:** the socket peer, unless the peer is a configured trusted proxy (`--trusted-proxy`, `trusted_proxies`; default none). Only then is `X-Forwarded-For` read,
+  right to left, skipping trusted proxies, so forged leading entries do nothing. Garbage or missing headers fall back to the peer. IPv6 clients are limited per /64; IPv4-mapped
+  IPv6 addresses count as IPv4. Invalid proxy settings stop the server at start-up with a clear error.
+- **Memory:** state is in-process (lost on restart, not shared between instances), purged hourly by the maintenance task, and capped at 100k tracked clients (reset beyond that).
+- The client address is now stored on login sessions (`login_sessions.ip`, shown by `GET /user/sessions`).
+- **Verified [ran]:** 15 unit tests (window sliding, retry-after maths, independent keys, bounded table, /64 grouping, every spoofing case for `client_ip`); 6 integration tests on a real server
+  (failure limit + Retry-After + blocked even with the right password + other endpoints unaffected; attempt-rate limit with successful logins; forged header ignored by default; two
+  clients behind a trusted proxy limited independently incl. a forged leading entry; recorded session address; invalid proxy setting rejected).
+- **Not done / caveats:** SSH connections are not rate limited per address (only russh's 6 auth attempts per connection); the limits are constants, not configurable; the per-account
+  lockout can still be used to lock a known username out (the usual trade-off; the per-address limit makes it more expensive, and admins can unlock).

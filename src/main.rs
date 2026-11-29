@@ -100,6 +100,11 @@ enum Commands {
         /// Address for the SSH server to bind to (default: same as --host)
         #[arg(long)]
         ssh_host: Option<String>,
+
+        /// Reverse proxy (IP or CIDR) whose X-Forwarded-For header is trusted for per-client
+        /// rate limiting; repeat for several. Leave unset unless running behind a proxy.
+        #[arg(long = "trusted-proxy")]
+        trusted_proxies: Vec<String>,
     },
 
     /// Authentication commands
@@ -390,6 +395,7 @@ fn main() -> anyhow::Result<()> {
             public_base_url,
             ssh_port,
             ssh_host,
+            trusted_proxies,
         } => {
             let overrides = ServerConfigOverrides {
                 host,
@@ -398,6 +404,7 @@ fn main() -> anyhow::Result<()> {
                 public_base_url,
                 ssh_port,
                 ssh_host,
+                trusted_proxies,
             };
             let config_path = config.as_ref().map(std::path::Path::new);
             let server_config = ServerConfig::load_with_overrides(config_path, overrides)?;
@@ -535,11 +542,14 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
 
     info!("Admin token available at {}", token_file.display());
 
-    let state = Arc::new(AppState::new(
-        Arc::new(store),
-        config.data_dir.clone(),
-        config.public_base_url.clone(),
-    ));
+    let state = Arc::new(
+        AppState::new(
+            Arc::new(store),
+            config.data_dir.clone(),
+            config.public_base_url.clone(),
+        )
+        .with_trusted_proxies(config.trusted_proxy_nets()?),
+    );
 
     girust::server::maintenance::spawn(Arc::clone(&state));
 
@@ -564,12 +574,16 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
     let http = {
         let mut stop = stop_rx.clone();
         async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async move {
-                    let _ = stop.wait_for(|stopped| *stopped).await;
-                })
-                .await
-                .map_err(anyhow::Error::from)
+            axum::serve(
+                listener,
+                // the peer address is needed for per-client rate limits
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = stop.wait_for(|stopped| *stopped).await;
+            })
+            .await
+            .map_err(anyhow::Error::from)
         }
     };
 
