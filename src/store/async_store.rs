@@ -52,6 +52,7 @@ pub trait Store: Send + Sync {
     async fn delete_token(&self, id: &str) -> Result<bool>;
     async fn update_token_last_used(&self, id: &str) -> Result<()>;
     async fn create_repo(&self, repo: &Repo) -> Result<()>;
+    async fn namespace_storage_used(&self, namespace_id: &str) -> Result<i64>;
     async fn get_repo(&self, namespace_id: &str, name: &str) -> Result<Option<Repo>>;
     async fn get_repo_by_id(&self, id: &str) -> Result<Option<Repo>>;
     async fn list_repos(&self, namespace_id: &str, cursor: &str, limit: i32) -> Result<Vec<Repo>>;
@@ -225,6 +226,9 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn create_repo(&self, repo: &Repo) -> Result<()> {
         blocking(|| BlockingStore::create_repo(self, repo))
+    }
+    async fn namespace_storage_used(&self, namespace_id: &str) -> Result<i64> {
+        blocking(|| BlockingStore::namespace_storage_used(self, namespace_id))
     }
     async fn get_repo(&self, namespace_id: &str, name: &str) -> Result<Option<Repo>> {
         blocking(|| BlockingStore::get_repo(self, namespace_id, name))

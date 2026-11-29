@@ -16,6 +16,7 @@ Third-party code and ideas used in the project are listed in [NOTICE](NOTICE).
 ## What works now
 
 - Git over HTTP: clone, fetch, push (streamed, with a configurable size limit), protocol v2, push-to-create
+- Namespace limits (repository count, storage), graceful shutdown, hourly cleanup of expired tokens
 - Git over SSH (opt-in with `--ssh-port`): public-key auth against keys registered through the API, same permissions as HTTP
 - Git LFS
 - Namespaces (personal and shared), nestable folders, repo tags

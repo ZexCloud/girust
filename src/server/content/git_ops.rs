@@ -161,6 +161,17 @@ pub fn is_binary(content: &[u8]) -> bool {
     content[..sample_size].contains(&0)
 }
 
+/// Placeholder for commits whose author/committer data git does not provide (git2 reports
+/// those as `None` instead of handing out a null pointer).
+#[must_use]
+pub fn unknown_signature() -> SignatureResponse {
+    SignatureResponse {
+        name: String::new(),
+        email: String::new(),
+        date: Utc.timestamp_opt(0, 0).single().unwrap_or_else(Utc::now),
+    }
+}
+
 #[must_use]
 pub fn signature_to_response(sig: &Signature<'_>) -> SignatureResponse {
     let timestamp = sig.when();
@@ -267,7 +278,7 @@ pub fn count_ahead_behind(
 
 #[must_use]
 pub fn get_default_branch(repo: &Repository) -> Option<String> {
-    repo.head().ok()?.shorthand().map(String::from)
+    repo.head().ok()?.shorthand().ok().map(String::from)
 }
 
 #[must_use]

@@ -17,6 +17,9 @@ pub enum Error {
     #[error("cannot grant permissions to primary namespace owner")]
     PrimaryNamespaceGrant,
 
+    #[error("limit exceeded: {0}")]
+    LimitExceeded(String),
+
     #[error("migration error: {0}")]
     Migration(String),
 

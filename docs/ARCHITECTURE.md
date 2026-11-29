@@ -375,3 +375,24 @@ Differs from the plan in §7 because there is no web UI: **no cookie sessions, C
 Not verified / not done for SSH: key *expiry* (no API sets `expires_at`, the check in `identify` is untested), the 64-session cap, the timeout path, a push over the size
 limit via SSH, OpenSSH certificates (refused by default), Windows (the server code has no unix-only parts except the host-key file mode, which is set only on unix, but I
 only ran it on Linux), and rate limiting beyond russh's own auth-attempt limit.
+
+## 15. Under-the-hood hardening (2026-11-29)
+| Change | Detail | Verified [ran] |
+|---|---|---|
+| Clippy clean | 3 warnings fixed (large `Err` variant, `from_str` naming -> `GitService::parse`, redundant closure); CI enforces `-D warnings` | `cargo clippy --release --all-targets` has no warnings |
+| Error logging | `api_err()` used to swallow the store error (`\|_\|`); it now logs it before returning the generic message | covered indirectly; no behaviour change for clients |
+| Token purge | `server::maintenance` runs `purge_expired_tokens` at start and hourly (the function existed but nothing called it) | unit test: removes only expired tokens, second pass finds none |
+| Graceful shutdown | SIGTERM / Ctrl-C stops accepting, lets in-flight HTTP requests finish (30 s grace, then exits); SSH keeps serving during the drain and is dropped at exit | real server process: idle exit status 0 and port released; an upload in flight when SIGTERM arrives still gets its HTTP response, then the process exits 0. **No negative control run** (I did not confirm that the in-flight test fails without graceful shutdown) |
+| Namespace limits | `repo_limit` is enforced inside the `create_repo` transaction (API, HTTP push-to-create, SSH push-to-create); `storage_limit_bytes` blocks pushes (HTTP and SSH) once recorded usage reaches it. Usage is recorded after a push, so one push can overshoot; the next is refused. Reads are never blocked. LFS uploads do not count yet | 4 store unit tests, 3 HTTP integration tests, 1 SSH integration test (both limits, each message seen by the client) |
+| CI | written but **not active**: `docs/ci-workflow.yml` (the `gh` token lacks the `workflow` scope GitHub requires to push files under `.github/workflows/`; move it there once the scope is granted): fmt + clippy, full tests with hurl installed explicitly (the REST suite skips silently without it), `cargo deny` | not run yet (the workflow could not be pushed); every step was run locally instead: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --release` with hurl, `cargo deny check` |
+| Supply chain | `deny.toml`: only MIT/Apache/BSD/ISC/Zlib/0BSD/CC0/MPL-2.0/Unicode/BSL-1.0/CDLA-Permissive-2.0 licences, yanked crates denied, crates.io only | `cargo deny check`: advisories, bans, licences, sources all ok (cargo-deny 0.21.0) |
+
+### 15.1 What `cargo deny` found on the inherited dependency set, and what was done
+First run on upstream's lockfile: **20+ advisories** (stale lockfile: TLS stack, `bytes`, `crossbeam-epoch`, `rand`, plus the items below).
+- `cargo update` (174 packages) cleared most of them.
+- **git2 0.19 -> 0.21** (3 unsoundness advisories around null pointers; the new API returns `Option`/`Result` where it used to hand out null-derived values, which needed 4 small code changes, e.g. commits without author data now yield an empty placeholder signature).
+- **rusqlite 0.33 -> 0.43** (bundled SQLite 3.53 -> 3.54+): fixes RUSTSEC-2026-0459, where a crafted database + sibling `-wal` file with a different page size could make queries return uninitialised memory. Local-attack only, but it is the storage engine.
+- **Removed my own `ssh-key 0.6` dependency** and used the copy russh re-exports: this dropped the vulnerable `rsa 0.9` (Marvin timing attack, RUSTSEC-2023-0071, no upstream fix) and several duplicate crypto crates. Fingerprints still match `ssh-keygen` output.
+- **serde_yaml (unmaintained, libyaml port) -> serde-saphyr** for README front matter, which is parsed from untrusted repository content. New unit tests cover normal documents, malformed YAML, and a "billion laughs" document (rejected/bounded within seconds).
+- **inquire 0.7 -> 0.9** (dropped the unmaintained `fxhash`).
+- **Accepted, documented exception:** `chrono` is flagged "unmaintained" (no vulnerability). It is used throughout the codebase, so migrating (jiff or time) is a separate job. See the `ignore` entry in `deny.toml`.

@@ -114,7 +114,7 @@ fn is_gzip(headers: &HeaderMap) -> bool {
 
 /// Rejects up front a request whose declared `Content-Length` exceeds the configured limit
 /// (chunked bodies are capped while streaming instead).
-fn check_declared_length(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+fn reject_if_declared_too_large(state: &AppState, headers: &HeaderMap) -> Option<Response> {
     let max = state.git_limits.max_body_bytes;
     let declared = headers
         .get(axum::http::header::CONTENT_LENGTH)
@@ -122,9 +122,9 @@ fn check_declared_length(state: &AppState, headers: &HeaderMap) -> Result<(), Re
         .and_then(|v| v.parse::<u64>().ok());
     match declared {
         Some(len) if max != 0 && len > max => {
-            Err((StatusCode::PAYLOAD_TOO_LARGE, "Request body too large").into_response())
+            Some((StatusCode::PAYLOAD_TOO_LARGE, "Request body too large").into_response())
         }
-        _ => Ok(()),
+        _ => None,
     }
 }
 
@@ -145,7 +145,7 @@ pub async fn info_refs(
     Query(query): Query<InfoRefsQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let service = match query.service.as_deref().and_then(GitService::from_str) {
+    let service = match query.service.as_deref().and_then(GitService::parse) {
         Some(s) => s,
         None => return (StatusCode::BAD_REQUEST, "Invalid service").into_response(),
     };
@@ -167,6 +167,10 @@ pub async fn info_refs(
     .await
     {
         return git_error_response(e);
+    }
+
+    if is_write && storage_limit_reached(&state, &ctx.namespace).await {
+        return (StatusCode::FORBIDDEN, STORAGE_LIMIT_MESSAGE).into_response();
     }
 
     let repo = if is_write && ctx.repo.is_none() {
@@ -251,7 +255,7 @@ pub async fn git_upload_pack(
         return git_error_response(GitAuthError::RepoNotFound);
     }
 
-    if let Err(resp) = check_declared_length(&state, &headers) {
+    if let Some(resp) = reject_if_declared_too_large(&state, &headers) {
         return resp;
     }
 
@@ -295,8 +299,12 @@ pub async fn git_receive_pack(
         return git_error_response(e);
     }
 
-    if let Err(resp) = check_declared_length(&state, &headers) {
+    if let Some(resp) = reject_if_declared_too_large(&state, &headers) {
         return resp;
+    }
+
+    if storage_limit_reached(&state, &ctx.namespace).await {
+        return (StatusCode::FORBIDDEN, STORAGE_LIMIT_MESSAGE).into_response();
     }
 
     let repo = match ctx.repo {
@@ -384,12 +392,38 @@ async fn create_repo_for_push(
 ) -> Result<Repo, Response> {
     create_repo_record(state, namespace_id, repo_name)
         .await
-        .map_err(|e| {
-            warn!("Failed to create repo: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to create repository",
+        .map_err(|e| match e {
+            crate::error::Error::LimitExceeded(msg) => (
+                StatusCode::FORBIDDEN,
+                format!("Repository limit reached: {msg}"),
             )
-                .into_response()
+                .into_response(),
+            e => {
+                warn!("Failed to create repo: {e}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to create repository",
+                )
+                    .into_response()
+            }
         })
 }
+
+/// True if the namespace has a storage limit and its repositories already use all of it.
+/// The limit is checked before a push starts (sizes are recorded after each push), so a single
+/// push can overshoot it; the next one is refused.
+pub(crate) async fn storage_limit_reached(state: &Arc<AppState>, namespace: &Namespace) -> bool {
+    let Some(limit) = namespace.storage_limit_bytes else {
+        return false;
+    };
+    match state.store.namespace_storage_used(&namespace.id).await {
+        Ok(used) => used >= limit,
+        Err(e) => {
+            // do not lock everyone out because of a failed lookup
+            warn!("Failed to read storage usage: {e}");
+            false
+        }
+    }
+}
+
+pub(crate) const STORAGE_LIMIT_MESSAGE: &str = "Storage limit reached for this namespace";

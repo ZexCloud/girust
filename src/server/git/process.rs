@@ -103,7 +103,7 @@ pub enum GitService {
 }
 
 impl GitService {
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "git-upload-pack" => Some(Self::UploadPack),
             "git-receive-pack" => Some(Self::ReceivePack),
@@ -384,14 +384,14 @@ mod tests {
     #[test]
     fn test_git_service_from_str() {
         assert_eq!(
-            GitService::from_str("git-upload-pack"),
+            GitService::parse("git-upload-pack"),
             Some(GitService::UploadPack)
         );
         assert_eq!(
-            GitService::from_str("git-receive-pack"),
+            GitService::parse("git-receive-pack"),
             Some(GitService::ReceivePack)
         );
-        assert_eq!(GitService::from_str("invalid"), None);
+        assert_eq!(GitService::parse("invalid"), None);
     }
 
     #[test]

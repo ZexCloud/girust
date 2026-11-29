@@ -541,16 +541,36 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
         config.public_base_url.clone(),
     ));
 
+    girust::server::maintenance::spawn(Arc::clone(&state));
+
     let app = create_router(Arc::clone(&state));
     let addr = config.socket_addr()?;
 
     info!("Starting server on {}", addr);
 
+    // SIGTERM / Ctrl-C: stop accepting, let in-flight requests finish, and give up after a grace
+    // period so a stuck client cannot keep the process alive forever.
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        info!(
+            "Shutting down (waiting up to {}s for requests in flight)",
+            SHUTDOWN_GRACE.as_secs()
+        );
+        let _ = stop_tx.send(true);
+    });
+
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let http = async move {
-        axum::serve(listener, app)
-            .await
-            .map_err(anyhow::Error::from)
+    let http = {
+        let mut stop = stop_rx.clone();
+        async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = stop.wait_for(|stopped| *stopped).await;
+                })
+                .await
+                .map_err(anyhow::Error::from)
+        }
     };
 
     // SSH is opt-in. If it is enabled but fails (e.g. the port is taken) the whole server
@@ -571,8 +591,43 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
         }
     };
 
+    let mut stop = stop_rx;
+    let force = async move {
+        let _ = stop.wait_for(|stopped| *stopped).await;
+        tokio::time::sleep(SHUTDOWN_GRACE).await;
+    };
+
     tokio::select! {
         r = http => r,
         r = ssh => r,
+        () = force => {
+            tracing::warn!("Grace period over, exiting with requests still in flight");
+            Ok(())
+        }
+    }
+}
+
+/// How long in-flight requests get to finish after a shutdown signal.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
     }
 }

@@ -1,19 +1,19 @@
 //! Sanity checks for openapi.yaml: it parses, documents the account endpoints, and every
 //! `$ref` points at something that exists.
 
-use serde_yaml::Value;
+use serde_json::Value;
 
 fn spec() -> Value {
     let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.yaml"))
         .expect("read openapi.yaml");
-    serde_yaml::from_str(&text).expect("openapi.yaml is valid YAML")
+    serde_saphyr::from_str(&text).expect("openapi.yaml is valid YAML")
 }
 
 fn collect_refs(v: &Value, out: &mut Vec<String>) {
     match v {
-        Value::Mapping(m) => {
+        Value::Object(m) => {
             for (k, val) in m {
-                if k.as_str() == Some("$ref") {
+                if k == "$ref" {
                     if let Some(s) = val.as_str() {
                         out.push(s.to_string());
                     }
@@ -21,7 +21,7 @@ fn collect_refs(v: &Value, out: &mut Vec<String>) {
                 collect_refs(val, out);
             }
         }
-        Value::Sequence(seq) => seq.iter().for_each(|x| collect_refs(x, out)),
+        Value::Array(seq) => seq.iter().for_each(|x| collect_refs(x, out)),
         _ => {}
     }
 }

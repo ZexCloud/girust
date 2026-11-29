@@ -424,7 +424,31 @@ impl BlockingStore for SqliteStore {
     // Repo operations
 
     fn create_repo(&self, repo: &Repo) -> Result<()> {
-        self.conn().execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+
+        let limit: Option<i64> = tx
+            .query_row(
+                "SELECT repo_limit FROM namespaces WHERE id = ?1",
+                params![repo.namespace_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(limit) = limit {
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM repos WHERE namespace_id = ?1",
+                params![repo.namespace_id],
+                |row| row.get(0),
+            )?;
+            if count >= limit {
+                return Err(Error::LimitExceeded(format!(
+                    "this namespace is limited to {limit} repositories"
+                )));
+            }
+        }
+
+        tx.execute(
             "INSERT INTO repos (id, namespace_id, name, description, public, folder_id, size_bytes, last_push_at, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
@@ -440,7 +464,18 @@ impl BlockingStore for SqliteStore {
                 format_datetime(&repo.updated_at),
             ],
         )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    fn namespace_storage_used(&self, namespace_id: &str) -> Result<i64> {
+        self.conn()
+            .query_row(
+                "SELECT COALESCE(SUM(size_bytes), 0) FROM repos WHERE namespace_id = ?1",
+                params![namespace_id],
+                |row| row.get(0),
+            )
+            .map_err(Error::from)
     }
 
     fn get_repo(&self, namespace_id: &str, name: &str) -> Result<Option<Repo>> {
@@ -2066,5 +2101,108 @@ mod user_tests {
         assert!(s.delete_principal("p-alice").unwrap());
         assert!(s.get_user("u-alice").unwrap().is_none());
         assert!(s.get_ssh_key("k1").unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn ns(id: &str, repo_limit: Option<i32>) -> Namespace {
+        Namespace {
+            id: id.to_string(),
+            name: id.to_string(),
+            created_at: Utc::now(),
+            repo_limit,
+            storage_limit_bytes: None,
+            external_id: None,
+        }
+    }
+
+    fn repo(ns: &str, name: &str, size: i64) -> Repo {
+        Repo {
+            id: format!("{ns}-{name}"),
+            namespace_id: ns.to_string(),
+            name: name.to_string(),
+            description: None,
+            public: false,
+            size_bytes: size,
+            folder_id: None,
+            last_push_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn store() -> (TempDir, SqliteStore) {
+        let dir = TempDir::new().unwrap();
+        let s = SqliteStore::new(dir.path().join("t.db")).unwrap();
+        s.initialize().unwrap();
+        (dir, s)
+    }
+
+    #[test]
+    fn repo_limit_is_enforced_per_namespace_and_frees_up_on_delete() {
+        let (_d, s) = store();
+        s.create_namespace(&ns("small", Some(2))).unwrap();
+        s.create_namespace(&ns("other", Some(1))).unwrap();
+        s.create_namespace(&ns("free", None)).unwrap();
+
+        s.create_repo(&repo("small", "a", 0)).unwrap();
+        s.create_repo(&repo("small", "b", 0)).unwrap();
+        match s.create_repo(&repo("small", "c", 0)) {
+            Err(Error::LimitExceeded(msg)) => assert!(msg.contains('2'), "{msg}"),
+            other => panic!("expected LimitExceeded, got {other:?}"),
+        }
+        assert!(
+            s.get_repo("small", "c").unwrap().is_none(),
+            "nothing may be inserted"
+        );
+
+        // other namespaces are unaffected
+        s.create_repo(&repo("other", "a", 0)).unwrap();
+        for i in 0..5 {
+            s.create_repo(&repo("free", &format!("r{i}"), 0)).unwrap();
+        }
+
+        // deleting one frees a slot
+        assert!(s.delete_repo("small-a").unwrap());
+        s.create_repo(&repo("small", "c", 0)).unwrap();
+    }
+
+    #[test]
+    fn a_zero_limit_blocks_all_repos() {
+        let (_d, s) = store();
+        s.create_namespace(&ns("none", Some(0))).unwrap();
+        assert!(matches!(
+            s.create_repo(&repo("none", "a", 0)),
+            Err(Error::LimitExceeded(_))
+        ));
+    }
+
+    #[test]
+    fn duplicate_repo_names_still_fail_normally() {
+        let (_d, s) = store();
+        s.create_namespace(&ns("n", Some(5))).unwrap();
+        s.create_repo(&repo("n", "a", 0)).unwrap();
+        assert!(matches!(
+            s.create_repo(&repo("n", "a", 0)),
+            Err(Error::Database(_))
+        ));
+    }
+
+    #[test]
+    fn storage_usage_sums_the_namespace_repos() {
+        let (_d, s) = store();
+        s.create_namespace(&ns("n", None)).unwrap();
+        s.create_namespace(&ns("m", None)).unwrap();
+        assert_eq!(s.namespace_storage_used("n").unwrap(), 0);
+        s.create_repo(&repo("n", "a", 1_000)).unwrap();
+        s.create_repo(&repo("n", "b", 2_500)).unwrap();
+        s.create_repo(&repo("m", "x", 999_999)).unwrap();
+        assert_eq!(s.namespace_storage_used("n").unwrap(), 3_500);
+        s.update_repo_size("n-a", 10).unwrap();
+        assert_eq!(s.namespace_storage_used("n").unwrap(), 2_510);
     }
 }

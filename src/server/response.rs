@@ -148,7 +148,11 @@ pub trait StoreResultExt<T> {
 
 impl<T> StoreResultExt<T> for StoreResult<T> {
     fn api_err(self, message: &'static str) -> Result<T, ApiError> {
-        self.map_err(|_| ApiError::internal(message))
+        self.map_err(|e| {
+            // never lose the real cause: the client only sees the generic message
+            tracing::error!("{message}: {e}");
+            ApiError::internal(message)
+        })
     }
 }
 

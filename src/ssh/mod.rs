@@ -28,7 +28,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::server::AppState;
 use crate::server::git::auth::{GitAuth, GitAuthError, check_git_access};
-use crate::server::git::handlers::create_repo_record;
+use crate::server::git::handlers::{
+    STORAGE_LIMIT_MESSAGE, create_repo_record, storage_limit_reached,
+};
 use crate::server::git::process::{
     calculate_repo_size, git_command, init_bare_repo, is_safe_git_protocol, repo_path,
 };
@@ -423,12 +425,21 @@ async fn run_exec(
             other => internal("access check", &format!("{other:?}")),
         })?;
 
+    if is_write && storage_limit_reached(state, &namespace).await {
+        return Err(format!("{STORAGE_LIMIT_MESSAGE}."));
+    }
+
     // push-to-create: a write to a missing repo in a namespace the user may write to
     let repo = match repo {
         Some(r) => r,
         None if is_write => create_repo_record(state, &namespace.id, &cmd.repo)
             .await
-            .map_err(|e| internal("repo creation", &e))?,
+            .map_err(|e| match e {
+                crate::error::Error::LimitExceeded(msg) => {
+                    format!("Repository limit reached: {msg}.")
+                }
+                other => internal("repo creation", &other),
+            })?,
         None => return Err("Repository not found.".to_string()),
     };
 

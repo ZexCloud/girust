@@ -43,7 +43,7 @@ use super::git_ops::{
     file_exists, find_merge_base, get_blob_at_path, get_commit, get_default_branch,
     get_file_history, get_tree, get_tree_at_path, is_binary, open_or_init_repo, open_repo,
     resolve_ref, search_paths, set_default_branch, signature_to_response, tree_with_blob,
-    tree_without_entry, update_ref, verify_blob_sha,
+    tree_without_entry, unknown_signature, update_ref, verify_blob_sha,
 };
 
 fn repo_path(state: &AppState, namespace_id: &str, repo_name: &str) -> std::path::PathBuf {
@@ -100,7 +100,8 @@ pub async fn list_refs(
     }
 
     if let Ok(tag_names) = git_repo.tag_names(None) {
-        for tag_name in tag_names.iter().flatten() {
+        // `iter()` yields Result<Option<&str>>; entries that are not valid UTF-8 are skipped
+        for tag_name in tag_names.iter().flatten().flatten() {
             let tag_ref = format!("refs/tags/{tag_name}");
             if let Ok(reference) = git_repo.find_reference(&tag_ref) {
                 if let Some(oid) = reference.target() {
@@ -589,7 +590,9 @@ pub async fn get_blame(
             lines.push(BlameLineResponse {
                 line: line_num,
                 sha: hunk.final_commit_id().to_string(),
-                author: signature_to_response(&hunk.final_signature()),
+                author: hunk
+                    .final_signature()
+                    .map_or_else(unknown_signature, |sig| signature_to_response(&sig)),
                 text: line_text.to_string(),
             });
         }
@@ -1352,46 +1355,11 @@ fn parse_frontmatter(content: &str) -> Option<(serde_json::Value, String)> {
         .trim_start_matches('\n')
         .to_string();
 
-    let yaml_value: serde_yaml::Value = serde_yaml::from_str(yaml_content).ok()?;
-    let json_value = yaml_to_json(yaml_value);
+    // Front matter comes from untrusted repository content, hence a maintained pure-Rust parser
+    // (serde-saphyr, which also enforces resource limits) and failure => "no front matter".
+    let json_value: serde_json::Value = serde_saphyr::from_str(yaml_content).ok()?;
 
     Some((json_value, body))
-}
-
-fn yaml_to_json(yaml: serde_yaml::Value) -> serde_json::Value {
-    match yaml {
-        serde_yaml::Value::Null => serde_json::Value::Null,
-        serde_yaml::Value::Bool(b) => serde_json::Value::Bool(b),
-        serde_yaml::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                serde_json::Value::Number(i.into())
-            } else if let Some(f) = n.as_f64() {
-                serde_json::Number::from_f64(f)
-                    .map(serde_json::Value::Number)
-                    .unwrap_or(serde_json::Value::Null)
-            } else {
-                serde_json::Value::Null
-            }
-        }
-        serde_yaml::Value::String(s) => serde_json::Value::String(s),
-        serde_yaml::Value::Sequence(seq) => {
-            serde_json::Value::Array(seq.into_iter().map(yaml_to_json).collect())
-        }
-        serde_yaml::Value::Mapping(map) => {
-            let obj: serde_json::Map<String, serde_json::Value> = map
-                .into_iter()
-                .filter_map(|(k, v)| {
-                    let key = match k {
-                        serde_yaml::Value::String(s) => s,
-                        other => serde_yaml::to_string(&other).ok()?.trim().to_string(),
-                    };
-                    Some((key, yaml_to_json(v)))
-                })
-                .collect();
-            serde_json::Value::Object(obj)
-        }
-        serde_yaml::Value::Tagged(tagged) => yaml_to_json(tagged.value),
-    }
 }
 
 /// GET /repos/{id}/search - Search for paths matching a glob pattern
@@ -1412,4 +1380,67 @@ pub async fn search_paths_handler(
     let matches = search_paths(&git_repo, &tree, &params.q, limit)?;
 
     Ok(Json(ApiResponse::success(PathSearchResponse { matches })))
+}
+
+#[cfg(test)]
+mod frontmatter_tests {
+    use super::parse_frontmatter;
+    use serde_json::json;
+
+    #[test]
+    fn parses_common_front_matter_into_json() {
+        let doc = "---\ntitle: Hello\ncount: 3\nratio: 1.5\ndraft: false\nnothing: null\ntags:\n  - a\n  - b\nnested:\n  key: value\n---\n\n# Body\ntext\n";
+        let (meta, body) = parse_frontmatter(doc).expect("front matter");
+        assert_eq!(
+            meta,
+            json!({
+                "title": "Hello", "count": 3, "ratio": 1.5, "draft": false, "nothing": null,
+                "tags": ["a", "b"], "nested": {"key": "value"}
+            })
+        );
+        assert_eq!(body, "# Body\ntext\n");
+    }
+
+    #[test]
+    fn documents_without_front_matter_are_left_alone() {
+        assert!(parse_frontmatter("# Just a readme\n").is_none());
+        assert!(parse_frontmatter("--- not closed\ntitle: x\n").is_none());
+    }
+
+    #[test]
+    fn malformed_yaml_means_no_front_matter_not_an_error() {
+        assert!(parse_frontmatter("---\nkey: [unclosed\n---\nbody\n").is_none());
+        assert!(parse_frontmatter("---\n\t\tbad: : :\n---\nbody\n").is_none());
+    }
+
+    #[test]
+    fn hostile_yaml_is_rejected_quickly() {
+        // "billion laughs": nested aliases that would expand to gigabytes
+        let mut yaml = String::from("a: &a [x, x, x, x, x, x, x, x, x]\n");
+        for (prev, name) in [
+            ("a", "b"),
+            ("b", "c"),
+            ("c", "d"),
+            ("d", "e"),
+            ("e", "f"),
+            ("f", "g"),
+            ("g", "h"),
+            ("h", "i"),
+        ] {
+            yaml += &format!(
+                "{name}: &{name} [*{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}]\n"
+            );
+        }
+        let doc = format!("---\n{yaml}---\nbody\n");
+        let started = std::time::Instant::now();
+        let result = parse_frontmatter(&doc);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "parsing took too long"
+        );
+        // either refused outright or kept small; it must never expand into gigabytes
+        if let Some((meta, _)) = result {
+            assert!(meta.to_string().len() < 50_000_000);
+        }
+    }
 }

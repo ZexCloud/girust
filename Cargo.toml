@@ -28,7 +28,7 @@ cli = ["dep:clap", "dep:inquire", "dep:reqwest"]
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["macros", "multipart"] }
 tower = "0.5"
-rusqlite = { version = "0.33", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 clap = { version = "4", features = ["derive"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -43,7 +43,7 @@ rand = "0.8"
 base64 = "0.22"
 async-compression = { version = "0.4", features = ["tokio", "gzip"] }
 bytes = "1"
-git2 = "0.19"
+git2 = "0.21"
 flate2 = "1"
 urlencoding = "2"
 sha2 = "0.10"
@@ -51,16 +51,16 @@ hex = "0.4"
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 async-trait = "0.1"
-ssh-key = { version = "0.6", default-features = false, features = ["std", "ed25519", "ecdsa", "rsa"] }
-inquire = { version = "0.7", optional = true }
+inquire = { version = "0.9", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"], optional = true }
 toml = "0.8"
 glob = "0.3"
-serde_yaml = "0.9"
+serde-saphyr = "2"
 russh = "0.65.4"
 rand10 = { package = "rand", version = "0.10", features = ["thread_rng"] }
 
 [dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 tempfile = "3"
 assert_cmd = "2"
 assert_fs = "1"

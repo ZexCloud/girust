@@ -626,3 +626,107 @@ async fn only_git_commands_and_never_a_shell() {
     let text = String::from_utf8_lossy(&out.stdout).into_owned() + &stderr(&out);
     assert!(text.contains("does not provide shell access"), "{text}");
 }
+
+#[tokio::test]
+async fn namespace_limits_apply_over_ssh_too() {
+    let env = Env::new().await;
+    let alice = env.user("alice").await;
+
+    // shared namespace "team": at most one repository, 300 KiB of storage
+    let ns: Value = env
+        .client
+        .post(format!("{}/api/v1/admin/namespaces", env.base()))
+        .bearer_auth(&env.server.admin_token)
+        .json(&json!({"name": "team", "repo_limit": 1, "storage_limit_bytes": 300 * 1024}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let st = env
+        .admin(
+            reqwest::Method::POST,
+            &format!(
+                "/api/v1/admin/principals/{}/namespace-grants",
+                alice.principal_id
+            ),
+            json!({"namespace_id": ns["data"]["id"], "allow": ["namespace:write", "repo:admin"]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    local_repo(&src, 400 * 1024);
+
+    // first push creates the only allowed repo (and fills the storage allowance)
+    ok(
+        &env.git(&alice.key, &src, &["push", &env.url("team", "one"), "main"]),
+        "first push",
+    );
+
+    // a second repo is refused: the repository limit is reported first-hand to the client
+    let second = env.git(&alice.key, &src, &["push", &env.url("team", "two"), "main"]);
+    assert!(!second.status.success());
+    let msg = stderr(&second);
+    assert!(
+        msg.contains("Storage limit") || msg.contains("Repository limit"),
+        "{msg}"
+    );
+
+    // and the existing repo no longer accepts pushes either, while reads still work
+    assert!(
+        !env.git(
+            &alice.key,
+            &src,
+            &["push", &env.url("team", "one"), "main:more"]
+        )
+        .status
+        .success()
+    );
+    ok(
+        &env.git(
+            &alice.key,
+            work.path(),
+            &["ls-remote", &env.url("team", "one")],
+        ),
+        "reading is not blocked",
+    );
+
+    // a namespace with ONLY a repository limit, so that message is what the client must see
+    let solo: Value = env
+        .client
+        .post(format!("{}/api/v1/admin/namespaces", env.base()))
+        .bearer_auth(&env.server.admin_token)
+        .json(&json!({"name": "solo", "repo_limit": 1}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let st = env
+        .admin(
+            reqwest::Method::POST,
+            &format!(
+                "/api/v1/admin/principals/{}/namespace-grants",
+                alice.principal_id
+            ),
+            json!({"namespace_id": solo["data"]["id"], "allow": ["namespace:write", "repo:admin"]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    ok(
+        &env.git(&alice.key, &src, &["push", &env.url("solo", "a"), "main"]),
+        "first repo in solo",
+    );
+    let refused = env.git(&alice.key, &src, &["push", &env.url("solo", "b"), "main"]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("Repository limit reached"),
+        "{}",
+        stderr(&refused)
+    );
+}

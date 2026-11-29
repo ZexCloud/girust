@@ -147,10 +147,18 @@ pub async fn create_repo(
         updated_at: now,
     };
 
-    store
-        .create_repo(&repo)
-        .await
-        .api_err("Failed to create repo")?;
+    match store.create_repo(&repo).await {
+        Ok(()) => {}
+        Err(crate::error::Error::LimitExceeded(msg)) => {
+            return Err(ApiError::forbidden(format!(
+                "Repository limit reached: {msg}"
+            )));
+        }
+        Err(e) => {
+            tracing::error!("Failed to create repo: {e}");
+            return Err(ApiError::internal("Failed to create repo"));
+        }
+    }
 
     Ok::<_, ApiError>((StatusCode::CREATED, Json(ApiResponse::success(repo))))
 }

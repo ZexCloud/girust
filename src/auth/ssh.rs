@@ -4,7 +4,7 @@
 //! `authorized_keys` option prefixes, multi-line input, DSA and RSA keys under 2048 bits are
 //! refused. The fingerprint is OpenSSH-style `SHA256:<base64>`, identical to `ssh-keygen -lf`.
 
-use ssh_key::{Algorithm, HashAlg, PublicKey};
+use russh::keys::{Algorithm, HashAlg, PublicKey};
 
 pub const MIN_RSA_BITS: usize = 2048;
 
@@ -49,8 +49,7 @@ pub fn parse_public_key(input: &str) -> Result<ParsedKey, String> {
             let bits = key
                 .key_data()
                 .rsa()
-                .and_then(|rsa| rsa.n.as_positive_bytes())
-                .map(rsa_bit_length)
+                .map(|rsa| rsa.key_size() as usize)
                 .ok_or_else(|| "Could not read the RSA key size".to_string())?;
             if bits < MIN_RSA_BITS {
                 return Err(format!(
@@ -82,15 +81,6 @@ pub fn parse_public_key(input: &str) -> Result<ParsedKey, String> {
         fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
         comment: key.comment().to_string(),
     })
-}
-
-/// Bit length of a big-endian positive integer (leading zero bits excluded).
-fn rsa_bit_length(bytes: &[u8]) -> usize {
-    let trimmed: &[u8] = match bytes.iter().position(|b| *b != 0) {
-        Some(i) => &bytes[i..],
-        None => return 0,
-    };
-    trimmed.len() * 8 - trimmed[0].leading_zeros() as usize
 }
 
 #[cfg(test)]
@@ -159,13 +149,5 @@ mod tests {
         // two keys at once
         let two = format!("{}\n{}", ED.trim(), EC.trim());
         assert!(parse_public_key(&two).unwrap_err().contains("exactly one"));
-    }
-
-    #[test]
-    fn rsa_bit_length_ignores_leading_zeroes() {
-        assert_eq!(rsa_bit_length(&[0x00, 0x80, 0x00]), 16);
-        assert_eq!(rsa_bit_length(&[0x01]), 1);
-        assert_eq!(rsa_bit_length(&[0xff; 256]), 2048);
-        assert_eq!(rsa_bit_length(&[0, 0]), 0);
     }
 }

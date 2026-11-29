@@ -20,7 +20,7 @@ pub fn parse_exec_command(command: &str) -> Result<ExecCommand, String> {
     if command.len() > 1024 {
         return Err("Command too long.".into());
     }
-    let (program, rest) = command.split_once(' ').ok_or_else(|| unsupported())?;
+    let (program, rest) = command.split_once(' ').ok_or_else(unsupported)?;
     let service = match program {
         "git-upload-pack" => GitService::UploadPack,
         "git-receive-pack" => GitService::ReceivePack,

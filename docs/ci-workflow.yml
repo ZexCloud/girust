@@ -1,0 +1,53 @@
+# Not active yet: GitHub only accepts files under .github/workflows/ from a token with the `workflow` scope.
+# To enable CI, move this file to .github/workflows/ci.yml and push.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  HURL_VERSION: "8.1.0"
+
+jobs:
+  lint:
+    name: fmt and clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --release --all-targets -- -D warnings
+
+  test:
+    name: tests (including the hurl API suite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # the REST suite is skipped silently when hurl is missing, so install it explicitly
+      - name: Install hurl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxml2
+          curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}/hurl-${HURL_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir hurl-dist && tar xzf hurl.tar.gz -C hurl-dist --strip-components=1
+          echo "$PWD/hurl-dist/bin" >> "$GITHUB_PATH"
+      - run: hurl --version
+      - run: cargo test --release
+
+  deny:
+    name: licences and advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2

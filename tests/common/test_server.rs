@@ -133,6 +133,35 @@ impl TestServer {
         panic!("Server did not become ready");
     }
 
+    /// Sends SIGTERM to the server process (unix only).
+    pub fn send_sigterm(&self) {
+        let pid = self.server_process.as_ref().expect("server running").id();
+        let st = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status()
+            .expect("run kill");
+        assert!(st.success(), "kill -TERM failed");
+    }
+
+    /// Waits for the server process to exit on its own; `None` if it is still running at the timeout.
+    pub async fn wait_for_exit(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Option<std::process::ExitStatus> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let child = self.server_process.as_mut()?;
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                self.server_process = None;
+                return Some(status);
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
     pub fn data_dir(&self) -> &Path {
         self.temp_dir.path()
     }

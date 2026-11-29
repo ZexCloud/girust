@@ -1,0 +1,45 @@
+# cargo-deny policy: dependency licences, security advisories, sources.
+# Run locally with `cargo deny check`; CI runs it on every push.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # "unmaintained", not a vulnerability. chrono is used throughout the code (types, store,
+    # serde); migrating to jiff or time is a separate piece of work. Revisit when it matters.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice only; no known vulnerability" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+# Only licences compatible with distributing this project under MIT today and AGPL-3.0 later
+# (all permissive, plus MPL-2.0 which is file-level copyleft and fine for both).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "CC0-1.0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0", # webpki-roots (Mozilla CA bundle data)
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

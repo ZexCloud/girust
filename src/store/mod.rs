@@ -45,7 +45,11 @@ pub trait BlockingStore: Send + Sync {
     fn update_token_last_used(&self, id: &str) -> Result<()>;
 
     // Repo operations
+    /// Creates a repository. Returns `LimitExceeded` if the namespace has a `repo_limit` and
+    /// already holds that many repositories (checked in the same transaction as the insert).
     fn create_repo(&self, repo: &Repo) -> Result<()>;
+    /// Total `size_bytes` of the namespace's repositories (as recorded after each push).
+    fn namespace_storage_used(&self, namespace_id: &str) -> Result<i64>;
     fn get_repo(&self, namespace_id: &str, name: &str) -> Result<Option<Repo>>;
     fn get_repo_by_id(&self, id: &str) -> Result<Option<Repo>>;
     fn list_repos(&self, namespace_id: &str, cursor: &str, limit: i32) -> Result<Vec<Repo>>;
