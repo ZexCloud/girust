@@ -197,4 +197,84 @@ pub struct SshKey {
     pub last_used_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
+    /// Set for deploy keys: the only repository this key may touch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_repo_id: Option<String>,
+    /// Permission bits of a deploy key (`REPO_READ` or `REPO_WRITE`); `None` for account keys.
+    /// Exposed to API clients as `read_only` instead (see the ssh_keys handlers).
+    #[serde(skip)]
+    pub scope: Option<Permission>,
+}
+
+impl SshKey {
+    /// True for a deploy key (limited to one repository).
+    #[must_use]
+    pub fn is_deploy_key(&self) -> bool {
+        self.scope_repo_id.is_some()
+    }
+
+    /// May this key perform an operation needing `required` on `repo_id`?
+    /// Account keys are not narrowed here (their owner's permissions apply).
+    #[must_use]
+    pub fn scope_allows(&self, repo_id: &str, required: Permission) -> bool {
+        match (&self.scope_repo_id, self.scope) {
+            (None, _) => true,
+            (Some(scoped), Some(bits)) => scoped == repo_id && bits.expand_implied().has(required),
+            // a scope repo without bits can do nothing (fail closed)
+            (Some(_), None) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod ssh_key_scope_tests {
+    use super::*;
+
+    fn key(scope_repo: Option<&str>, bits: Option<Permission>) -> SshKey {
+        SshKey {
+            id: "k".into(),
+            user_id: "u".into(),
+            title: "t".into(),
+            key_type: "ssh-ed25519".into(),
+            public_key: "ssh-ed25519 AAAA".into(),
+            fingerprint_sha256: "SHA256:x".into(),
+            created_at: Utc::now(),
+            last_used_at: None,
+            expires_at: None,
+            scope_repo_id: scope_repo.map(String::from),
+            scope: bits,
+        }
+    }
+
+    #[test]
+    fn account_keys_are_not_narrowed() {
+        let k = key(None, None);
+        assert!(!k.is_deploy_key());
+        assert!(k.scope_allows("any-repo", Permission::REPO_ADMIN));
+    }
+
+    #[test]
+    fn a_read_deploy_key_reads_only_its_own_repo() {
+        let k = key(Some("r1"), Some(Permission::REPO_READ));
+        assert!(k.is_deploy_key());
+        assert!(k.scope_allows("r1", Permission::REPO_READ));
+        assert!(!k.scope_allows("r1", Permission::REPO_WRITE));
+        assert!(!k.scope_allows("r1", Permission::REPO_ADMIN));
+        assert!(!k.scope_allows("r2", Permission::REPO_READ));
+    }
+
+    #[test]
+    fn a_write_deploy_key_implies_read_but_never_admin() {
+        let k = key(Some("r1"), Some(Permission::REPO_WRITE));
+        assert!(k.scope_allows("r1", Permission::REPO_READ));
+        assert!(k.scope_allows("r1", Permission::REPO_WRITE));
+        assert!(!k.scope_allows("r1", Permission::REPO_ADMIN));
+        assert!(!k.scope_allows("r2", Permission::REPO_WRITE));
+    }
+
+    #[test]
+    fn a_scope_without_bits_fails_closed() {
+        let k = key(Some("r1"), None);
+        assert!(!k.scope_allows("r1", Permission::REPO_READ));
+    }
 }

@@ -5,11 +5,34 @@ use axum::http::HeaderMap;
 use crate::auth::{TokenValidationError, extract_token_from_header, validate_token};
 use crate::server::AppState;
 use crate::server::user::access::{check_namespace_permission, check_repo_permission};
-use crate::types::{Namespace, Permission, Principal, Repo, Token};
+use crate::types::{Namespace, Permission, Principal, Repo, SshKey, Token};
 
 pub struct GitAuth {
     pub principal: Option<Principal>,
     pub token: Option<Token>,
+    /// The SSH key the request authenticated with (SSH only). A deploy key narrows access to one
+    /// repository, exactly like a scoped token does.
+    pub ssh_key: Option<SshKey>,
+}
+
+impl GitAuth {
+    /// Does the credential's own scope (scoped token or deploy key) allow `required` on `repo`?
+    /// Unscoped credentials are not narrowed here; the principal's permissions still apply.
+    fn scope_permits(&self, repo_id: &str, required: Permission) -> bool {
+        if let Some(token) = self.token.as_ref().filter(|t| t.is_scoped()) {
+            return token.scope_allows(repo_id, required);
+        }
+        if let Some(key) = self.ssh_key.as_ref().filter(|k| k.is_deploy_key()) {
+            return key.scope_allows(repo_id, required);
+        }
+        true
+    }
+
+    /// True if the credential is limited to a single repository.
+    fn is_scoped(&self) -> bool {
+        self.token.as_ref().is_some_and(|t| t.is_scoped())
+            || self.ssh_key.as_ref().is_some_and(|k| k.is_deploy_key())
+    }
 }
 
 #[derive(Debug)]
@@ -75,6 +98,7 @@ pub async fn extract_git_auth(
             return Ok(GitAuth {
                 principal: None,
                 token: None,
+                ssh_key: None,
             });
         }
         Err(_) => return Err(GitAuthError::InvalidCredentials),
@@ -94,6 +118,7 @@ pub async fn extract_git_auth(
     Ok(GitAuth {
         principal: validated.principal,
         token: Some(validated.token),
+        ssh_key: None,
     })
 }
 
@@ -115,11 +140,7 @@ pub async fn check_git_access(
     // A private repo the caller cannot read must look exactly like a missing repo,
     // otherwise 403-vs-404 reveals which private repos exist.
     if let Some(r) = repo.filter(|r| !r.public) {
-        let scope_ok = git_auth
-            .token
-            .as_ref()
-            .filter(|t| t.is_scoped())
-            .is_none_or(|t| t.scope_allows(&r.id, Permission::REPO_READ));
+        let scope_ok = git_auth.scope_permits(&r.id, Permission::REPO_READ);
         let can_read = scope_ok
             && check_repo_permission(state.store.as_ref(), principal, r, Permission::REPO_READ)
                 .await
@@ -129,14 +150,15 @@ pub async fn check_git_access(
         }
     }
 
-    if let Some(token) = git_auth.token.as_ref().filter(|t| t.is_scoped()) {
+    if git_auth.is_scoped() {
         let required = if is_write {
             Permission::REPO_WRITE
         } else {
             Permission::REPO_READ
         };
 
-        if !repo.is_some_and(|r| token.scope_allows(&r.id, required)) {
+        // a scoped credential can never create repositories (no repo yet => not allowed)
+        if !repo.is_some_and(|r| git_auth.scope_permits(&r.id, required)) {
             return Err(GitAuthError::PermissionDenied);
         }
     }

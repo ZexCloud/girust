@@ -39,6 +39,9 @@ SSH is off unless you pass `--ssh-port` (and optionally `--ssh-host`); clone wit
 `git clone ssh://git@<host>:<port>/<namespace>/<repo>.git`. The login name is always `git`; add your public key via
 `POST /api/v1/user/keys`. The host key is generated on first start in `<data-dir>/ssh/`.
 
+**Deploy keys** (for CI jobs and servers): `POST /api/v1/repos/{id}/keys` with `{"key": "...", "read_only": true}` registers an SSH key
+that can reach only that one repository, read-only by default, and never more than the user who created it may do.
+
 Requires a recent stable Rust toolchain and the `git` binary on `PATH` (girust runs `git upload-pack` /
 `git receive-pack` for the wire protocol).
 

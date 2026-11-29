@@ -150,6 +150,7 @@ pub trait Store: Send + Sync {
     async fn get_ssh_key(&self, id: &str) -> Result<Option<SshKey>>;
     async fn get_ssh_key_by_fingerprint(&self, fingerprint: &str) -> Result<Option<SshKey>>;
     async fn list_user_ssh_keys(&self, user_id: &str) -> Result<Vec<SshKey>>;
+    async fn list_repo_ssh_keys(&self, repo_id: &str) -> Result<Vec<SshKey>>;
     async fn delete_ssh_key(&self, id: &str) -> Result<bool>;
     async fn update_ssh_key_last_used(&self, id: &str) -> Result<()>;
     async fn has_admin_token(&self) -> Result<bool>;
@@ -448,6 +449,9 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn list_user_ssh_keys(&self, user_id: &str) -> Result<Vec<SshKey>> {
         blocking(|| BlockingStore::list_user_ssh_keys(self, user_id))
+    }
+    async fn list_repo_ssh_keys(&self, repo_id: &str) -> Result<Vec<SshKey>> {
+        blocking(|| BlockingStore::list_repo_ssh_keys(self, repo_id))
     }
     async fn delete_ssh_key(&self, id: &str) -> Result<bool> {
         blocking(|| BlockingStore::delete_ssh_key(self, id))

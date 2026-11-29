@@ -164,6 +164,8 @@ pub trait BlockingStore: Send + Sync {
     fn get_ssh_key(&self, id: &str) -> Result<Option<SshKey>>;
     fn get_ssh_key_by_fingerprint(&self, fingerprint: &str) -> Result<Option<SshKey>>;
     fn list_user_ssh_keys(&self, user_id: &str) -> Result<Vec<SshKey>>;
+    /// Deploy keys scoped to the repository.
+    fn list_repo_ssh_keys(&self, repo_id: &str) -> Result<Vec<SshKey>>;
     fn delete_ssh_key(&self, id: &str) -> Result<bool>;
     fn update_ssh_key_last_used(&self, id: &str) -> Result<()>;
 

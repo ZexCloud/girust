@@ -360,7 +360,7 @@ Differs from the plan in §7 because there is no web UI: **no cookie sessions, C
 - **Auth:** public key only, login name must be `git`; the key is found by SHA-256 fingerprint in `ssh_keys`, which gives user and principal;
   inactive users and expired keys are refused; unknown keys are turned away at the *offer* step (before the signature round trip).
 - **Authorization:** identical to HTTP: the same `check_git_access` (deny is downward-closed, a private repo you cannot read is "Repository not found"),
-  push-to-create for writers of the namespace. Scoped (repo-only) deploy keys are NOT implemented yet.
+  push-to-create for writers of the namespace. Repo-scoped deploy keys: see section 18.
 - **Command handling:** only `git-upload-pack` / `git-receive-pack` with one path argument, parsed strictly (`ssh/command.rs`); anything with quotes,
   backslashes, `$`, backticks, whitespace, extra arguments or `..` is refused. **No shell is ever spawned**; `git <service> <path>` is run directly with
   the scrubbed environment from M0, and the path comes from the database row (namespace id + repo name), never from client text. Shell requests get a
@@ -421,3 +421,17 @@ lockout (10 failures, 15 minutes), which protects one account from a distributed
   clients behind a trusted proxy limited independently incl. a forged leading entry; recorded session address; invalid proxy setting rejected).
 - **Not done / caveats:** SSH connections are not rate limited per address (only russh's 6 auth attempts per connection); the limits are constants, not configurable; the per-account
   lockout can still be used to lock a known username out (the usual trade-off; the per-address limit makes it more expensive, and admins can unlock).
+
+## 18. Deploy keys (2026-11-29)
+Migration 0003 adds `ssh_keys.scope_repo_id` (FK to repos, `ON DELETE CASCADE`) and `scope_bits`, mirroring scoped API tokens. `NULL` = ordinary account key.
+- **Semantics:** a deploy key is limited to ONE repository, read-only or read/write, and is only usable for git over SSH. It is owned by the user who created it, so it **never exceeds
+  that user's permissions** (the principal check still runs after the scope check): if the owner loses access or is disabled, the key stops working. Deleting the repository deletes its keys.
+- **Fence, not hint:** the scope applies to public repositories too (a read-only key for repo A cannot read public repo B), exactly like scoped tokens. A scoped credential can never create
+  repositories. A private repo outside the scope is reported as "Repository not found".
+- **One code path:** `GitAuth` carries the SSH key and `check_git_access` applies token scope and key scope through the same two helpers, so HTTP tokens and SSH keys cannot drift apart.
+- **API:** `GET/POST /repos/{id}/keys`, `DELETE /repos/{id}/keys/{key_id}`; all need admin permission on the repository (a repo you cannot read answers 404, one you can read but do not administer answers 403).
+  Key listings (`/user/keys`) now include `scope_repo_id` and `read_only` for deploy keys. Account keys: 50 per user (deploy keys are not counted); deploy keys: 50 per repository.
+- **Verified [ran]:** 4 unit tests of the scope rules (incl. fail-closed when bits are missing); 4 store tests (roundtrip, listing, cascade on repo delete, FK enforcement, migration of an existing v2 database);
+  4 integration tests with the real OpenSSH client (confinement and read-only, public-repo fence, who may manage keys incl. 404/403 rules and a key dying when its owner's grant is revoked,
+  revocation/duplicates/owner disable/repo deletion). **Negative control:** with the key-scope check disabled the two confinement tests fail.
+- **Not done:** key expiry (the column exists, nothing sets it), deploy keys over HTTP (they are SSH keys), per-key last-used display beyond the existing field, admin-level listing of all deploy keys.

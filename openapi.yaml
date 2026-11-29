@@ -3792,6 +3792,63 @@ paths:
       responses:
         '204': {description: Key deleted}
         '404': {description: Not found}
+  /api/v1/repos/{id}/keys:
+    get:
+      tags: [accounts]
+      summary: List the repository's deploy keys.
+      description: Needs admin permission on the repository. A repository you cannot read answers 404.
+      operationId: listDeployKeys
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: Deploy keys, each with scope_repo_id and read_only}
+        '403': {description: Not an admin of the repository}
+        '404': {description: Repository not found (or not readable by you)}
+    post:
+      tags: [accounts]
+      summary: Add a deploy key.
+      description: >
+        An SSH key limited to this one repository, read-only unless read_only is false. It can only be
+        used for git over SSH, can never create repositories, and never exceeds its owner's permissions:
+        the owner is the user who created it, so it stops working if that user loses access or is
+        disabled. Needs admin permission on the repository. At most 50 per repository.
+      operationId: addDeployKey
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key]
+              properties:
+                title: {type: string, maxLength: 100}
+                key: {type: string, description: One OpenSSH public key line}
+                read_only: {type: boolean, default: true}
+      responses:
+        '201': {description: Deploy key added}
+        '400': {description: Invalid or too weak key, bad title, or too many keys}
+        '403': {description: Not an admin of the repository}
+        '404': {description: Repository not found (or not readable by you)}
+        '409': {description: This key is already in use}
+  /api/v1/repos/{id}/keys/{key_id}:
+    delete:
+      tags: [accounts]
+      summary: Remove a deploy key.
+      operationId: deleteDeployKey
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: key_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '204': {description: Deploy key removed}
+        '404': {description: No such deploy key on this repository}
   /api/v1/admin/users:
     post:
       tags: [admin-users]

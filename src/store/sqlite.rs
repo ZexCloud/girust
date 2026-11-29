@@ -129,7 +129,7 @@ fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
     })
 }
 
-const SSH_KEY_COLUMNS: &str = "id, user_id, title, key_type, public_key, fingerprint_sha256, created_at, last_used_at, expires_at";
+const SSH_KEY_COLUMNS: &str = "id, user_id, title, key_type, public_key, fingerprint_sha256, created_at, last_used_at, expires_at, scope_repo_id, scope_bits";
 
 fn row_to_ssh_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<SshKey> {
     Ok(SshKey {
@@ -142,6 +142,8 @@ fn row_to_ssh_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<SshKey> {
         created_at: parse_datetime(&row.get::<_, String>(6)?),
         last_used_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
         expires_at: row.get::<_, Option<String>>(8)?.map(|s| parse_datetime(&s)),
+        scope_repo_id: row.get(9)?,
+        scope: row.get::<_, Option<i64>>(10)?.map(Permission::from),
     })
 }
 
@@ -1668,8 +1670,8 @@ impl BlockingStore for SqliteStore {
     fn create_ssh_key(&self, key: &SshKey) -> Result<()> {
         self.conn()
             .execute(
-                "INSERT INTO ssh_keys (id, user_id, title, key_type, public_key, fingerprint_sha256, created_at, last_used_at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO ssh_keys (id, user_id, title, key_type, public_key, fingerprint_sha256, created_at, last_used_at, expires_at, scope_repo_id, scope_bits)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     key.id,
                     key.user_id,
@@ -1680,6 +1682,8 @@ impl BlockingStore for SqliteStore {
                     format_datetime(&key.created_at),
                     key.last_used_at.as_ref().map(format_datetime),
                     key.expires_at.as_ref().map(format_datetime),
+                    key.scope_repo_id,
+                    key.scope.map(i64::from),
                 ],
             )
             .map_err(unique_to_exists)?;
@@ -1714,6 +1718,16 @@ impl BlockingStore for SqliteStore {
             "SELECT {SSH_KEY_COLUMNS} FROM ssh_keys WHERE user_id = ?1 ORDER BY created_at, id"
         ))?;
         let rows = stmt.query_map(params![user_id], row_to_ssh_key)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    fn list_repo_ssh_keys(&self, repo_id: &str) -> Result<Vec<SshKey>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SSH_KEY_COLUMNS} FROM ssh_keys WHERE scope_repo_id = ?1 ORDER BY created_at, id"
+        ))?;
+        let rows = stmt.query_map(params![repo_id], row_to_ssh_key)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Error::from)
     }
@@ -2109,6 +2123,8 @@ mod user_tests {
             created_at: Utc::now(),
             last_used_at: None,
             expires_at: None,
+            scope_repo_id: None,
+            scope: None,
         };
         s.create_ssh_key(&key("k1", "u-alice", "SHA256:aaa"))
             .unwrap();
@@ -2433,5 +2449,208 @@ mod pool_tests {
             let secs = started.elapsed().as_secs_f64();
             println!("pool={pool}: {:.0} read ops/s", 8.0 * 5000.0 * 2.0 / secs);
         }
+    }
+}
+
+#[cfg(test)]
+mod deploy_key_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn setup() -> (TempDir, SqliteStore) {
+        let dir = TempDir::new().unwrap();
+        let s = SqliteStore::new(dir.path().join("t.db")).unwrap();
+        s.initialize().unwrap();
+        let now = Utc::now();
+        let ns = Namespace {
+            id: "ns-alice".into(),
+            name: "alice".into(),
+            created_at: now,
+            repo_limit: None,
+            storage_limit_bytes: None,
+            external_id: None,
+        };
+        let principal = Principal {
+            id: "p-alice".into(),
+            primary_namespace_id: ns.id.clone(),
+            created_at: now,
+            updated_at: now,
+        };
+        let user = User {
+            id: "u-alice".into(),
+            principal_id: principal.id.clone(),
+            username: String::new(),
+            email: "a@example.org".into(),
+            display_name: String::new(),
+            password_hash: None,
+            is_active: true,
+            failed_login_count: 0,
+            locked_until: None,
+            last_login_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        s.create_user_account(&ns, &principal, &user).unwrap();
+        for name in ["r1", "r2"] {
+            s.create_repo(&Repo {
+                id: name.into(),
+                namespace_id: "ns-alice".into(),
+                name: name.into(),
+                description: None,
+                public: false,
+                size_bytes: 0,
+                folder_id: None,
+                last_push_at: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+        }
+        (dir, s)
+    }
+
+    fn key(id: &str, fp: &str, repo: Option<&str>, bits: Option<Permission>) -> SshKey {
+        SshKey {
+            id: id.into(),
+            user_id: "u-alice".into(),
+            title: id.into(),
+            key_type: "ssh-ed25519".into(),
+            public_key: "ssh-ed25519 AAAA".into(),
+            fingerprint_sha256: fp.into(),
+            created_at: Utc::now(),
+            last_used_at: None,
+            expires_at: None,
+            scope_repo_id: repo.map(String::from),
+            scope: bits,
+        }
+    }
+
+    #[test]
+    fn scope_roundtrips_and_lists_by_repository() {
+        let (_d, s) = setup();
+        s.create_ssh_key(&key("acct", "SHA256:a", None, None))
+            .unwrap();
+        s.create_ssh_key(&key(
+            "ro",
+            "SHA256:b",
+            Some("r1"),
+            Some(Permission::REPO_READ),
+        ))
+        .unwrap();
+        s.create_ssh_key(&key(
+            "rw",
+            "SHA256:c",
+            Some("r1"),
+            Some(Permission::REPO_WRITE),
+        ))
+        .unwrap();
+        s.create_ssh_key(&key(
+            "other",
+            "SHA256:d",
+            Some("r2"),
+            Some(Permission::REPO_READ),
+        ))
+        .unwrap();
+
+        let ro = s.get_ssh_key_by_fingerprint("SHA256:b").unwrap().unwrap();
+        assert_eq!(ro.scope_repo_id.as_deref(), Some("r1"));
+        assert_eq!(ro.scope, Some(Permission::REPO_READ));
+        assert!(
+            s.get_ssh_key("acct")
+                .unwrap()
+                .unwrap()
+                .scope_repo_id
+                .is_none()
+        );
+
+        let r1: Vec<String> = s
+            .list_repo_ssh_keys("r1")
+            .unwrap()
+            .into_iter()
+            .map(|k| k.id)
+            .collect();
+        assert_eq!(r1.len(), 2);
+        assert!(r1.contains(&"ro".to_string()) && r1.contains(&"rw".to_string()));
+        assert_eq!(s.list_repo_ssh_keys("r2").unwrap().len(), 1);
+        // the owner's own listing includes all four
+        assert_eq!(s.list_user_ssh_keys("u-alice").unwrap().len(), 4);
+    }
+
+    #[test]
+    fn deleting_a_repository_deletes_only_its_deploy_keys() {
+        let (_d, s) = setup();
+        s.create_ssh_key(&key("acct", "SHA256:a", None, None))
+            .unwrap();
+        s.create_ssh_key(&key(
+            "ro",
+            "SHA256:b",
+            Some("r1"),
+            Some(Permission::REPO_READ),
+        ))
+        .unwrap();
+        s.create_ssh_key(&key(
+            "other",
+            "SHA256:d",
+            Some("r2"),
+            Some(Permission::REPO_READ),
+        ))
+        .unwrap();
+
+        assert!(s.delete_repo("r1").unwrap());
+        assert!(
+            s.get_ssh_key("ro").unwrap().is_none(),
+            "deploy key must go with its repo"
+        );
+        assert!(s.get_ssh_key("acct").unwrap().is_some());
+        assert!(s.get_ssh_key("other").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_deploy_key_cannot_point_at_a_missing_repository() {
+        let (_d, s) = setup();
+        let err = s.create_ssh_key(&key(
+            "bad",
+            "SHA256:z",
+            Some("nope"),
+            Some(Permission::REPO_READ),
+        ));
+        assert!(err.is_err(), "foreign key must be enforced");
+    }
+
+    #[test]
+    fn migration_3_upgrades_a_database_that_has_account_keys_already() {
+        // simulate a database at version 2 with an existing key, then migrate to 3
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("v2.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            super::super::migrations::run_with(
+                &mut conn,
+                &super::super::migrations::MIGRATIONS[..2],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO namespaces (id, name, created_at) VALUES ('n','n','2026-01-01T00:00:00Z')", []).unwrap();
+            conn.execute(
+                "INSERT INTO principals (id, primary_namespace_id) VALUES ('p','n')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO users (id, principal_id, email, created_at, updated_at) VALUES ('u','p','e@x.org','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO ssh_keys (id, user_id, title, key_type, public_key, fingerprint_sha256, created_at) VALUES ('old','u','t','ssh-ed25519','ssh-ed25519 AAAA','SHA256:old','2026-01-01T00:00:00Z')",
+                [],
+            ).unwrap();
+        }
+        let s = SqliteStore::new(&path).unwrap();
+        s.initialize().unwrap(); // applies migration 3
+        let old = s.get_ssh_key("old").unwrap().unwrap();
+        assert!(
+            old.scope_repo_id.is_none() && old.scope.is_none(),
+            "existing keys stay account keys"
+        );
     }
 }

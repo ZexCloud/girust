@@ -34,7 +34,7 @@ use crate::server::git::handlers::{
 use crate::server::git::process::{
     calculate_repo_size, git_command, init_bare_repo, is_safe_git_protocol, repo_path,
 };
-use crate::types::Principal;
+use crate::types::{Principal, SshKey};
 
 pub use command::{ExecCommand, parse_exec_command};
 pub use hostkey::load_or_create_host_key;
@@ -109,6 +109,8 @@ impl russh::server::Server for SshServer {
 struct Identity {
     principal: Principal,
     username: String,
+    /// The key that authenticated; a deploy key narrows what this session may touch.
+    key: SshKey,
 }
 
 #[derive(Default)]
@@ -160,6 +162,7 @@ async fn identify(
         Identity {
             principal,
             username: account.username,
+            key: record.clone(),
         },
         record.id,
     ))
@@ -414,6 +417,7 @@ async fn run_exec(
     let auth = GitAuth {
         principal: Some(identity.principal.clone()),
         token: None,
+        ssh_key: Some(identity.key.clone()),
     };
     check_git_access(state, &auth, &namespace, repo.as_ref(), is_write)
         .await

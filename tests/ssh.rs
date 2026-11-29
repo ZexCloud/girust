@@ -730,3 +730,484 @@ async fn namespace_limits_apply_over_ssh_too() {
         stderr(&refused)
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// deploy keys
+
+impl Env {
+    async fn repo_id(&self, token: &str, name: &str) -> String {
+        let repos: Value = self
+            .client
+            .get(format!("{}/api/v1/repos", self.base()))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        repos["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap_or_else(|| panic!("repo {name} not found in {repos}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    async fn add_deploy_key(
+        &self,
+        token: &str,
+        repo_id: &str,
+        key: &Path,
+        read_only: Option<bool>,
+    ) -> (StatusCode, Value) {
+        let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        let mut body = json!({ "key": public, "title": "ci" });
+        if let Some(ro) = read_only {
+            body["read_only"] = json!(ro);
+        }
+        let r = self
+            .client
+            .post(format!("{}/api/v1/repos/{repo_id}/keys", self.base()))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (r.status(), r.json().await.unwrap_or(Value::Null))
+    }
+}
+
+struct Seeded {
+    env: Env,
+    alice: User,
+    work: tempfile::TempDir,
+    src: PathBuf,
+    r1: String,
+    r2: String,
+}
+
+/// alice with two private repositories, r1 and r2.
+async fn seeded() -> Seeded {
+    let env = Env::new().await;
+    let alice = env.user("alice").await;
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    local_repo(&src, 1000);
+    for name in ["r1", "r2"] {
+        ok(
+            &env.git(&alice.key, &src, &["push", &env.url("alice", name), "main"]),
+            "seed push",
+        );
+    }
+    let r1 = env.repo_id(&alice.token, "r1").await;
+    let r2 = env.repo_id(&alice.token, "r2").await;
+    Seeded {
+        env,
+        alice,
+        work,
+        src,
+        r1,
+        r2,
+    }
+}
+
+#[tokio::test]
+async fn deploy_keys_are_confined_to_their_repository_and_honour_read_only() {
+    let s = seeded().await;
+    let env = &s.env;
+    let ro = env.keygen("deploy_ro");
+    let rw = env.keygen("deploy_rw");
+
+    // default is read-only; the response says so
+    let (st, body) = env.add_deploy_key(&s.alice.token, &s.r1, &ro, None).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    assert_eq!(body["data"]["read_only"], true);
+    assert_eq!(body["data"]["scope_repo_id"], s.r1.as_str());
+    let (st, body) = env
+        .add_deploy_key(&s.alice.token, &s.r1, &rw, Some(false))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    assert_eq!(body["data"]["read_only"], false);
+
+    let w = s.work.path();
+
+    // read-only key: may read its repo, may not write it
+    ok(
+        &env.git(&ro, w, &["ls-remote", &env.url("alice", "r1")]),
+        "ro ls-remote r1",
+    );
+    ok(
+        &env.git(&ro, w, &["clone", "-q", &env.url("alice", "r1"), "c-ro"]),
+        "ro clone r1",
+    );
+    let push = env.git(
+        &ro,
+        &s.src,
+        &["push", &env.url("alice", "r1"), "main:ro-push"],
+    );
+    assert!(!push.status.success());
+    assert!(
+        stderr(&push).contains("Permission denied"),
+        "{}",
+        stderr(&push)
+    );
+
+    // ... and the other repository does not exist as far as it can tell
+    let other = env.git(&ro, w, &["ls-remote", &env.url("alice", "r2")]);
+    assert!(!other.status.success());
+    assert!(
+        stderr(&other).contains("Repository not found"),
+        "{}",
+        stderr(&other)
+    );
+
+    // read/write key: may push to its repo, still nothing else
+    ok(
+        &env.git(
+            &rw,
+            &s.src,
+            &["push", &env.url("alice", "r1"), "main:rw-push"],
+        ),
+        "rw push r1",
+    );
+    let push2 = env.git(
+        &rw,
+        &s.src,
+        &["push", &env.url("alice", "r2"), "main:rw-push"],
+    );
+    assert!(!push2.status.success());
+    assert!(
+        stderr(&push2).contains("Repository not found"),
+        "{}",
+        stderr(&push2)
+    );
+
+    // a deploy key can never create repositories (not even in its owner's namespace)
+    for key in [&ro, &rw] {
+        let created = env.git(
+            key,
+            &s.src,
+            &["push", &env.url("alice", "brandnew"), "main"],
+        );
+        assert!(!created.status.success(), "deploy key created a repository");
+    }
+    let repos: Value = env
+        .client
+        .get(format!("{}/api/v1/repos", env.base()))
+        .bearer_auth(&s.alice.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        !repos["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "brandnew")
+    );
+
+    // the owner's ordinary key is unaffected
+    ok(
+        &env.git(&s.alice.key, w, &["ls-remote", &env.url("alice", "r2")]),
+        "account key",
+    );
+
+    // listings show the scope
+    let list: Value = env
+        .client
+        .get(format!("{}/api/v1/repos/{}/keys", env.base(), s.r1))
+        .bearer_auth(&s.alice.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["data"].as_array().unwrap().len(), 2);
+    let mine: Value = env
+        .client
+        .get(format!("{}/api/v1/user/keys", env.base()))
+        .bearer_auth(&s.alice.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let all = mine["data"].as_array().unwrap();
+    assert_eq!(all.len(), 3, "account key + 2 deploy keys");
+    assert_eq!(
+        all.iter().filter(|k| k["read_only"].is_boolean()).count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_deploy_key_cannot_read_another_public_repository_either() {
+    // same rule as scoped API tokens: the scope is a hard fence, public or not
+    let s = seeded().await;
+    let env = &s.env;
+    let st = env
+        .client
+        .patch(format!("{}/api/v1/repos/{}", env.base(), s.r2))
+        .bearer_auth(&s.alice.token)
+        .json(&json!({"public": true}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(st, StatusCode::OK);
+
+    let ro = env.keygen("deploy_ro");
+    assert_eq!(
+        env.add_deploy_key(&s.alice.token, &s.r1, &ro, Some(true))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    let out = env.git(&ro, s.work.path(), &["ls-remote", &env.url("alice", "r2")]);
+    assert!(
+        !out.status.success(),
+        "a scoped key read an out-of-scope public repo"
+    );
+}
+
+#[tokio::test]
+async fn who_may_manage_deploy_keys() {
+    let s = seeded().await;
+    let env = &s.env;
+    let bob = env.user("bob").await;
+    let key = env.keygen("deploy_k");
+
+    // bob cannot even see alice's private repo: 404, not 403
+    let (st, _) = env.add_deploy_key(&bob.token, &s.r1, &key, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // with only read access he may look but not manage: 403
+    let grants = format!("/api/v1/admin/principals/{}/repo-grants", bob.principal_id);
+    let st = env
+        .admin(
+            reqwest::Method::POST,
+            &grants,
+            json!({"repo_id": s.r1, "allow": ["repo:read"]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = env.add_deploy_key(&bob.token, &s.r1, &key, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let listing = env
+        .client
+        .get(format!("{}/api/v1/repos/{}/keys", env.base(), s.r1))
+        .bearer_auth(&bob.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        listing.status(),
+        StatusCode::FORBIDDEN,
+        "listing needs admin too"
+    );
+
+    // unknown repository
+    let (st, _) = env
+        .add_deploy_key(&bob.token, "no-such-repo", &key, None)
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // admin on the repo: allowed, and the key works
+    let st = env
+        .admin(
+            reqwest::Method::POST,
+            &grants,
+            json!({"repo_id": s.r1, "allow": ["repo:admin"]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = env
+        .add_deploy_key(&bob.token, &s.r1, &key, Some(true))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    ok(
+        &env.git(&key, s.work.path(), &["ls-remote", &env.url("alice", "r1")]),
+        "key made by a repo admin works",
+    );
+
+    // the key is owned by bob, so it can never outlive bob's own access: take his grant away
+    let st = env
+        .client
+        .delete(format!(
+            "{}/api/v1/admin/principals/{}/repo-grants/{}",
+            env.base(),
+            bob.principal_id,
+            s.r1
+        ))
+        .bearer_auth(&env.server.admin_token)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let out = env.git(&key, s.work.path(), &["ls-remote", &env.url("alice", "r1")]);
+    assert!(
+        !out.status.success(),
+        "a deploy key kept working after its owner lost access"
+    );
+    assert!(
+        stderr(&out).contains("Repository not found"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[tokio::test]
+async fn deploy_keys_can_be_revoked_and_die_with_their_repository_or_owner_state() {
+    let s = seeded().await;
+    let env = &s.env;
+    let w = s.work.path();
+
+    // revocation by delete
+    let k1 = env.keygen("k1");
+    let (_, body) = env.add_deploy_key(&s.alice.token, &s.r1, &k1, None).await;
+    let k1_id = body["data"]["id"].as_str().unwrap().to_string();
+    ok(
+        &env.git(&k1, w, &["ls-remote", &env.url("alice", "r1")]),
+        "k1 works",
+    );
+
+    // a key id from another repo does not match this repo
+    let wrong = env
+        .client
+        .delete(format!("{}/api/v1/repos/{}/keys/{k1_id}", env.base(), s.r2))
+        .bearer_auth(&s.alice.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), StatusCode::NOT_FOUND);
+
+    let del = env
+        .client
+        .delete(format!("{}/api/v1/repos/{}/keys/{k1_id}", env.base(), s.r1))
+        .bearer_auth(&s.alice.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del.status(), StatusCode::NO_CONTENT);
+    let out = env.git(&k1, w, &["ls-remote", &env.url("alice", "r1")]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("Permission denied"),
+        "{}",
+        stderr(&out)
+    );
+
+    // the same key cannot be registered twice, nor also as an account key
+    let k2 = env.keygen("k2");
+    assert_eq!(
+        env.add_deploy_key(&s.alice.token, &s.r1, &k2, None).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        env.add_deploy_key(&s.alice.token, &s.r2, &k2, None).await.0,
+        StatusCode::CONFLICT
+    );
+    let public = std::fs::read_to_string(k2.with_extension("pub")).unwrap();
+    let dup = env
+        .client
+        .post(format!("{}/api/v1/user/keys", env.base()))
+        .bearer_auth(&s.alice.token)
+        .json(&json!({"key": public}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup.status(), StatusCode::CONFLICT);
+
+    // disabling the owner stops the key
+    let user_id = s.alice.user_id.clone();
+    let st = env
+        .admin(
+            reqwest::Method::PATCH,
+            &format!("/api/v1/admin/users/{user_id}"),
+            json!({"is_active": false}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        !env.git(&k2, w, &["ls-remote", &env.url("alice", "r1")])
+            .status
+            .success()
+    );
+    let st = env
+        .admin(
+            reqwest::Method::PATCH,
+            &format!("/api/v1/admin/users/{user_id}"),
+            json!({"is_active": true}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    ok(
+        &env.git(&k2, w, &["ls-remote", &env.url("alice", "r1")]),
+        "works again after re-enable",
+    );
+
+    // deleting the repository deletes its deploy keys
+    let token = env.login_token_for("alice").await;
+    let st = env
+        .client
+        .delete(format!("{}/api/v1/repos/{}", env.base(), s.r1))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let out = env.git(&k2, w, &["ls-remote", &env.url("alice", "r1")]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("Permission denied"),
+        "{}",
+        stderr(&out)
+    );
+    let mine: Value = env
+        .client
+        .get(format!("{}/api/v1/user/keys", env.base()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        mine["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|k| k["scope_repo_id"].is_null()),
+        "deploy keys of a deleted repo must be gone: {mine}"
+    );
+}
+
+impl Env {
+    /// A fresh login token (the one from `user()` is revoked by disabling the account).
+    async fn login_token_for(&self, name: &str) -> String {
+        let r: Value = self
+            .client
+            .post(format!("{}/api/v1/auth/login", self.base()))
+            .json(&json!({"login": name, "password": PASSWORD}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        r["data"]["token"].as_str().unwrap().to_string()
+    }
+}
