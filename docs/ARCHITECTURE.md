@@ -459,3 +459,12 @@ Migration 0003 adds `ssh_keys.scope_repo_id` (FK to repos, `ON DELETE CASCADE`) 
 - **Verified [ran]:** unit test of the expiry rule; store test (set/extend/clear/unknown id); API test (past, >10y, unparsable, valid, patch set/clear, invalid patches, other users get 404);
   real OpenSSH test: an account key and a deploy key created with a 4-second lifetime work, are refused after it ("Permission denied"), show `expired: true`, and the account key works again after its expiry is extended
   while the deploy key stays expired. This also covers the previously untested expiry branch of the SSH authentication.
+### 20.2 LFS: streaming uploads (a bug found on the way to the storage limit)
+**Bug:** the LFS upload handler took the object as `Bytes`, so axum's default 2 MB body limit applied (and the whole object was buffered in RAM). Any LFS object over 2 MB was refused, which defeats the purpose of LFS;
+the inherited hurl suite only uploads tiny objects. Reproduced first with a 5 MB object (failed), then fixed.
+- `LfsStorage::put_stream` writes to a temp file while hashing (never holding the object in memory), accepts it only if it is exactly the declared `Content-Length` and its SHA-256 equals the oid, then renames it into place.
+  Reading stops as soon as more bytes than declared arrive (an endless stream cannot fill the disk or hang the server). The temp file is removed on every failure path (a drop guard).
+- `GIRUST_MAX_LFS_OBJECT_BYTES` (default 4 GiB, 0 = unlimited): the batch API reports an over-cap object as a per-object 413 error up front, and the upload itself answers 413.
+- The maintenance task removes partial uploads older than 24 h (left behind by a crash).
+- **Verified [ran]:** 5 storage unit tests (3 MB roundtrip, wrong hash, too few/too many bytes, endless stream, stale temp purge) and 5 real-server tests (5 MB and 64 MB objects upload and download byte-identically; corrupt upload -> 400 with nothing stored and no temp file left;
+  unauthenticated and bad-oid uploads refused; the size cap in batch and upload). **Not verified:** a real `git-lfs` client (not installed here): only the LFS HTTP protocol was exercised directly.

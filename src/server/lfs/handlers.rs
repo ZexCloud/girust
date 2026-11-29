@@ -246,6 +246,15 @@ async fn build_object_response(
     let exists = exists_in_storage && exists_in_db;
 
     if is_upload {
+        let max = batch_ctx.state.lfs_max_object_bytes;
+        if !exists && max != 0 && obj.size > 0 && obj.size as u64 > max {
+            return ObjectResponse::with_error(
+                obj.oid.clone(),
+                obj.size,
+                413,
+                "Object exceeds the maximum size accepted by this server",
+            );
+        }
         build_upload_response(
             obj,
             exists,
@@ -375,7 +384,7 @@ pub async fn upload(
     State(state): State<Arc<AppState>>,
     Path(params): Path<LfsObjectPathParams>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> Response {
     let ctx = match resolve_lfs_context(&state, &headers, &LfsPathParams::from(&params)).await {
         Ok(ctx) => ctx,
@@ -398,20 +407,35 @@ pub async fn upload(
         .and_then(|v| v.parse::<i64>().ok());
 
     let expected_size = match content_length {
-        Some(size) => size,
+        Some(size) if size >= 0 => size,
+        Some(_) => return lfs_error_response(StatusCode::BAD_REQUEST, "Invalid Content-Length"),
         None => return lfs_error_response(StatusCode::BAD_REQUEST, "Content-Length required"),
     };
 
+    let max = state.lfs_max_object_bytes;
+    if max != 0 && expected_size as u64 > max {
+        return lfs_error_response(StatusCode::PAYLOAD_TOO_LARGE, "Object too large");
+    }
+
     let storage = LfsStorage::new(&state.data_dir);
 
+    // streamed to disk while hashing; never buffered in memory
+    let reader = tokio_util::io::StreamReader::new(futures_util::TryStreamExt::map_err(
+        body.into_data_stream(),
+        std::io::Error::other,
+    ));
     if let Err(e) = storage
-        .put(&ctx.repo.id, &params.oid, &body, expected_size)
+        .put_stream(&ctx.repo.id, &params.oid, reader, expected_size)
         .await
     {
         return match e {
             LfsStorageError::HashMismatch { .. } => {
                 lfs_error_response(StatusCode::BAD_REQUEST, "Hash mismatch")
             }
+            LfsStorageError::SizeMismatch { .. } => lfs_error_response(
+                StatusCode::BAD_REQUEST,
+                "Size mismatch: the body does not match Content-Length",
+            ),
             _ => {
                 warn!("LFS storage error during upload: {e}");
                 lfs_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Storage error")

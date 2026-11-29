@@ -8,6 +8,9 @@ use crate::server::AppState;
 /// How often maintenance runs.
 pub const INTERVAL: Duration = Duration::from_secs(60 * 60);
 
+/// Partial LFS uploads older than this are removed.
+const STALE_UPLOAD_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// One maintenance pass. Returns the number of expired tokens removed.
 ///
 /// Expired tokens already fail authentication, so purging is only about not letting the table
@@ -17,6 +20,14 @@ pub async fn run_once(state: &Arc<AppState>) -> usize {
     let dropped = state.login_limits.purge(std::time::Instant::now());
     if dropped > 0 {
         tracing::debug!("maintenance: dropped {dropped} idle rate-limit entries");
+    }
+
+    // partial LFS uploads left behind by a crash (finished or failed uploads clean up after themselves)
+    let stale = crate::lfs::LfsStorage::new(&state.data_dir)
+        .purge_stale_tmp(STALE_UPLOAD_AGE)
+        .await;
+    if stale > 0 {
+        tracing::info!("maintenance: removed {stale} stale partial LFS upload(s)");
     }
 
     match state.store.purge_expired_tokens().await {

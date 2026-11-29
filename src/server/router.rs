@@ -24,6 +24,9 @@ pub struct AppState {
     pub session_ttl: chrono::Duration,
     /// Rate limits for password logins (per client address).
     pub login_limits: super::ratelimit::LoginLimits,
+    /// Largest Git LFS object accepted, in bytes (`GIRUST_MAX_LFS_OBJECT_BYTES`, default 4 GiB,
+    /// 0 = unlimited).
+    pub lfs_max_object_bytes: u64,
     /// Reverse proxies whose `X-Forwarded-For` header is believed (empty = trust nobody).
     pub trusted_proxies: Vec<ipnet::IpNet>,
 }
@@ -44,10 +47,18 @@ impl AppState {
             public_base_url,
             git_limits: super::git::process::GitLimits::from_env(),
             session_ttl: session_ttl_from_env(),
+            lfs_max_object_bytes: lfs_max_object_bytes_from_env(),
             login_limits: super::ratelimit::LoginLimits::standard(),
             trusted_proxies: Vec::new(),
         }
     }
+}
+
+fn lfs_max_object_bytes_from_env() -> u64 {
+    std::env::var("GIRUST_MAX_LFS_OBJECT_BYTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4 * 1024 * 1024 * 1024)
 }
 
 fn session_ttl_from_env() -> chrono::Duration {
