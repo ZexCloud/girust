@@ -493,3 +493,14 @@ Every path component is re-checked in the file helpers as defence in depth. Name
   close instead of the `507` (the server answers and closes without reading the body); real `git-lfs` learns about the limit from the batch response first. Not tested with a real `git-lfs` client (not installed).
 - **Verified [ran]:** store test (git + LFS per namespace, cascade on repo delete); 4 real-server tests: walking a namespace to its exact limit (cumulative batch charging, 507 in batch and upload, exact-limit allowed, existing objects free,
   re-upload fine, git push refused, reads allowed), space freed by deleting a repository, duplicate oid charged once, unlimited namespaces unaffected. The LFS suite was run repeatedly (3x) after making the tests tolerate the closed-connection case.
+### 20.5 Configurable limits
+One `[limits]` table in `server.toml` (`config::Limits`), overridable by `GIRUST_*` environment variables, validated at start-up. Resolution: defaults < file < environment; command-line flags exist only for non-limit settings.
+Settings: `max_push_bytes`, `git_timeout_secs`, `lfs_max_object_bytes`, `session_days`, `login_attempts_per_minute`, `login_failures_per_window`, `login_failure_window_minutes`, `account_lockout_failures`, `account_lockout_minutes`, `db_pool_size`.
+- **Behaviour change:** the previously scattered `GIRUST_*` variables used to be read in four places and an unparsable value was silently replaced by the default. They are now read once, and an invalid value (or a misspelt key in `[limits]`,
+  or one that would disable a safeguard such as `0` login attempts) stops the server with a message naming the setting.
+- The previously hard-coded login rate limits and account lockout are now settings. `AppState::new` uses the built-in defaults (it no longer reads the environment); the server binary applies the resolved limits with `AppState::with_limits`.
+- `server.toml.example` documents every setting and default, and a unit test keeps it honest (it must parse and equal the defaults, and mention every variable).
+- **Verified [ran]:** 9 unit tests (defaults, partial TOML, typo rejected, env over file, every variable wired to its field, garbage values name the variable, validation bounds, zero = unlimited only for size limits, example file);
+  6 real-server tests: failed-login limit, attempt rate, account lockout threshold and session lifetime each follow the environment; file values apply and the environment overrides them; invalid values (env, TOML typo, out of range)
+  make `girust serve` exit with a message naming the setting. **Not covered:** `max_push_bytes`/`git_timeout_secs`/`lfs_max_object_bytes`/`db_pool_size` via the *file* (the same code path as the tested ones; the first two
+  and the LFS cap are exercised through the environment in earlier tests). The CLI's direct `SqliteStore::new` still reads `GIRUST_DB_POOL_SIZE` on its own (leniently).

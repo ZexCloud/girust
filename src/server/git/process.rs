@@ -35,23 +35,12 @@ impl Default for GitLimits {
 }
 
 impl GitLimits {
-    /// Reads `GIRUST_MAX_PUSH_BYTES` and `GIRUST_GIT_TIMEOUT_SECS`, falling back to defaults.
     #[must_use]
-    pub fn from_env() -> Self {
-        let mut limits = Self::default();
-        if let Some(v) = std::env::var("GIRUST_MAX_PUSH_BYTES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-        {
-            limits.max_body_bytes = v;
+    pub fn from_limits(limits: &crate::config::Limits) -> Self {
+        Self {
+            max_body_bytes: limits.max_push_bytes,
+            timeout: Duration::from_secs(limits.git_timeout_secs),
         }
-        if let Some(v) = std::env::var("GIRUST_GIT_TIMEOUT_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-        {
-            limits.timeout = Duration::from_secs(v);
-        }
-        limits
     }
 }
 

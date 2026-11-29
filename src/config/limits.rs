@@ -1,0 +1,344 @@
+//! Tunable limits, in one place.
+//!
+//! Resolution order, lowest to highest: built-in defaults, the `[limits]` table of `server.toml`,
+//! then environment variables (`GIRUST_*`). Values are validated when the server starts; an
+//! invalid value stops it with a message naming the setting, instead of being silently ignored.
+
+use anyhow::{Context, bail};
+use serde::Deserialize;
+
+/// Every tunable limit. `0` means "unlimited" only where the field documentation says so.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    /// Largest git push/fetch request body, after gzip decoding. 0 = unlimited. (`GIRUST_MAX_PUSH_BYTES`)
+    pub max_push_bytes: u64,
+    /// Wall-clock limit for one git push/fetch, in seconds. (`GIRUST_GIT_TIMEOUT_SECS`)
+    pub git_timeout_secs: u64,
+    /// Largest single Git LFS object. 0 = unlimited. (`GIRUST_MAX_LFS_OBJECT_BYTES`)
+    pub lfs_max_object_bytes: u64,
+    /// Lifetime of a login token, in days. (`GIRUST_SESSION_DAYS`)
+    pub session_days: i64,
+    /// Login attempts allowed per minute from one client address. (`GIRUST_LOGIN_ATTEMPTS_PER_MINUTE`)
+    pub login_attempts_per_minute: usize,
+    /// Failed logins allowed per window from one client address. (`GIRUST_LOGIN_FAILURES_PER_WINDOW`)
+    pub login_failures_per_window: usize,
+    /// Length of that window, in minutes. (`GIRUST_LOGIN_FAILURE_WINDOW_MINUTES`)
+    pub login_failure_window_minutes: u64,
+    /// Consecutive failed logins that lock one account. (`GIRUST_ACCOUNT_LOCKOUT_FAILURES`)
+    pub account_lockout_failures: i64,
+    /// How long a locked account refuses logins, in minutes. (`GIRUST_ACCOUNT_LOCKOUT_MINUTES`)
+    pub account_lockout_minutes: i64,
+    /// Number of database connections. Unset = one per core, between 2 and 8. (`GIRUST_DB_POOL_SIZE`)
+    pub db_pool_size: Option<usize>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_push_bytes: 1024 * 1024 * 1024,
+            git_timeout_secs: 3600,
+            lfs_max_object_bytes: 4 * 1024 * 1024 * 1024,
+            session_days: 30,
+            login_attempts_per_minute: 30,
+            login_failures_per_window: 20,
+            login_failure_window_minutes: 15,
+            account_lockout_failures: 10,
+            account_lockout_minutes: 15,
+            db_pool_size: None,
+        }
+    }
+}
+
+/// Parses one environment value, naming the variable in the error.
+fn parse_var<T: std::str::FromStr>(name: &str, value: &str) -> anyhow::Result<T> {
+    value
+        .trim()
+        .parse::<T>()
+        .map_err(|_| anyhow::anyhow!("{name} must be a whole number (got {value:?})"))
+}
+
+impl Limits {
+    /// Applies `GIRUST_*` overrides read through `get` (injectable so tests need no real environment).
+    pub fn apply_env_from(&mut self, get: impl Fn(&str) -> Option<String>) -> anyhow::Result<()> {
+        macro_rules! set {
+            ($var:literal, $field:expr) => {
+                if let Some(v) = get($var) {
+                    $field = parse_var($var, &v)?;
+                }
+            };
+        }
+        set!("GIRUST_MAX_PUSH_BYTES", self.max_push_bytes);
+        set!("GIRUST_GIT_TIMEOUT_SECS", self.git_timeout_secs);
+        set!("GIRUST_MAX_LFS_OBJECT_BYTES", self.lfs_max_object_bytes);
+        set!("GIRUST_SESSION_DAYS", self.session_days);
+        set!(
+            "GIRUST_LOGIN_ATTEMPTS_PER_MINUTE",
+            self.login_attempts_per_minute
+        );
+        set!(
+            "GIRUST_LOGIN_FAILURES_PER_WINDOW",
+            self.login_failures_per_window
+        );
+        set!(
+            "GIRUST_LOGIN_FAILURE_WINDOW_MINUTES",
+            self.login_failure_window_minutes
+        );
+        set!(
+            "GIRUST_ACCOUNT_LOCKOUT_FAILURES",
+            self.account_lockout_failures
+        );
+        set!(
+            "GIRUST_ACCOUNT_LOCKOUT_MINUTES",
+            self.account_lockout_minutes
+        );
+        if let Some(v) = get("GIRUST_DB_POOL_SIZE") {
+            self.db_pool_size = Some(parse_var("GIRUST_DB_POOL_SIZE", &v)?);
+        }
+        Ok(())
+    }
+
+    /// Applies overrides from the process environment.
+    pub fn apply_env(&mut self) -> anyhow::Result<()> {
+        self.apply_env_from(|name| std::env::var(name).ok())
+    }
+
+    /// Rejects values that would break or silently disable a safeguard.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        fn within<T: PartialOrd + std::fmt::Display>(
+            name: &str,
+            value: T,
+            min: T,
+            max: T,
+        ) -> anyhow::Result<()> {
+            if value < min || value > max {
+                bail!("limits.{name} must be between {min} and {max} (got {value})");
+            }
+            Ok(())
+        }
+        within("git_timeout_secs", self.git_timeout_secs, 1, 7 * 24 * 3600)?;
+        within("session_days", self.session_days, 1, 3650)?;
+        within(
+            "login_attempts_per_minute",
+            self.login_attempts_per_minute,
+            1,
+            100_000,
+        )?;
+        within(
+            "login_failures_per_window",
+            self.login_failures_per_window,
+            1,
+            100_000,
+        )?;
+        within(
+            "login_failure_window_minutes",
+            self.login_failure_window_minutes,
+            1,
+            24 * 60,
+        )?;
+        within(
+            "account_lockout_failures",
+            self.account_lockout_failures,
+            1,
+            1000,
+        )?;
+        within(
+            "account_lockout_minutes",
+            self.account_lockout_minutes,
+            1,
+            7 * 24 * 60,
+        )?;
+        if let Some(n) = self.db_pool_size {
+            within("db_pool_size", n, 1, 64)?;
+        }
+        Ok(())
+    }
+
+    /// Environment first, then validation: the one call the server makes at start-up.
+    pub fn resolve(mut self) -> anyhow::Result<Self> {
+        self.apply_env()
+            .context("invalid limit in the environment")?;
+        self.validate().context("invalid limits configuration")?;
+        Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn defaults_are_valid_and_match_the_documented_numbers() {
+        let l = Limits::default();
+        l.validate().unwrap();
+        assert_eq!(l.max_push_bytes, 1 << 30);
+        assert_eq!(l.lfs_max_object_bytes, 4 << 30);
+        assert_eq!(
+            (l.login_attempts_per_minute, l.login_failures_per_window),
+            (30, 20)
+        );
+        assert_eq!(
+            (l.account_lockout_failures, l.account_lockout_minutes),
+            (10, 15)
+        );
+        assert_eq!(l.session_days, 30);
+        assert_eq!(l.db_pool_size, None);
+    }
+
+    #[test]
+    fn the_example_config_parses_and_documents_exactly_the_defaults() {
+        let example = include_str!("../../server.toml.example");
+        let parsed: crate::config::ServerConfig = toml::from_str(example).expect("example parses");
+        assert_eq!(
+            parsed.limits,
+            Limits::default(),
+            "server.toml.example must list every default, unchanged"
+        );
+        parsed.limits.validate().unwrap();
+        // every GIRUST_* variable the code reads is documented in the example
+        for var in [
+            "GIRUST_MAX_PUSH_BYTES",
+            "GIRUST_GIT_TIMEOUT_SECS",
+            "GIRUST_MAX_LFS_OBJECT_BYTES",
+            "GIRUST_SESSION_DAYS",
+            "GIRUST_LOGIN_ATTEMPTS_PER_MINUTE",
+            "GIRUST_LOGIN_FAILURES_PER_WINDOW",
+            "GIRUST_LOGIN_FAILURE_WINDOW_MINUTES",
+            "GIRUST_ACCOUNT_LOCKOUT_FAILURES",
+            "GIRUST_ACCOUNT_LOCKOUT_MINUTES",
+            "GIRUST_DB_POOL_SIZE",
+        ] {
+            assert!(
+                example.contains(var),
+                "{var} is missing from server.toml.example"
+            );
+        }
+    }
+
+    #[test]
+    fn a_partial_toml_table_overrides_only_what_it_names() {
+        let l: Limits =
+            toml::from_str("session_days = 7\nlogin_failures_per_window = 5\n").unwrap();
+        assert_eq!(l.session_days, 7);
+        assert_eq!(l.login_failures_per_window, 5);
+        assert_eq!(
+            l.account_lockout_failures, 10,
+            "unnamed settings keep their defaults"
+        );
+        l.validate().unwrap();
+    }
+
+    #[test]
+    fn a_misspelt_setting_is_an_error_not_silently_ignored() {
+        let err = toml::from_str::<Limits>("session_dayz = 7")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("session_dayz"), "{err}");
+    }
+
+    #[test]
+    fn environment_overrides_the_file_value() {
+        let mut l: Limits = toml::from_str("session_days = 7\nmax_push_bytes = 100").unwrap();
+        l.apply_env_from(env(&[
+            ("GIRUST_SESSION_DAYS", "2"),
+            ("GIRUST_DB_POOL_SIZE", "3"),
+        ]))
+        .unwrap();
+        assert_eq!(l.session_days, 2, "environment wins over the file");
+        assert_eq!(
+            l.max_push_bytes, 100,
+            "untouched settings keep the file value"
+        );
+        assert_eq!(l.db_pool_size, Some(3));
+    }
+
+    #[test]
+    fn every_documented_variable_is_wired_to_its_field() {
+        let mut l = Limits::default();
+        l.apply_env_from(env(&[
+            ("GIRUST_MAX_PUSH_BYTES", "1"),
+            ("GIRUST_GIT_TIMEOUT_SECS", "2"),
+            ("GIRUST_MAX_LFS_OBJECT_BYTES", "3"),
+            ("GIRUST_SESSION_DAYS", "4"),
+            ("GIRUST_LOGIN_ATTEMPTS_PER_MINUTE", "5"),
+            ("GIRUST_LOGIN_FAILURES_PER_WINDOW", "6"),
+            ("GIRUST_LOGIN_FAILURE_WINDOW_MINUTES", "7"),
+            ("GIRUST_ACCOUNT_LOCKOUT_FAILURES", "8"),
+            ("GIRUST_ACCOUNT_LOCKOUT_MINUTES", "9"),
+            ("GIRUST_DB_POOL_SIZE", "10"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            (
+                l.max_push_bytes,
+                l.git_timeout_secs,
+                l.lfs_max_object_bytes,
+                l.session_days,
+                l.login_attempts_per_minute,
+                l.login_failures_per_window,
+                l.login_failure_window_minutes,
+                l.account_lockout_failures,
+                l.account_lockout_minutes,
+                l.db_pool_size,
+            ),
+            (1, 2, 3, 4, 5, 6, 7, 8, 9, Some(10))
+        );
+    }
+
+    #[test]
+    fn a_garbage_environment_value_names_the_variable() {
+        let mut l = Limits::default();
+        let err = l
+            .apply_env_from(env(&[("GIRUST_SESSION_DAYS", "a month")]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("GIRUST_SESSION_DAYS") && err.contains("a month"),
+            "{err}"
+        );
+        // negative numbers do not parse into the unsigned fields either
+        let err = Limits::default()
+            .apply_env_from(env(&[("GIRUST_LOGIN_ATTEMPTS_PER_MINUTE", "-1")]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("GIRUST_LOGIN_ATTEMPTS_PER_MINUTE"), "{err}");
+    }
+
+    #[test]
+    fn validation_rejects_values_that_would_disable_a_safeguard() {
+        let bad = |f: fn(&mut Limits)| {
+            let mut l = Limits::default();
+            f(&mut l);
+            l.validate().unwrap_err().to_string()
+        };
+        assert!(bad(|l| l.login_attempts_per_minute = 0).contains("login_attempts_per_minute"));
+        assert!(bad(|l| l.login_failures_per_window = 0).contains("login_failures_per_window"));
+        assert!(bad(|l| l.account_lockout_failures = 0).contains("account_lockout_failures"));
+        assert!(bad(|l| l.account_lockout_minutes = 0).contains("account_lockout_minutes"));
+        assert!(bad(|l| l.session_days = 0).contains("session_days"));
+        assert!(bad(|l| l.session_days = -5).contains("session_days"));
+        assert!(bad(|l| l.session_days = 100_000).contains("session_days"));
+        assert!(bad(|l| l.git_timeout_secs = 0).contains("git_timeout_secs"));
+        assert!(bad(|l| l.db_pool_size = Some(0)).contains("db_pool_size"));
+        assert!(bad(|l| l.db_pool_size = Some(1000)).contains("db_pool_size"));
+    }
+
+    #[test]
+    fn zero_means_unlimited_only_for_the_size_limits() {
+        let l = Limits {
+            max_push_bytes: 0,
+            lfs_max_object_bytes: 0,
+            ..Limits::default()
+        };
+        l.validate().unwrap();
+    }
+}

@@ -18,14 +18,15 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// Public base URL for external access. Used for LFS action URLs.
     pub public_base_url: Option<String>,
-    /// Size/time limits for streamed git push and fetch requests.
+    /// The configured limits (see `config::Limits`).
+    pub limits: crate::config::Limits,
+    /// Size/time limits for streamed git push and fetch requests (derived from `limits`).
     pub git_limits: super::git::process::GitLimits,
-    /// Lifetime of a login token (`GIRUST_SESSION_DAYS`, default 30).
+    /// Lifetime of a login token (derived from `limits.session_days`).
     pub session_ttl: chrono::Duration,
     /// Rate limits for password logins (per client address).
     pub login_limits: super::ratelimit::LoginLimits,
-    /// Largest Git LFS object accepted, in bytes (`GIRUST_MAX_LFS_OBJECT_BYTES`, default 4 GiB,
-    /// 0 = unlimited).
+    /// Largest Git LFS object accepted, in bytes, 0 = unlimited (derived from `limits`).
     pub lfs_max_object_bytes: u64,
     /// Reverse proxies whose `X-Forwarded-For` header is believed (empty = trust nobody).
     pub trusted_proxies: Vec<ipnet::IpNet>,
@@ -39,35 +40,34 @@ impl AppState {
         self
     }
 
+    /// Applies configured limits, rebuilding everything derived from them.
+    #[must_use]
+    pub fn with_limits(mut self, limits: crate::config::Limits) -> Self {
+        self.git_limits = super::git::process::GitLimits::from_limits(&limits);
+        self.session_ttl = chrono::Duration::days(limits.session_days);
+        self.lfs_max_object_bytes = limits.lfs_max_object_bytes;
+        self.login_limits = super::ratelimit::LoginLimits::from_limits(&limits);
+        self.limits = limits;
+        self
+    }
+
+    /// A state with the built-in default limits. The server binary applies `server.toml` and the
+    /// `GIRUST_*` environment through [`AppState::with_limits`].
     #[must_use]
     pub fn new(store: Arc<dyn Store>, data_dir: PathBuf, public_base_url: Option<String>) -> Self {
+        let limits = crate::config::Limits::default();
         Self {
             store,
             data_dir,
             public_base_url,
-            git_limits: super::git::process::GitLimits::from_env(),
-            session_ttl: session_ttl_from_env(),
-            lfs_max_object_bytes: lfs_max_object_bytes_from_env(),
-            login_limits: super::ratelimit::LoginLimits::standard(),
+            git_limits: super::git::process::GitLimits::from_limits(&limits),
+            session_ttl: chrono::Duration::days(limits.session_days),
+            lfs_max_object_bytes: limits.lfs_max_object_bytes,
+            login_limits: super::ratelimit::LoginLimits::from_limits(&limits),
+            limits,
             trusted_proxies: Vec::new(),
         }
     }
-}
-
-fn lfs_max_object_bytes_from_env() -> u64 {
-    std::env::var("GIRUST_MAX_LFS_OBJECT_BYTES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(4 * 1024 * 1024 * 1024)
-}
-
-fn session_ttl_from_env() -> chrono::Duration {
-    let days = std::env::var("GIRUST_SESSION_DAYS")
-        .ok()
-        .and_then(|v| v.parse::<i64>().ok())
-        .filter(|d| (1..=3650).contains(d))
-        .unwrap_or(30);
-    chrono::Duration::days(days)
 }
 
 async fn health() -> &'static str {

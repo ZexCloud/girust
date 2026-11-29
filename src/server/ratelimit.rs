@@ -146,12 +146,15 @@ pub struct LoginLimits {
 }
 
 impl LoginLimits {
-    /// 30 attempts per minute and 20 failures per 15 minutes, per client.
+    /// Builds the limiters from the configured limits.
     #[must_use]
-    pub fn standard() -> Self {
+    pub fn from_limits(limits: &crate::config::Limits) -> Self {
         Self {
-            attempts: RateLimiter::new(30, Duration::from_secs(60)),
-            failures: RateLimiter::new(20, Duration::from_secs(15 * 60)),
+            attempts: RateLimiter::new(limits.login_attempts_per_minute, Duration::from_secs(60)),
+            failures: RateLimiter::new(
+                limits.login_failures_per_window,
+                Duration::from_secs(limits.login_failure_window_minutes * 60),
+            ),
         }
     }
 

@@ -38,6 +38,11 @@ impl TestServer {
         Self::start_with_options(&[], true).await
     }
 
+    /// Starts a server with both extra environment variables and extra `serve` arguments.
+    pub async fn start_custom(env: &[(&str, &str)], extra_args: &[&str]) -> Self {
+        Self::start_full(env, false, extra_args).await
+    }
+
     /// Starts a server with extra command-line arguments for `serve` (e.g. `--trusted-proxy`).
     pub async fn start_with_args(extra_args: &[&str]) -> Self {
         Self::start_full(&[], false, extra_args).await

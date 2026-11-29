@@ -48,8 +48,10 @@ Requires a recent stable Rust toolchain and the `git` binary on `PATH` (girust r
 Behind a reverse proxy, tell girust which proxies to believe with `--trusted-proxy <ip-or-cidr>` (repeatable, or
 `trusted_proxies` in server.toml); otherwise login rate limits use the connecting address and ignore `X-Forwarded-For`.
 
-Environment settings: `GIRUST_MAX_PUSH_BYTES` (default 1 GiB, `0` = unlimited) and
-`GIRUST_GIT_TIMEOUT_SECS` (default 3600) for git requests. Docker: see the [Dockerfile](Dockerfile).
+Limits (push size, LFS object size, session lifetime, login rate limits, account lockout, database pool) are set in the
+`[limits]` table of `server.toml` and can be overridden with `GIRUST_*` environment variables; see
+[server.toml.example](server.toml.example) for every setting and its default. Invalid values stop the server at start-up
+with a message naming the setting. Docker: see the [Dockerfile](Dockerfile).
 
 ## Cargo features
 

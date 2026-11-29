@@ -30,10 +30,6 @@ use crate::server::response::{ApiError, ApiResponse, PaginatedResponse, paginate
 use crate::server::validation::validate_namespace_name;
 use crate::types::{LoginSession, Namespace, Principal, Token, User};
 
-/// Consecutive failed logins before an account is locked.
-const MAX_FAILED_LOGINS: i64 = 10;
-/// How long a locked account refuses logins.
-const LOCKOUT_MINUTES: i64 = 15;
 const MAX_EMAIL_LEN: usize = 254;
 const MAX_DISPLAY_NAME_CHARS: usize = 100;
 const DEFAULT_PAGE_SIZE: i32 = 50;
@@ -242,8 +238,8 @@ async fn login_inner(
 
     if !ok {
         user.failed_login_count += 1;
-        if user.failed_login_count >= MAX_FAILED_LOGINS {
-            user.locked_until = Some(now + Duration::minutes(LOCKOUT_MINUTES));
+        if user.failed_login_count >= state.limits.account_lockout_failures {
+            user.locked_until = Some(now + Duration::minutes(state.limits.account_lockout_minutes));
             user.failed_login_count = 0;
         }
         state

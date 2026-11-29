@@ -39,6 +39,9 @@ pub struct ServerConfig {
     /// for per-client rate limiting. Leave empty unless the server runs behind a proxy.
     #[serde(default)]
     pub trusted_proxies: Vec<String>,
+    /// Tunable limits (`[limits]` table). See [`super::Limits`].
+    #[serde(default)]
+    pub limits: super::Limits,
 }
 
 /// CLI overrides that can be applied on top of a config file.
@@ -153,6 +156,9 @@ impl ServerConfig {
             config.trusted_proxies = overrides.trusted_proxies;
         }
 
+        // file values, then GIRUST_* environment variables on top, then validation
+        config.limits = config.limits.resolve()?;
+
         Ok(config)
     }
 }
@@ -167,6 +173,7 @@ impl Default for ServerConfig {
             ssh_port: None,
             ssh_host: None,
             trusted_proxies: Vec::new(),
+            limits: super::Limits::default(),
         }
     }
 }

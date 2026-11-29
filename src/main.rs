@@ -532,7 +532,10 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
         );
     }
 
-    let store = SqliteStore::new(config.db_path())?;
+    let store = match config.limits.db_pool_size {
+        Some(n) => SqliteStore::with_pool_size(config.db_path(), n)?,
+        None => SqliteStore::new(config.db_path())?,
+    };
     store.initialize()?;
     if !store.has_admin_token()? {
         bail!(
@@ -548,6 +551,7 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
             config.data_dir.clone(),
             config.public_base_url.clone(),
         )
+        .with_limits(config.limits.clone())
         .with_trusted_proxies(config.trusted_proxy_nets()?),
     );
 

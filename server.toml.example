@@ -1,0 +1,29 @@
+# girust server configuration. Copy to ./server.toml (or /etc/girust/server.toml, or pass --config).
+# Command-line flags override this file. For [limits], GIRUST_* environment variables override
+# this file too (variable names are in the comments below).
+
+host = "127.0.0.1"
+port = 8080
+data_dir = "./data"
+# public_base_url = "https://git.example.com"   # used to build LFS action URLs
+
+# SSH is off unless a port is set.
+# ssh_port = 2222
+# ssh_host = "0.0.0.0"
+
+# Reverse proxies (IP or CIDR) whose X-Forwarded-For header is believed for per-client rate limits.
+# Leave empty unless girust runs behind a proxy.
+# trusted_proxies = ["10.0.0.0/8"]
+
+# Every value below is the built-in default. Invalid values stop the server at start-up.
+[limits]
+max_push_bytes = 1073741824           # GIRUST_MAX_PUSH_BYTES: largest push/fetch body, 0 = unlimited
+git_timeout_secs = 3600               # GIRUST_GIT_TIMEOUT_SECS: wall-clock limit for one push/fetch
+lfs_max_object_bytes = 4294967296     # GIRUST_MAX_LFS_OBJECT_BYTES: largest LFS object, 0 = unlimited
+session_days = 30                     # GIRUST_SESSION_DAYS: lifetime of a login token
+login_attempts_per_minute = 30        # GIRUST_LOGIN_ATTEMPTS_PER_MINUTE: per client address
+login_failures_per_window = 20        # GIRUST_LOGIN_FAILURES_PER_WINDOW: failed logins per client address
+login_failure_window_minutes = 15     # GIRUST_LOGIN_FAILURE_WINDOW_MINUTES: length of that window
+account_lockout_failures = 10         # GIRUST_ACCOUNT_LOCKOUT_FAILURES: consecutive failures that lock an account
+account_lockout_minutes = 15          # GIRUST_ACCOUNT_LOCKOUT_MINUTES: how long a locked account refuses logins
+# db_pool_size = 4                    # GIRUST_DB_POOL_SIZE: unset = one per core, between 2 and 8
