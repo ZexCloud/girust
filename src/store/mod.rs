@@ -56,7 +56,8 @@ pub trait BlockingStore: Send + Sync {
     /// Creates a repository. Returns `LimitExceeded` if the namespace has a `repo_limit` and
     /// already holds that many repositories (checked in the same transaction as the insert).
     fn create_repo(&self, repo: &Repo) -> Result<()>;
-    /// Total `size_bytes` of the namespace's repositories (as recorded after each push).
+    /// Storage a namespace uses: the recorded git size of its repositories (updated after each push)
+    /// plus the sizes of all their LFS objects.
     fn namespace_storage_used(&self, namespace_id: &str) -> Result<i64>;
     fn get_repo(&self, namespace_id: &str, name: &str) -> Result<Option<Repo>>;
     fn get_repo_by_id(&self, id: &str) -> Result<Option<Repo>>;

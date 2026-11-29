@@ -532,9 +532,14 @@ impl BlockingStore for SqliteStore {
     }
 
     fn namespace_storage_used(&self, namespace_id: &str) -> Result<i64> {
+        // git data (as recorded after each push) plus the LFS objects of the namespace's repos
         self.conn()
             .query_row(
-                "SELECT COALESCE(SUM(size_bytes), 0) FROM repos WHERE namespace_id = ?1",
+                "SELECT
+                   COALESCE((SELECT SUM(size_bytes) FROM repos WHERE namespace_id = ?1), 0)
+                 + COALESCE((SELECT SUM(l.size) FROM lfs_objects l
+                             JOIN repos r ON r.id = l.repo_id
+                             WHERE r.namespace_id = ?1), 0)",
                 params![namespace_id],
                 |row| row.get(0),
             )
@@ -2844,5 +2849,67 @@ mod error_tests {
             scope: None,
         };
         assert!(matches!(s.create_token(&token), Err(Error::ForeignKey)));
+    }
+}
+
+#[cfg(test)]
+mod storage_usage_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn usage_counts_git_size_and_lfs_objects_per_namespace_only() {
+        let dir = TempDir::new().unwrap();
+        let s = SqliteStore::new(dir.path().join("t.db")).unwrap();
+        s.initialize().unwrap();
+        let now = Utc::now();
+        for ns in ["a", "b"] {
+            s.create_namespace(&Namespace {
+                id: ns.into(),
+                name: ns.into(),
+                created_at: now,
+                repo_limit: None,
+                storage_limit_bytes: None,
+                external_id: None,
+            })
+            .unwrap();
+        }
+        let repo = |id: &str, ns: &str, size: i64| Repo {
+            id: id.into(),
+            namespace_id: ns.into(),
+            name: id.into(),
+            description: None,
+            public: false,
+            size_bytes: size,
+            folder_id: None,
+            last_push_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        s.create_repo(&repo("a1", "a", 1_000)).unwrap();
+        s.create_repo(&repo("a2", "a", 2_000)).unwrap();
+        s.create_repo(&repo("b1", "b", 50_000)).unwrap();
+        let lfs = |repo: &str, oid: &str, size: i64| LfsObject {
+            repo_id: repo.into(),
+            oid: oid.into(),
+            size,
+            created_at: now,
+        };
+        assert_eq!(s.namespace_storage_used("a").unwrap(), 3_000, "no LFS yet");
+
+        s.create_lfs_object(&lfs("a1", "o1", 10_000)).unwrap();
+        s.create_lfs_object(&lfs("a2", "o1", 10_000)).unwrap(); // same oid, other repo: stored twice
+        s.create_lfs_object(&lfs("a2", "o2", 500)).unwrap();
+        s.create_lfs_object(&lfs("b1", "o9", 7_000_000)).unwrap();
+        assert_eq!(
+            s.namespace_storage_used("a").unwrap(),
+            3_000 + 10_000 + 10_000 + 500
+        );
+        assert_eq!(s.namespace_storage_used("b").unwrap(), 50_000 + 7_000_000);
+        assert_eq!(s.namespace_storage_used("nobody").unwrap(), 0);
+
+        // deleting a repository takes its LFS records out of the total (cascade)
+        assert!(s.delete_repo("a1").unwrap());
+        assert_eq!(s.namespace_storage_used("a").unwrap(), 2_000 + 10_000 + 500);
     }
 }

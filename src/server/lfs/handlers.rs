@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::Json;
@@ -16,6 +16,7 @@ use super::dto::{
 use crate::lfs::{LfsStorage, LfsStorageError, is_valid_oid};
 use crate::server::AppState;
 use crate::server::git::auth::{GitAuth, GitAuthError, check_git_access, extract_git_auth};
+use crate::server::git::handlers::STORAGE_LIMIT_MESSAGE;
 use crate::types::{LfsObject, Namespace, Repo};
 
 const LFS_MEDIA_TYPE: &str = "application/vnd.git-lfs+json";
@@ -157,6 +158,48 @@ fn get_base_url(state: &AppState, headers: &HeaderMap) -> String {
     format!("{scheme}://{host}")
 }
 
+/// What is left of a namespace's storage limit while a batch request is being answered.
+///
+/// Every new object is charged against it in order, so a batch cannot be used to promise more
+/// uploads than the limit allows; an oid that appears twice is charged once.
+struct Budget {
+    limit: i64,
+    used: i64,
+    charged: HashSet<String>,
+}
+
+impl Budget {
+    /// `None` when the namespace has no storage limit.
+    async fn for_namespace(state: &Arc<AppState>, namespace: &Namespace) -> Option<Self> {
+        let limit = namespace.storage_limit_bytes?;
+        match state.store.namespace_storage_used(&namespace.id).await {
+            Ok(used) => Some(Self {
+                limit,
+                used,
+                charged: HashSet::new(),
+            }),
+            Err(e) => {
+                // do not lock everyone out because of a failed lookup
+                warn!("Failed to read storage usage: {e}");
+                None
+            }
+        }
+    }
+
+    /// Reserves room for a new object. False if it would exceed the limit.
+    fn charge(&mut self, oid: &str, size: i64) -> bool {
+        if self.charged.contains(oid) {
+            return true;
+        }
+        if self.used.saturating_add(size) > self.limit {
+            return false;
+        }
+        self.used += size;
+        self.charged.insert(oid.to_string());
+        true
+    }
+}
+
 struct BatchContext<'a> {
     state: &'a Arc<AppState>,
     storage: &'a LfsStorage,
@@ -207,9 +250,14 @@ pub async fn batch(
     };
 
     let mut objects = Vec::with_capacity(request.objects.len());
+    let mut budget = if is_upload {
+        Budget::for_namespace(&state, &ctx.namespace).await
+    } else {
+        None
+    };
 
     for obj in &request.objects {
-        let obj_response = build_object_response(&batch_ctx, obj, is_upload).await;
+        let obj_response = build_object_response(&batch_ctx, obj, is_upload, &mut budget).await;
         objects.push(obj_response);
     }
 
@@ -225,6 +273,7 @@ async fn build_object_response(
     batch_ctx: &BatchContext<'_>,
     obj: &ObjectSpec,
     is_upload: bool,
+    budget: &mut Option<Budget>,
 ) -> ObjectResponse {
     if !is_valid_oid(&obj.oid) {
         return ObjectResponse::with_error(obj.oid.clone(), obj.size, 422, "Invalid OID format");
@@ -254,6 +303,22 @@ async fn build_object_response(
                 413,
                 "Object exceeds the maximum size accepted by this server",
             );
+        }
+        // an object the server already has costs nothing; a new one is charged to the namespace
+        if !exists {
+            if obj.size < 0 {
+                return ObjectResponse::with_error(obj.oid.clone(), obj.size, 422, "Invalid size");
+            }
+            if let Some(b) = budget {
+                if !b.charge(&obj.oid, obj.size) {
+                    return ObjectResponse::with_error(
+                        obj.oid.clone(),
+                        obj.size,
+                        507,
+                        STORAGE_LIMIT_MESSAGE,
+                    );
+                }
+            }
         }
         build_upload_response(
             obj,
@@ -415,6 +480,21 @@ pub async fn upload(
     let max = state.lfs_max_object_bytes;
     if max != 0 && expected_size as u64 > max {
         return lfs_error_response(StatusCode::PAYLOAD_TOO_LARGE, "Object too large");
+    }
+
+    // Namespace storage limit, checked before reading the body. An object this repository already
+    // has costs nothing. (Concurrent uploads can overshoot by what is in flight, like pushes.)
+    if let Some(budget) = Budget::for_namespace(&state, &ctx.namespace).await {
+        let already_stored = state
+            .store
+            .get_lfs_object(&ctx.repo.id, &params.oid)
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+        if !already_stored && budget.used.saturating_add(expected_size) > budget.limit {
+            return lfs_error_response(StatusCode::INSUFFICIENT_STORAGE, STORAGE_LIMIT_MESSAGE);
+        }
     }
 
     let storage = LfsStorage::new(&state.data_dir);
