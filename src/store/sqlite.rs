@@ -110,7 +110,7 @@ fn row_to_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<Token> {
     })
 }
 
-const USER_COLUMNS: &str = "id, principal_id, username, email, display_name, password_hash, is_active, failed_login_count, locked_until, last_login_at, created_at, updated_at";
+const USER_COLUMNS: &str = "id, principal_id, username, email, display_name, password_hash, is_active, is_admin, failed_login_count, locked_until, last_login_at, created_at, updated_at";
 
 fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
     Ok(User {
@@ -121,11 +121,14 @@ fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
         display_name: row.get(4)?,
         password_hash: row.get(5)?,
         is_active: row.get(6)?,
-        failed_login_count: row.get(7)?,
-        locked_until: row.get::<_, Option<String>>(8)?.map(|s| parse_datetime(&s)),
-        last_login_at: row.get::<_, Option<String>>(9)?.map(|s| parse_datetime(&s)),
-        created_at: parse_datetime(&row.get::<_, String>(10)?),
-        updated_at: parse_datetime(&row.get::<_, String>(11)?),
+        is_admin: row.get(7)?,
+        failed_login_count: row.get(8)?,
+        locked_until: row.get::<_, Option<String>>(9)?.map(|s| parse_datetime(&s)),
+        last_login_at: row
+            .get::<_, Option<String>>(10)?
+            .map(|s| parse_datetime(&s)),
+        created_at: parse_datetime(&row.get::<_, String>(11)?),
+        updated_at: parse_datetime(&row.get::<_, String>(12)?),
     })
 }
 
@@ -1504,9 +1507,9 @@ impl BlockingStore for SqliteStore {
             ],
         )?;
         tx.execute(
-            "INSERT INTO users (id, principal_id, email, display_name, password_hash, is_active,
+            "INSERT INTO users (id, principal_id, email, display_name, password_hash, is_active, is_admin,
                                 failed_login_count, locked_until, last_login_at, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 user.id,
                 user.principal_id,
@@ -1514,6 +1517,7 @@ impl BlockingStore for SqliteStore {
                 user.display_name,
                 user.password_hash,
                 user.is_active,
+                user.is_admin,
                 user.failed_login_count,
                 user.locked_until.as_ref().map(format_datetime),
                 user.last_login_at.as_ref().map(format_datetime),
@@ -1586,7 +1590,7 @@ impl BlockingStore for SqliteStore {
             .conn()
             .execute(
                 "UPDATE users SET email = ?2, display_name = ?3, password_hash = ?4, is_active = ?5,
-                        failed_login_count = ?6, locked_until = ?7, last_login_at = ?8, updated_at = ?9
+                        is_admin = ?6, failed_login_count = ?7, locked_until = ?8, last_login_at = ?9, updated_at = ?10
                  WHERE id = ?1",
                 params![
                     user.id,
@@ -1594,6 +1598,7 @@ impl BlockingStore for SqliteStore {
                     user.display_name,
                     user.password_hash,
                     user.is_active,
+                    user.is_admin,
                     user.failed_login_count,
                     user.locked_until.as_ref().map(format_datetime),
                     user.last_login_at.as_ref().map(format_datetime),
@@ -1969,6 +1974,7 @@ mod user_tests {
             display_name: "Display Name".to_string(),
             password_hash: Some("hash".to_string()),
             is_active: true,
+            is_admin: false,
             failed_login_count: 0,
             locked_until: None,
             last_login_at: None,
@@ -2518,6 +2524,7 @@ mod deploy_key_tests {
             display_name: String::new(),
             password_hash: None,
             is_active: true,
+            is_admin: false,
             failed_login_count: 0,
             locked_until: None,
             last_login_at: None,
@@ -2911,5 +2918,108 @@ mod storage_usage_tests {
         // deleting a repository takes its LFS records out of the total (cascade)
         assert!(s.delete_repo("a1").unwrap());
         assert_eq!(s.namespace_storage_used("a").unwrap(), 2_000 + 10_000 + 500);
+    }
+}
+
+#[cfg(test)]
+mod admin_flag_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn account(name: &str, admin: bool) -> (Namespace, Principal, User) {
+        let now = Utc::now();
+        let ns = Namespace {
+            id: format!("ns-{name}"),
+            name: name.into(),
+            created_at: now,
+            repo_limit: None,
+            storage_limit_bytes: None,
+            external_id: None,
+        };
+        let principal = Principal {
+            id: format!("p-{name}"),
+            primary_namespace_id: ns.id.clone(),
+            created_at: now,
+            updated_at: now,
+        };
+        let user = User {
+            id: format!("u-{name}"),
+            principal_id: principal.id.clone(),
+            username: String::new(),
+            email: format!("{name}@example.org"),
+            display_name: String::new(),
+            password_hash: None,
+            is_active: true,
+            is_admin: admin,
+            failed_login_count: 0,
+            locked_until: None,
+            last_login_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        (ns, principal, user)
+    }
+
+    #[test]
+    fn the_flag_roundtrips_defaults_to_false_and_can_be_changed() {
+        let dir = TempDir::new().unwrap();
+        let s = SqliteStore::new(dir.path().join("t.db")).unwrap();
+        s.initialize().unwrap();
+        for (name, admin) in [("root", true), ("plain", false)] {
+            let (ns, p, u) = account(name, admin);
+            s.create_user_account(&ns, &p, &u).unwrap();
+        }
+        assert!(s.get_user("u-root").unwrap().unwrap().is_admin);
+        assert!(!s.get_user("u-plain").unwrap().unwrap().is_admin);
+        assert!(
+            s.get_user_by_username("root").unwrap().unwrap().is_admin,
+            "the view exposes it"
+        );
+
+        let mut plain = s.get_user("u-plain").unwrap().unwrap();
+        plain.is_admin = true;
+        s.update_user(&plain).unwrap();
+        assert!(
+            s.get_user_by_principal_id("p-plain")
+                .unwrap()
+                .unwrap()
+                .is_admin
+        );
+        plain.is_admin = false;
+        s.update_user(&plain).unwrap();
+        assert!(!s.get_user("u-plain").unwrap().unwrap().is_admin);
+    }
+
+    #[test]
+    fn migration_4_keeps_existing_users_and_makes_them_non_admin() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("v3.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            super::super::migrations::run_with(
+                &mut conn,
+                &super::super::migrations::MIGRATIONS[..3],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO namespaces (id, name, created_at) VALUES ('n','legacy','2026-01-01T00:00:00Z')", []).unwrap();
+            conn.execute(
+                "INSERT INTO principals (id, primary_namespace_id) VALUES ('p','n')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO users (id, principal_id, email, created_at, updated_at) VALUES ('u','p','l@x.org','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let s = SqliteStore::new(&path).unwrap();
+        s.initialize().unwrap(); // applies migration 4
+        let u = s
+            .get_user_by_username("legacy")
+            .unwrap()
+            .expect("existing user survives");
+        assert!(!u.is_admin, "nobody becomes an admin by upgrading");
     }
 }

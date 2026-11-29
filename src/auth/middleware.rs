@@ -21,8 +21,14 @@ pub struct AdminToken(pub Token);
 /// Extractor that requires any valid authentication
 pub struct RequireAuth(pub Token);
 
-/// Extractor that requires admin authentication
-pub struct RequireAdmin(pub Token);
+/// Extractor that requires admin authentication: either the bootstrap admin token, or an ordinary
+/// (unscoped) token of an active user whose `is_admin` flag is set. The flag is looked up on every
+/// request, so demoting or disabling an admin takes effect immediately.
+pub struct RequireAdmin {
+    pub token: Token,
+    /// The acting user; `None` for the bootstrap admin token (which belongs to no user).
+    pub user_id: Option<String>,
+}
 
 /// Extractor that requires principal authentication (non-admin token with principal_id)
 pub struct RequirePrincipal {
@@ -97,13 +103,29 @@ impl FromRequestParts<Arc<AppState>> for RequireAdmin {
         parts: &mut Parts,
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
+        // (scoped tokens are already refused here)
         let token = extract_and_validate_token(parts, state).await?;
 
-        if !token.is_admin {
-            return Err(AuthError::NotAdmin);
+        if token.is_admin {
+            return Ok(RequireAdmin {
+                token,
+                user_id: None,
+            });
         }
 
-        Ok(RequireAdmin(token))
+        let principal_id = token.principal_id.as_ref().ok_or(AuthError::NotAdmin)?;
+        let user = state
+            .store
+            .get_user_by_principal_id(principal_id)
+            .await
+            .map_err(|_| AuthError::InternalError)?;
+        match user {
+            Some(u) if u.is_admin && u.is_active => Ok(RequireAdmin {
+                user_id: Some(u.id),
+                token,
+            }),
+            _ => Err(AuthError::NotAdmin),
+        }
     }
 }
 

@@ -162,6 +162,8 @@ pub struct User {
     #[serde(skip)]
     pub password_hash: Option<String>,
     pub is_active: bool,
+    /// May use the admin API with an ordinary login or API token.
+    pub is_admin: bool,
     #[serde(skip)]
     pub failed_login_count: i64,
     #[serde(skip)]

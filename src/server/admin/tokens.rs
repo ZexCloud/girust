@@ -74,7 +74,7 @@ pub async fn delete_token(
         .map_err(|_| ApiError::internal("Failed to get token"))?
         .ok_or_else(|| ApiError::not_found("Token not found"))?;
 
-    if token.id == admin.0.id {
+    if token.id == admin.token.id {
         return Err(ApiError::bad_request("Cannot delete current token"));
     }
 

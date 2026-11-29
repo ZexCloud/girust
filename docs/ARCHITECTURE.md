@@ -338,7 +338,7 @@ Caveat (resolved in 16): SQLite was still a single `Mutex<Connection>`, so queri
 ## 13. Accounts and login (API only) - design as built
 Differs from the plan in §7 because there is no web UI: **no cookie sessions, CSRF tokens or `sessions` table.**
 - `users` (principal-backed; username = primary namespace name via view `user_accounts`; email unique case-insensitively;
-  no `is_admin` yet, admin API access is still the admin token), `login_sessions` (links a token to a user so password-login
+  `is_admin` added in migration 0004, see section 20.7), `login_sessions` (links a token to a user so password-login
   tokens can be listed/revoked without touching API tokens), `ssh_keys` (fingerprint globally unique). Migration 0002.
 - **Login = mint an ordinary expiring API token** (`POST /api/v1/auth/login`, lifetime `GIRUST_SESSION_DAYS`, default 30). It works for
   the REST API and as the password for git over HTTP, so no auth layer changed. Logout deletes that token.
@@ -347,7 +347,7 @@ Differs from the plan in §7 because there is no web UI: **no cookie sessions, C
   one verification of time (dummy hash). 10 consecutive failures lock the account for 15 minutes; an admin can unlock.
 - Password change needs the current password, revokes the user's other login sessions, leaves API tokens alone. Admin password reset
   revokes login sessions. **Disabling an account deletes all of its tokens** (login and API).
-- Per-IP rate limiting: see section 17. Not done: `is_admin` for users, email verification/password reset by email,
+- Per-IP rate limiting: see section 17. Not done: email verification/password reset by email,
   2FA, OAuth, SSH key endpoints and the SSH server (next).
 
 | (this) | Accounts and login API: argon2id passwords, login/logout, `/user`, password change, sessions list/revoke, admin user create/list/get/update, lockout, disable; OpenAPI entries | 11 integration tests (`tests/accounts.rs`, real server), 6 password unit tests, 6 store tests, openapi parse/`$ref` test; full suite green: 62 lib, 11 accounts, hurl 251/251, 38 + 8 CLI, 6 git_http, 2 openapi |
@@ -518,3 +518,13 @@ behind a TCP proxy sees the proxy's address) and configurable in `[limits]`:
 - **Verified [ran]:** 4 unit tests for the connection tracker; 4 real-server tests: connection rate (excess connections get no banner and a real client fails at connection level, not with an auth error), the concurrent cap and
   slot release, an address that keeps failing authentication loses even its valid key, and silent / banner-only unauthenticated connections are closed after ~2 s while an authenticated session held open for 4 s is left alone.
 - **Not done / caveats:** limits are per address, so many users behind one NAT share them (raise the settings for such sites); no per-user limits; SSH logins are not covered by the account lockout (keys, not passwords).
+### 20.7 Admin users
+Migration 0004 adds `users.is_admin` (default 0; nobody becomes an admin by upgrading). The admin API (`/api/v1/admin/*`) now accepts **either** the bootstrap admin token (printed by `admin init`, unchanged) **or** an
+ordinary token of an active user whose flag is set. `RequireAdmin` looks the flag up on every request, so promotion, demotion and disabling take effect immediately for tokens that already exist.
+- Scoped tokens never carry admin rights; an admin user's ordinary token remains a normal token for git (unlike the bootstrap token, which git refuses). Principals without a user account are never admin.
+- Set with `POST /admin/users {"is_admin": true}` or `PATCH /admin/users/{id} {"is_admin": ...}`; the self-service `PATCH /user` has no such field (sending one changes nothing).
+- **Lock-out guard:** an admin acting through their own account cannot remove their own admin flag or disable their own account (409); another admin or the bootstrap token can. Disabling an admin revokes all their tokens as before.
+- **Verified [ran]:** 2 store tests (roundtrip, default false, change, view exposure, migration 4 on a database that already has users), 6 real-server tests (admin vs normal user on three admin endpoints, the profile shows the flag,
+  nobody can self-promote incl. a user-less principal, immediate effect of promotion and demotion on an existing token, a disabled admin is out, the self-lock-out guard and its exceptions, a scoped token of an admin is refused
+  while git with the admin user's ordinary token works).
+- **Not done:** no audit log of admin actions; no CLI command to promote a user (use the API with the bootstrap token); no separate "super admin" tier.

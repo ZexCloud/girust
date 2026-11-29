@@ -3900,6 +3900,7 @@ paths:
                 email: {type: string}
                 password: {type: string, minLength: 8, maxLength: 256}
                 display_name: {type: string, maxLength: 100}
+                is_admin: {type: boolean, default: false, description: Make the account an administrator}
       responses:
         '201': {description: User created}
         '400': {description: Invalid username, email, display name or password}
@@ -3947,6 +3948,7 @@ paths:
                 email: {type: string}
                 display_name: {type: string}
                 is_active: {type: boolean}
+                is_admin: {type: boolean, description: Grant or remove admin rights; effective immediately for existing tokens. You cannot remove your own (409).}
                 password: {type: string}
                 unlock: {type: boolean}
       responses:
@@ -4318,6 +4320,7 @@ components:
         email: {type: string}
         display_name: {type: string}
         is_active: {type: boolean}
+        is_admin: {type: boolean, description: May use the admin API with an ordinary login or API token}
         last_login_at: {type: string, format: date-time}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}

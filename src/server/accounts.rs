@@ -463,6 +463,9 @@ pub struct CreateUserRequest {
     pub password: String,
     #[serde(default)]
     pub display_name: String,
+    /// Make the new account an administrator (default: no).
+    #[serde(default)]
+    pub is_admin: bool,
 }
 
 pub async fn admin_create_user(
@@ -504,6 +507,7 @@ pub async fn admin_create_user(
         display_name,
         password_hash: Some(password_hash),
         is_active: true,
+        is_admin: req.is_admin,
         failed_login_count: 0,
         locked_until: None,
         last_login_at: None,
@@ -566,6 +570,8 @@ pub struct AdminUpdateUserRequest {
     pub email: Option<String>,
     pub display_name: Option<String>,
     pub is_active: Option<bool>,
+    /// Grants or removes administrator rights. Takes effect immediately for existing tokens.
+    pub is_admin: Option<bool>,
     /// Sets a new password and revokes the user's login sessions.
     pub password: Option<String>,
     /// Clears a lockout early.
@@ -574,7 +580,7 @@ pub struct AdminUpdateUserRequest {
 }
 
 pub async fn admin_update_user(
-    _admin: RequireAdmin,
+    admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(req): Json<AdminUpdateUserRequest>,
@@ -585,6 +591,16 @@ pub async fn admin_update_user(
         .await
         .map_err(store_err("Failed to load user"))?
         .ok_or_else(|| ApiError::not_found("User not found"))?;
+
+    // An admin acting through their own account cannot demote or disable themselves; that is how
+    // people lock themselves out. (Another admin, or the bootstrap admin token, can.)
+    if admin.user_id.as_deref() == Some(user.id.as_str())
+        && (req.is_admin == Some(false) || req.is_active == Some(false))
+    {
+        return Err(ApiError::conflict(
+            "You cannot remove your own admin rights or disable your own account; ask another admin",
+        ));
+    }
 
     let mut revoke_logins = false;
     let mut disable = false;
@@ -611,6 +627,9 @@ pub async fn admin_update_user(
     if let Some(active) = req.is_active {
         disable = user.is_active && !active;
         user.is_active = active;
+    }
+    if let Some(is_admin) = req.is_admin {
+        user.is_admin = is_admin;
     }
     if req.unlock {
         user.locked_until = None;
