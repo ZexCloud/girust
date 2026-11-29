@@ -330,7 +330,7 @@ status line is sent before git finishes, so junk input probably now yields 200 p
 
 | (async store) | Async `Store` for the server. Implemented as: the old synchronous trait is kept as `BlockingStore` (SQLite implements it; the CLI and tests use it), and `store/async_store.rs` defines the async object-safe `Store` (via `async_trait`) plus a blanket `impl<T: BlockingStore> Store for T` that runs each call through `blocking()` (`block_in_place` on a multi-thread runtime, inline otherwise). The server (`Arc<dyn Store>`) now `.await`s every store call, so DB work no longer stalls the async workers. A natively async backend implements `Store` directly. About 146 call sites and ~25 helper functions were converted; four handlers needed their commit-author lookup moved before the `git2` repo is opened (a `git2::Repository` must not be held across an `.await` in a `Send` future) | whole suite unchanged and green: 48 lib, hurl 251/251, 38 + 8 CLI, 6 git_http |
 
-Caveat: SQLite is still a single `Mutex<Connection>`, so queries serialize with each other (they just no longer block unrelated tasks). A connection pool (WAL readers + one writer) is the next step for the SQLite backend.
+Caveat (resolved in 16): SQLite was still a single `Mutex<Connection>`, so queries serialized with each other.
 
 ## 12. Scope decisions
 - 2026-11-28: **no web UI for now** (no HTML pages, templates, CSRF forms). Everything is API-first. M3 (browse UI) is parked.
@@ -396,3 +396,12 @@ First run on upstream's lockfile: **20+ advisories** (stale lockfile: TLS stack,
 - **serde_yaml (unmaintained, libyaml port) -> serde-saphyr** for README front matter, which is parsed from untrusted repository content. New unit tests cover normal documents, malformed YAML, and a "billion laughs" document (rejected/bounded within seconds).
 - **inquire 0.7 -> 0.9** (dropped the unmaintained `fxhash`).
 - **Accepted, documented exception:** `chrono` is flagged "unmaintained" (no vulnerability). It is used throughout the codebase, so migrating (jiff or time) is a separate job. See the `ignore` entry in `deny.toml`.
+
+## 16. SQLite connection pool (2026-11-29)
+`store/pool.rs` + `SqliteStore::with_pool_size` (default: one per core, clamped to 2..=8; `GIRUST_DB_POOL_SIZE` overrides, 1..=64).
+- All connections: WAL, `foreign_keys=ON`, 5 s busy timeout. In WAL mode readers run in parallel; SQLite serializes writers.
+- **Every write transaction is `IMMEDIATE`** (`begin_write`). With several connections a deferred read-then-write transaction can fail with `SQLITE_BUSY` when another writer commits in between. Negative control run: with deferred transactions `concurrent_writers_never_hit_busy_errors` FAILS (8 threads x 60 writes); with `IMMEDIATE` it passes. The repo-limit race test passed in both modes, so it does not discriminate; it still guards the exactness of the limit.
+- The public `SqliteStore::connection()` escape hatch (raw connection) was removed; nothing used it.
+- Measured with `bench_read_throughput` (8 threads, list + get, 6-core machine): pool 1 = 2.2k reads/s (the old single-connection behaviour), pool 2 = 8.4k, pool 4 = 18.3k, pool 8 = 23.8k.
+- Tests: 3 pool unit tests (size limits, blocking until a connection returns, panic does not leak a connection) and 6 store tests (pragmas on every connection, readers not blocked by a busy connection, cross-connection visibility, concurrent writers, exact limit under a race, size configuration).
+- Not covered: behaviour under a database on a network filesystem (SQLite WAL does not support those), very long write transactions starving others beyond the 5 s timeout, and Turso (this pool is SQLite-specific by design).

@@ -1,38 +1,79 @@
 use std::path::Path;
-use std::sync::Mutex;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::BlockingStore;
+use super::pool::{Pool, PooledConn};
 use crate::error::{Error, Result};
 use crate::types::*;
 
 pub struct SqliteStore {
-    conn: Mutex<Connection>,
+    pool: Pool,
+}
+
+/// How long a connection waits for another connection's write lock before giving up.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Default pool size: one connection per core, but at least 2 and at most 8.
+/// Override with `GIRUST_DB_POOL_SIZE`.
+fn default_pool_size() -> usize {
+    if let Some(n) = std::env::var("GIRUST_DB_POOL_SIZE")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| (1..=64).contains(n))
+    {
+        return n;
+    }
+    std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(2, 8)
 }
 
 impl SqliteStore {
     pub fn new<P: AsRef<Path>>(db_path: P) -> Result<Self> {
-        let conn = Connection::open(db_path)?;
+        Self::with_pool_size(db_path, default_pool_size())
+    }
 
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-
+    /// Opens the database with `pool_size` connections (WAL mode, foreign keys on, busy timeout).
+    pub fn with_pool_size<P: AsRef<Path>>(db_path: P, pool_size: usize) -> Result<Self> {
+        let pool_size = pool_size.max(1);
+        let mut connections = Vec::with_capacity(pool_size);
+        for i in 0..pool_size {
+            let conn = Connection::open(db_path.as_ref())?;
+            // per-connection settings: every pooled connection needs them
+            conn.pragma_update(None, "foreign_keys", "ON")?;
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+            if i == 0 {
+                // the journal mode is stored in the database file; setting it once is enough
+                conn.pragma_update(None, "journal_mode", "WAL")?;
+            }
+            connections.push(conn);
+        }
         Ok(Self {
-            conn: Mutex::new(conn),
+            pool: Pool::new(connections),
         })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    /// Number of pooled connections.
+    #[must_use]
+    pub fn pool_size(&self) -> usize {
+        self.pool.size()
     }
 
-    /// Returns a guard to the underlying database connection.
-    /// This allows consuming applications to execute custom SQL.
-    pub fn connection(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn()
+    fn conn(&self) -> PooledConn<'_> {
+        self.pool.get()
     }
+}
+
+/// Starts a write transaction that takes the write lock immediately.
+///
+/// With several connections a deferred transaction (read first, then write) can fail with
+/// SQLITE_BUSY when another writer commits in between and the lock cannot be upgraded.
+/// `IMMEDIATE` queues behind the other writer (honouring the busy timeout) instead.
+fn begin_write(conn: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
 }
 
 fn parse_datetime(s: &str) -> DateTime<Utc> {
@@ -425,7 +466,7 @@ impl BlockingStore for SqliteStore {
 
     fn create_repo(&self, repo: &Repo) -> Result<()> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = begin_write(&mut conn)?;
 
         let limit: Option<i64> = tx
             .query_row(
@@ -778,7 +819,7 @@ impl BlockingStore for SqliteStore {
 
     fn set_repo_tags(&self, repo_id: &str, tag_ids: &[String]) -> Result<()> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = begin_write(&mut conn)?;
 
         tx.execute("DELETE FROM repo_tags WHERE repo_id = ?1", params![repo_id])?;
 
@@ -844,7 +885,7 @@ impl BlockingStore for SqliteStore {
         let segments: Vec<&str> = normalized.trim_start_matches('/').split('/').collect();
 
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = begin_write(&mut conn)?;
 
         let mut current_path = String::new();
         let mut last_id: i64 = 0;
@@ -927,7 +968,7 @@ impl BlockingStore for SqliteStore {
         let new_prefix = format!("{}/", normalized_new);
 
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = begin_write(&mut conn)?;
         let now = format_datetime(&Utc::now());
 
         tx.execute(
@@ -960,7 +1001,7 @@ impl BlockingStore for SqliteStore {
         let path_prefix = format!("{}/", folder.path);
 
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = begin_write(&mut conn)?;
 
         tx.execute(
             "UPDATE repos SET folder_id = NULL, updated_at = ?1
@@ -1412,7 +1453,7 @@ impl BlockingStore for SqliteStore {
         user: &User,
     ) -> Result<()> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = begin_write(&mut conn)?;
         tx.execute(
             "INSERT INTO namespaces (id, name, created_at, repo_limit, storage_limit_bytes, external_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1543,7 +1584,7 @@ impl BlockingStore for SqliteStore {
 
     fn create_login_session(&self, token: &Token, session: &LoginSession) -> Result<()> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = begin_write(&mut conn)?;
         tx.execute(
             "INSERT INTO tokens (id, token_hash, token_lookup, is_admin, principal_id, created_at, expires_at, scope_repo_id, scope_bits)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -2204,5 +2245,193 @@ mod limit_tests {
         assert_eq!(s.namespace_storage_used("n").unwrap(), 3_500);
         s.update_repo_size("n-a", 10).unwrap();
         assert_eq!(s.namespace_storage_used("n").unwrap(), 2_510);
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::time::Instant;
+    use tempfile::TempDir;
+
+    fn open(pool: usize) -> (TempDir, Arc<SqliteStore>) {
+        let dir = TempDir::new().unwrap();
+        let s = SqliteStore::with_pool_size(dir.path().join("t.db"), pool).unwrap();
+        s.initialize().unwrap();
+        (dir, Arc::new(s))
+    }
+
+    fn ns(id: &str, limit: Option<i32>) -> Namespace {
+        Namespace {
+            id: id.into(),
+            name: id.into(),
+            created_at: Utc::now(),
+            repo_limit: limit,
+            storage_limit_bytes: None,
+            external_id: None,
+        }
+    }
+
+    fn repo(ns: &str, name: &str) -> Repo {
+        Repo {
+            id: format!("{ns}-{name}"),
+            namespace_id: ns.into(),
+            name: name.into(),
+            description: None,
+            public: false,
+            size_bytes: 0,
+            folder_id: None,
+            last_push_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn pool_size_is_configurable_and_never_zero() {
+        assert_eq!(open(3).1.pool_size(), 3);
+        assert_eq!(open(0).1.pool_size(), 1);
+        let d = default_pool_size();
+        assert!((1..=64).contains(&d), "{d}");
+    }
+
+    #[test]
+    fn every_pooled_connection_has_foreign_keys_on_and_a_busy_timeout() {
+        let (_d, s) = open(4);
+        let held: Vec<_> = (0..4).map(|_| s.conn()).collect();
+        for c in &held {
+            let fk: i64 = c
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
+            let busy: i64 = c
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            let wal: String = c
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(fk, 1, "foreign_keys must be on for every connection");
+            assert_eq!(busy, 5000);
+            assert_eq!(wal, "wal");
+        }
+    }
+
+    #[test]
+    fn a_busy_connection_does_not_block_other_readers() {
+        let (_d, s) = open(4);
+        s.create_namespace(&ns("n", None)).unwrap();
+
+        let _held = s.conn(); // someone is using a connection for a long time
+        let (tx, rx) = mpsc::channel();
+        let s2 = Arc::clone(&s);
+        std::thread::spawn(move || {
+            tx.send(s2.get_namespace("n").unwrap().is_some()).unwrap();
+        });
+        let found = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("a read was blocked by an unrelated checked-out connection");
+        assert!(found);
+    }
+
+    #[test]
+    fn writes_are_visible_to_other_connections_immediately() {
+        let (_d, s) = open(4);
+        for i in 0..50 {
+            let id = format!("ns{i}");
+            s.create_namespace(&ns(&id, None)).unwrap();
+            // the next call may run on a different pooled connection
+            assert!(s.get_namespace(&id).unwrap().is_some(), "{id} not visible");
+        }
+    }
+
+    #[test]
+    fn concurrent_writers_never_hit_busy_errors() {
+        let (_d, s) = open(8);
+        s.create_namespace(&ns("n", None)).unwrap();
+
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let s = Arc::clone(&s);
+                std::thread::spawn(move || {
+                    for i in 0..60 {
+                        s.create_repo(&repo("n", &format!("t{t}-r{i}")))
+                            .unwrap_or_else(|e| panic!("thread {t} write {i} failed: {e}"));
+                        // interleave reads and a second kind of write
+                        assert!(s.get_repo("n", &format!("t{t}-r{i}")).unwrap().is_some());
+                        s.update_repo_size(&format!("n-t{t}-r{i}"), i as i64)
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(s.list_repos("n", "", 10_000).unwrap().len(), 8 * 60);
+    }
+
+    #[test]
+    fn repo_limit_stays_exact_when_threads_race_for_the_last_slots() {
+        // the check and the insert run in one IMMEDIATE transaction, so racing creators can
+        // never overshoot the limit
+        let (_d, s) = open(8);
+        s.create_namespace(&ns("limited", Some(10))).unwrap();
+
+        let results: Vec<_> = (0..8)
+            .map(|t| {
+                let s = Arc::clone(&s);
+                std::thread::spawn(move || {
+                    (0..10)
+                        .map(|i| s.create_repo(&repo("limited", &format!("t{t}-r{i}"))))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
+
+        let ok = results.iter().filter(|r| r.is_ok()).count();
+        let limited = results
+            .iter()
+            .filter(|r| matches!(r, Err(Error::LimitExceeded(_))))
+            .count();
+        assert_eq!(ok, 10, "exactly the limit must succeed");
+        assert_eq!(
+            limited, 70,
+            "everything else must be refused as over the limit"
+        );
+        assert_eq!(s.list_repos("limited", "", 1000).unwrap().len(), 10);
+    }
+
+    /// Run with `cargo test --release --lib bench_read_throughput -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark, prints timings"]
+    fn bench_read_throughput() {
+        for pool in [1, 2, 4, 8] {
+            let (_d, s) = open(pool);
+            s.create_namespace(&ns("n", None)).unwrap();
+            for i in 0..200 {
+                s.create_repo(&repo("n", &format!("r{i}"))).unwrap();
+            }
+            let started = Instant::now();
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    let s = Arc::clone(&s);
+                    std::thread::spawn(move || {
+                        for i in 0..5000 {
+                            let _ = s.list_repos("n", "", 200).unwrap();
+                            let _ = s.get_repo("n", &format!("r{}", i % 200)).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap();
+            }
+            let secs = started.elapsed().as_secs_f64();
+            println!("pool={pool}: {:.0} read ops/s", 8.0 * 5000.0 * 2.0 / secs);
+        }
     }
 }
