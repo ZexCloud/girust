@@ -26,4 +26,8 @@ login_failures_per_window = 20        # GIRUST_LOGIN_FAILURES_PER_WINDOW: failed
 login_failure_window_minutes = 15     # GIRUST_LOGIN_FAILURE_WINDOW_MINUTES: length of that window
 account_lockout_failures = 10         # GIRUST_ACCOUNT_LOCKOUT_FAILURES: consecutive failures that lock an account
 account_lockout_minutes = 15          # GIRUST_ACCOUNT_LOCKOUT_MINUTES: how long a locked account refuses logins
+ssh_connections_per_minute = 120      # GIRUST_SSH_CONNECTIONS_PER_MINUTE: new SSH connections per client address
+ssh_max_connections_per_client = 32   # GIRUST_SSH_MAX_CONNECTIONS_PER_CLIENT: simultaneous SSH connections per address
+ssh_auth_failures_per_window = 60     # GIRUST_SSH_AUTH_FAILURES_PER_WINDOW: rejected SSH authentications per address
+ssh_auth_timeout_secs = 60            # GIRUST_SSH_AUTH_TIMEOUT_SECS: close connections that have not authenticated
 # db_pool_size = 4                    # GIRUST_DB_POOL_SIZE: unset = one per core, between 2 and 8

@@ -26,7 +26,11 @@ struct User {
 
 impl Env {
     async fn new() -> Self {
-        let server = TestServer::start_with_ssh().await;
+        Self::with_env(&[]).await
+    }
+
+    async fn with_env(env: &[(&str, &str)]) -> Self {
+        let server = TestServer::start_with_options(env, true).await;
         let port = server.ssh_port.expect("ssh port");
         Self {
             server,
@@ -792,7 +796,11 @@ struct Seeded {
 
 /// alice with two private repositories, r1 and r2.
 async fn seeded() -> Seeded {
-    let env = Env::new().await;
+    seeded_with_env(&[]).await
+}
+
+async fn seeded_with_env(vars: &[(&str, &str)]) -> Seeded {
+    let env = Env::with_env(vars).await;
     let alice = env.user("alice").await;
     let work = tempfile::tempdir().unwrap();
     let src = work.path().join("src");
@@ -1318,4 +1326,201 @@ async fn an_expired_key_stops_working_and_extending_it_revives_it() {
             .status
             .success()
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// per-address limits
+
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpStream;
+
+/// Connects and waits for the server's SSH banner. `None` means the server closed the connection
+/// (or sent nothing) instead of greeting us.
+async fn banner(port: u16) -> Option<(TcpStream, String)> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+    let mut buf = [0u8; 8];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(3), stream.read(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
+    if read == 0 {
+        return None;
+    }
+    Some((stream, String::from_utf8_lossy(&buf[..read]).into_owned()))
+}
+
+#[tokio::test]
+async fn new_connections_per_address_are_rate_limited_before_any_handshake() {
+    let s = seeded_with_env(&[("GIRUST_SSH_CONNECTIONS_PER_MINUTE", "6")]).await;
+    let env = &s.env;
+
+    // (the readiness probe and the two seeding pushes already used some of the allowance)
+    let mut greeted = 0;
+    let mut refused = 0;
+    for _ in 0..15 {
+        match banner(env.port).await {
+            Some((_stream, text)) => {
+                assert!(text.starts_with("SSH-"), "{text:?}");
+                greeted += 1;
+            }
+            None => refused += 1,
+        }
+    }
+    assert!(
+        greeted <= 6,
+        "more connections were accepted than the limit allows: {greeted}"
+    );
+    assert!(
+        refused >= 9,
+        "the limit did not kick in: {greeted} greeted, {refused} refused"
+    );
+
+    // a real client from the same address is turned away too, at the connection level (it is
+    // not an authentication or "repository not found" failure)
+    let out = env.git(
+        &s.alice.key,
+        s.work.path(),
+        &["ls-remote", &env.url("alice", "r1")],
+    );
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(
+        err.contains("Connection closed")
+            || err.contains("Connection reset")
+            || err.contains("kex_exchange_identification"),
+        "expected a connection-level failure, got: {err}"
+    );
+    assert!(
+        !err.contains("Permission denied") && !err.contains("not found"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn simultaneous_connections_per_address_are_capped_and_slots_come_back() {
+    let env = Env::with_env(&[
+        ("GIRUST_SSH_MAX_CONNECTIONS_PER_CLIENT", "3"),
+        ("GIRUST_SSH_CONNECTIONS_PER_MINUTE", "1000"),
+    ])
+    .await;
+
+    let mut held = Vec::new();
+    for i in 0..3 {
+        let (stream, _) = banner(env.port)
+            .await
+            .unwrap_or_else(|| panic!("connection {i} refused"));
+        held.push(stream);
+    }
+    assert!(
+        banner(env.port).await.is_none(),
+        "the 4th simultaneous connection must be refused"
+    );
+
+    // closing one frees its slot
+    drop(held.pop());
+    let mut reopened = false;
+    for _ in 0..40 {
+        if banner(env.port).await.is_some() {
+            reopened = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(reopened, "the slot was never released");
+}
+
+#[tokio::test]
+async fn an_address_that_keeps_failing_authentication_is_cut_off() {
+    let s = seeded_with_env(&[("GIRUST_SSH_AUTH_FAILURES_PER_WINDOW", "3")]).await;
+    let env = &s.env;
+    let stranger = env.keygen("stranger"); // never registered
+    let w = s.work.path();
+    let r1 = env.url("alice", "r1");
+
+    // the registered key works while the address has no failures...
+    ok(
+        &env.git(&s.alice.key, w, &["ls-remote", &r1]),
+        "before any failure",
+    );
+    // ...until the address has collected more than its allowance of rejected attempts
+    for _ in 0..4 {
+        let out = env.git(&stranger, w, &["ls-remote", &r1]);
+        assert!(!out.status.success());
+        assert!(
+            stderr(&out).contains("Permission denied"),
+            "{}",
+            stderr(&out)
+        );
+    }
+    let out = env.git(&s.alice.key, w, &["ls-remote", &r1]);
+    assert!(
+        !out.status.success(),
+        "the address was not blocked after repeated failures"
+    );
+    assert!(
+        stderr(&out).contains("Permission denied"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[tokio::test]
+async fn connections_that_never_authenticate_are_closed_but_authenticated_ones_are_not() {
+    let s = seeded_with_env(&[("GIRUST_SSH_AUTH_TIMEOUT_SECS", "2")]).await;
+    let env = &s.env;
+
+    // Two kinds of stalled, unauthenticated connection must both be closed shortly after the timeout:
+    // one that never even sends its version banner, and one that sends it and then goes quiet.
+    async fn closes_after(mut stream: TcpStream) -> std::time::Duration {
+        let started = std::time::Instant::now();
+        let mut buf = [0u8; 4096];
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue, // the server's own key exchange init, disconnect message, ...
+                }
+            }
+        })
+        .await;
+        assert!(closed.is_ok(), "the stalled connection was never closed");
+        started.elapsed()
+    }
+    let expected = std::time::Duration::from_millis(1500)..std::time::Duration::from_secs(8);
+
+    let (silent, _) = banner(env.port).await.expect("greeted");
+    let waited = closes_after(silent).await;
+    assert!(
+        expected.contains(&waited),
+        "silent client: closed after {waited:?}, expected about 2 s"
+    );
+
+    let (mut chatty, _) = banner(env.port).await.expect("greeted");
+    tokio::io::AsyncWriteExt::write_all(&mut chatty, b"SSH-2.0-stalled-client\r\n")
+        .await
+        .unwrap();
+    let waited = closes_after(chatty).await;
+    assert!(
+        expected.contains(&waited),
+        "banner-only client: closed after {waited:?}, expected about 2 s"
+    );
+
+    // an authenticated connection that stays busy longer than the timeout is left alone: hold a
+    // git session open for ~4 s (git-upload-pack waits for the client's request on stdin)
+    let started = std::time::Instant::now();
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "(sleep 4) | {} git@127.0.0.1 \"git-upload-pack 'alice/r1.git'\"",
+            env.ssh_command(&s.alice.key)
+        ))
+        .output()
+        .unwrap();
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(3500),
+        "the authenticated session was cut off after {:?}: {}",
+        started.elapsed(),
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains("timed out"), "{}", stderr(&out));
 }

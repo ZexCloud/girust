@@ -29,6 +29,16 @@ pub struct Limits {
     pub account_lockout_failures: i64,
     /// How long a locked account refuses logins, in minutes. (`GIRUST_ACCOUNT_LOCKOUT_MINUTES`)
     pub account_lockout_minutes: i64,
+    /// SSH connections accepted per minute from one client address. (`GIRUST_SSH_CONNECTIONS_PER_MINUTE`)
+    pub ssh_connections_per_minute: usize,
+    /// SSH connections one client address may hold open at once. (`GIRUST_SSH_MAX_CONNECTIONS_PER_CLIENT`)
+    pub ssh_max_connections_per_client: usize,
+    /// Rejected SSH authentications per window (see `login_failure_window_minutes`) from one client
+    /// address before further attempts are refused without a lookup. (`GIRUST_SSH_AUTH_FAILURES_PER_WINDOW`)
+    pub ssh_auth_failures_per_window: usize,
+    /// A connection that has not authenticated within this many seconds is closed.
+    /// (`GIRUST_SSH_AUTH_TIMEOUT_SECS`)
+    pub ssh_auth_timeout_secs: u64,
     /// Number of database connections. Unset = one per core, between 2 and 8. (`GIRUST_DB_POOL_SIZE`)
     pub db_pool_size: Option<usize>,
 }
@@ -45,6 +55,10 @@ impl Default for Limits {
             login_failure_window_minutes: 15,
             account_lockout_failures: 10,
             account_lockout_minutes: 15,
+            ssh_connections_per_minute: 120,
+            ssh_max_connections_per_client: 32,
+            ssh_auth_failures_per_window: 60,
+            ssh_auth_timeout_secs: 60,
             db_pool_size: None,
         }
     }
@@ -92,6 +106,19 @@ impl Limits {
             "GIRUST_ACCOUNT_LOCKOUT_MINUTES",
             self.account_lockout_minutes
         );
+        set!(
+            "GIRUST_SSH_CONNECTIONS_PER_MINUTE",
+            self.ssh_connections_per_minute
+        );
+        set!(
+            "GIRUST_SSH_MAX_CONNECTIONS_PER_CLIENT",
+            self.ssh_max_connections_per_client
+        );
+        set!(
+            "GIRUST_SSH_AUTH_FAILURES_PER_WINDOW",
+            self.ssh_auth_failures_per_window
+        );
+        set!("GIRUST_SSH_AUTH_TIMEOUT_SECS", self.ssh_auth_timeout_secs);
         if let Some(v) = get("GIRUST_DB_POOL_SIZE") {
             self.db_pool_size = Some(parse_var("GIRUST_DB_POOL_SIZE", &v)?);
         }
@@ -148,6 +175,25 @@ impl Limits {
             1,
             7 * 24 * 60,
         )?;
+        within(
+            "ssh_connections_per_minute",
+            self.ssh_connections_per_minute,
+            1,
+            1_000_000,
+        )?;
+        within(
+            "ssh_max_connections_per_client",
+            self.ssh_max_connections_per_client,
+            1,
+            100_000,
+        )?;
+        within(
+            "ssh_auth_failures_per_window",
+            self.ssh_auth_failures_per_window,
+            1,
+            1_000_000,
+        )?;
+        within("ssh_auth_timeout_secs", self.ssh_auth_timeout_secs, 1, 3600)?;
         if let Some(n) = self.db_pool_size {
             within("db_pool_size", n, 1, 64)?;
         }
@@ -215,6 +261,10 @@ mod tests {
             "GIRUST_LOGIN_FAILURE_WINDOW_MINUTES",
             "GIRUST_ACCOUNT_LOCKOUT_FAILURES",
             "GIRUST_ACCOUNT_LOCKOUT_MINUTES",
+            "GIRUST_SSH_CONNECTIONS_PER_MINUTE",
+            "GIRUST_SSH_MAX_CONNECTIONS_PER_CLIENT",
+            "GIRUST_SSH_AUTH_FAILURES_PER_WINDOW",
+            "GIRUST_SSH_AUTH_TIMEOUT_SECS",
             "GIRUST_DB_POOL_SIZE",
         ] {
             assert!(
@@ -274,23 +324,31 @@ mod tests {
             ("GIRUST_LOGIN_FAILURE_WINDOW_MINUTES", "7"),
             ("GIRUST_ACCOUNT_LOCKOUT_FAILURES", "8"),
             ("GIRUST_ACCOUNT_LOCKOUT_MINUTES", "9"),
+            ("GIRUST_SSH_CONNECTIONS_PER_MINUTE", "11"),
+            ("GIRUST_SSH_MAX_CONNECTIONS_PER_CLIENT", "12"),
+            ("GIRUST_SSH_AUTH_FAILURES_PER_WINDOW", "13"),
+            ("GIRUST_SSH_AUTH_TIMEOUT_SECS", "14"),
             ("GIRUST_DB_POOL_SIZE", "10"),
         ]))
         .unwrap();
         assert_eq!(
-            (
-                l.max_push_bytes,
-                l.git_timeout_secs,
-                l.lfs_max_object_bytes,
-                l.session_days,
-                l.login_attempts_per_minute,
-                l.login_failures_per_window,
-                l.login_failure_window_minutes,
-                l.account_lockout_failures,
-                l.account_lockout_minutes,
-                l.db_pool_size,
-            ),
-            (1, 2, 3, 4, 5, 6, 7, 8, 9, Some(10))
+            l,
+            Limits {
+                max_push_bytes: 1,
+                git_timeout_secs: 2,
+                lfs_max_object_bytes: 3,
+                session_days: 4,
+                login_attempts_per_minute: 5,
+                login_failures_per_window: 6,
+                login_failure_window_minutes: 7,
+                account_lockout_failures: 8,
+                account_lockout_minutes: 9,
+                ssh_connections_per_minute: 11,
+                ssh_max_connections_per_client: 12,
+                ssh_auth_failures_per_window: 13,
+                ssh_auth_timeout_secs: 14,
+                db_pool_size: Some(10),
+            }
         );
     }
 
@@ -328,6 +386,15 @@ mod tests {
         assert!(bad(|l| l.session_days = -5).contains("session_days"));
         assert!(bad(|l| l.session_days = 100_000).contains("session_days"));
         assert!(bad(|l| l.git_timeout_secs = 0).contains("git_timeout_secs"));
+        assert!(bad(|l| l.ssh_connections_per_minute = 0).contains("ssh_connections_per_minute"));
+        assert!(
+            bad(|l| l.ssh_max_connections_per_client = 0)
+                .contains("ssh_max_connections_per_client")
+        );
+        assert!(
+            bad(|l| l.ssh_auth_failures_per_window = 0).contains("ssh_auth_failures_per_window")
+        );
+        assert!(bad(|l| l.ssh_auth_timeout_secs = 0).contains("ssh_auth_timeout_secs"));
         assert!(bad(|l| l.db_pool_size = Some(0)).contains("db_pool_size"));
         assert!(bad(|l| l.db_pool_size = Some(1000)).contains("db_pool_size"));
     }

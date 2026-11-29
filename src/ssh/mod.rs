@@ -11,6 +11,7 @@
 
 mod command;
 mod hostkey;
+mod limits;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -20,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use russh::keys::{HashAlg, PublicKey};
-use russh::server::{Auth, Handle, Msg, PublicKeyOffer, Server as _, Session, VerifiedPublicKey};
+use russh::server::{Auth, Handle, Msg, PublicKeyOffer, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, MethodKind, MethodSet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -34,6 +35,7 @@ use crate::server::git::handlers::{
 use crate::server::git::process::{
     calculate_repo_size, git_command, init_bare_repo, is_safe_git_protocol, repo_path,
 };
+use crate::server::ratelimit::{ClientKey, RateLimiter};
 use crate::types::{Principal, SshKey};
 
 pub use command::{ExecCommand, parse_exec_command};
@@ -50,13 +52,26 @@ pub struct SshConfig {
     pub host_key_path: PathBuf,
 }
 
-#[derive(Clone)]
-struct SshServer {
+/// State shared by every connection.
+struct Shared {
     state: Arc<AppState>,
+    /// Concurrent git sessions across the whole server.
     execs: Arc<Semaphore>,
+    /// New connections per client address (checked before any handshake work is done).
+    connections: RateLimiter,
+    /// Connections one client address holds open at once.
+    open: Arc<limits::ConnectionTracker>,
+    /// Rejected authentications per client address.
+    auth_failures: RateLimiter,
+    /// How long a connection may stay unauthenticated.
+    auth_timeout: Duration,
 }
 
 /// Runs the SSH server until the process ends or the listener fails.
+///
+/// Accepts connections itself (instead of using russh's accept loop) so that per-address limits
+/// are applied BEFORE the expensive key exchange: a client over its connection rate or its
+/// concurrent-connection cap is simply disconnected.
 pub async fn serve(state: Arc<AppState>, cfg: SshConfig) -> anyhow::Result<()> {
     let host_key = load_or_create_host_key(&cfg.host_key_path)?;
     tracing::info!(
@@ -64,7 +79,7 @@ pub async fn serve(state: Arc<AppState>, cfg: SshConfig) -> anyhow::Result<()> {
         host_key.public_key().fingerprint(HashAlg::Sha256)
     );
 
-    let config = russh::server::Config {
+    let config = Arc::new(russh::server::Config {
         methods: MethodSet::from(&[MethodKind::PublicKey][..]),
         keys: vec![host_key],
         auth_rejection_time: Duration::from_secs(1),
@@ -75,33 +90,144 @@ pub async fn serve(state: Arc<AppState>, cfg: SshConfig) -> anyhow::Result<()> {
         keepalive_max: 3,
         nodelay: true,
         ..Default::default()
-    };
+    });
 
     let listener = TcpListener::bind(cfg.addr).await?;
     tracing::info!("SSH listening on {}", listener.local_addr()?);
-    let mut server = SshServer {
-        state,
+
+    let l = &state.limits;
+    let shared = Arc::new(Shared {
         execs: Arc::new(Semaphore::new(MAX_CONCURRENT_EXECS)),
-    };
-    server.run_on_socket(Arc::new(config), &listener).await?;
-    Ok(())
-}
+        connections: RateLimiter::new(l.ssh_connections_per_minute, Duration::from_secs(60)),
+        open: limits::ConnectionTracker::new(l.ssh_max_connections_per_client),
+        auth_failures: RateLimiter::new(
+            l.ssh_auth_failures_per_window,
+            Duration::from_secs(l.login_failure_window_minutes * 60),
+        ),
+        auth_timeout: Duration::from_secs(l.ssh_auth_timeout_secs),
+        state,
+    });
 
-impl russh::server::Server for SshServer {
-    type Handler = Connection;
-
-    fn new_client(&mut self, peer: Option<SocketAddr>) -> Connection {
-        Connection {
-            state: Arc::clone(&self.state),
-            execs: Arc::clone(&self.execs),
-            peer,
-            identity: None,
-            channels: HashMap::new(),
-        }
+    // forget idle clients so the limiter tables stay small
+    {
+        let shared = Arc::clone(&shared);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(300));
+            loop {
+                tick.tick().await;
+                let now = std::time::Instant::now();
+                shared.connections.purge(now);
+                shared.auth_failures.purge(now);
+            }
+        });
     }
 
-    fn handle_session_error(&mut self, error: russh::Error) {
-        tracing::debug!("ssh session ended with error: {error}");
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                // e.g. out of file descriptors: back off instead of spinning or giving up
+                tracing::warn!("SSH accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let client = ClientKey::from_ip(peer.ip());
+
+        if shared
+            .connections
+            .check_and_record(client, std::time::Instant::now())
+            .is_err()
+        {
+            tracing::debug!("SSH connection from {peer} refused: connection rate limit");
+            continue; // dropping the stream closes it
+        }
+        let Some(slot) = shared.open.try_acquire(client) else {
+            tracing::debug!("SSH connection from {peer} refused: too many open connections");
+            continue;
+        };
+
+        tokio::spawn(handle_connection(
+            Arc::clone(&config),
+            Arc::clone(&shared),
+            stream,
+            peer,
+            client,
+            slot,
+        ));
+    }
+}
+
+async fn handle_connection(
+    config: Arc<russh::server::Config>,
+    shared: Arc<Shared>,
+    stream: tokio::net::TcpStream,
+    peer: SocketAddr,
+    client: ClientKey,
+    _slot: limits::ConnectionGuard,
+) {
+    // A second handle on the same socket, used to cut the connection off at the auth deadline.
+    // (Dropping russh's session does not stop it, and a polite SSH disconnect is not delivered
+    // while the key exchange is still pending, so the only dependable way is to shut the socket.)
+    let (stream, killer) = match stream.into_std().and_then(|std| {
+        let killer = std.try_clone()?;
+        Ok((tokio::net::TcpStream::from_std(std)?, killer))
+    }) {
+        Ok(pair) => pair,
+        Err(e) => {
+            tracing::debug!("could not prepare SSH connection from {peer}: {e}");
+            return;
+        }
+    };
+
+    let authenticated = Arc::new(AtomicBool::new(false));
+    let handler = Connection {
+        state: Arc::clone(&shared.state),
+        execs: Arc::clone(&shared.execs),
+        peer: Some(peer),
+        client,
+        shared: Arc::clone(&shared),
+        authenticated: Arc::clone(&authenticated),
+        identity: None,
+        channels: HashMap::new(),
+    };
+
+    // One deadline covers the whole pre-authentication phase. `run_stream` itself waits for the
+    // client's version banner, so a client that connects and says nothing must be timed out there
+    // too, not just after the handshake.
+    let deadline = tokio::time::Instant::now() + shared.auth_timeout;
+    let session =
+        match tokio::time::timeout_at(deadline, russh::server::run_stream(config, stream, handler))
+            .await
+        {
+            Ok(Ok(session)) => session,
+            Ok(Err(e)) => {
+                tracing::debug!("SSH handshake with {peer} failed: {e}");
+                return;
+            }
+            Err(_) => {
+                tracing::debug!("SSH handshake with {peer} timed out");
+                return; // dropping the stream closes the connection
+            }
+        };
+    tokio::pin!(session);
+
+    // after the banner exchange: key exchange and authentication must finish by the same deadline
+    tokio::select! {
+        result = &mut session => {
+            if let Err(e) = result {
+                tracing::debug!("SSH session with {peer} ended with error: {e}");
+            }
+            return;
+        }
+        () = tokio::time::sleep_until(deadline) => {}
+    }
+    if !authenticated.load(Ordering::SeqCst) {
+        tracing::debug!("closing unauthenticated SSH connection from {peer}");
+        let _ = killer.shutdown(std::net::Shutdown::Both);
+    }
+    if let Err(e) = (&mut session).await {
+        tracing::debug!("SSH session with {peer} ended with error: {e}");
     }
 }
 
@@ -124,6 +250,12 @@ struct Connection {
     state: Arc<AppState>,
     execs: Arc<Semaphore>,
     peer: Option<SocketAddr>,
+    /// The client address the limits apply to.
+    client: ClientKey,
+    /// Shared state; holds the per-address limiters.
+    shared: Arc<Shared>,
+    /// Set once the client has authenticated (read by the connection's auth timeout).
+    authenticated: Arc<AtomicBool>,
     identity: Option<Identity>,
     channels: HashMap<ChannelId, ChannelState>,
 }
@@ -165,6 +297,21 @@ async fn identify(
     ))
 }
 
+impl Connection {
+    fn over_failure_limit(&self) -> bool {
+        self.shared
+            .auth_failures
+            .check(self.client, std::time::Instant::now())
+            .is_err()
+    }
+
+    fn record_auth_failure(&self) {
+        self.shared
+            .auth_failures
+            .record(self.client, std::time::Instant::now());
+    }
+}
+
 impl russh::server::Handler for Connection {
     type Error = russh::Error;
 
@@ -173,6 +320,11 @@ impl russh::server::Handler for Connection {
         user: &str,
         offer: PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
+        // A client that keeps failing is refused without any lookup (no probing which public
+        // keys are registered here, and no database work on its behalf).
+        if self.over_failure_limit() {
+            return Ok(Auth::reject());
+        }
         // Only let known keys proceed to the (expensive) signature step.
         if identify(&self.state, user, offer.public_key)
             .await
@@ -180,6 +332,7 @@ impl russh::server::Handler for Connection {
         {
             Ok(Auth::Accept)
         } else {
+            self.record_auth_failure();
             Ok(Auth::reject())
         }
     }
@@ -189,6 +342,9 @@ impl russh::server::Handler for Connection {
         user: &str,
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
+        if self.over_failure_limit() {
+            return Ok(Auth::reject());
+        }
         match identify(&self.state, user, key.public_key).await {
             Some((identity, key_id)) => {
                 if let Err(e) = self.state.store.update_ssh_key_last_used(&key_id).await {
@@ -196,9 +352,13 @@ impl russh::server::Handler for Connection {
                 }
                 tracing::info!("ssh login: {} from {:?}", identity.username, self.peer);
                 self.identity = Some(identity);
+                self.authenticated.store(true, Ordering::SeqCst);
                 Ok(Auth::Accept)
             }
-            None => Ok(Auth::reject()),
+            None => {
+                self.record_auth_failure();
+                Ok(Auth::reject())
+            }
         }
     }
 

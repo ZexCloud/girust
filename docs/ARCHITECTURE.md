@@ -364,7 +364,7 @@ Differs from the plan in §7 because there is no web UI: **no cookie sessions, C
   backslashes, `$`, backticks, whitespace, extra arguments or `..` is refused. **No shell is ever spawned**; `git <service> <path>` is run directly with
   the scrubbed environment from M0, and the path comes from the database row (namespace id + repo name), never from client text. Shell requests get a
   greeting and are closed; pty and subsystem requests are refused.
-- **Limits:** same push size cap and timeout as HTTP (`GIRUST_MAX_PUSH_BYTES`, `GIRUST_GIT_TIMEOUT_SECS`), 64 concurrent git sessions, one session channel
+- **Limits:** per-address connection, authentication and timeout limits: see section 20.6. Same push size cap and timeout as HTTP (`GIRUST_MAX_PUSH_BYTES`, `GIRUST_GIT_TIMEOUT_SECS`), 64 concurrent git sessions, one session channel
   per connection, 6 auth attempts, 10-minute inactivity timeout, 30 s keepalive.
 - **Host key:** ed25519, generated on first start at `<data-dir>/ssh/ssh_host_ed25519_key` (mode 0600), reused afterwards; a corrupt key file is an error,
   never silently replaced. Its fingerprint is logged at start-up.
@@ -504,3 +504,17 @@ Settings: `max_push_bytes`, `git_timeout_secs`, `lfs_max_object_bytes`, `session
   6 real-server tests: failed-login limit, attempt rate, account lockout threshold and session lifetime each follow the environment; file values apply and the environment overrides them; invalid values (env, TOML typo, out of range)
   make `girust serve` exit with a message naming the setting. **Not covered:** `max_push_bytes`/`git_timeout_secs`/`lfs_max_object_bytes`/`db_pool_size` via the *file* (the same code path as the tested ones; the first two
   and the LFS cap are exercised through the environment in earlier tests). The CLI's direct `SqliteStore::new` still reads `GIRUST_DB_POOL_SIZE` on its own (leniently).
+### 20.6 SSH per-address limits
+The SSH server now runs its own accept loop (russh's `run_stream`), so a client over its limits is disconnected **before any key exchange**. All limits are per client address (the TCP peer; SSH has no `X-Forwarded-For`, so a server
+behind a TCP proxy sees the proxy's address) and configurable in `[limits]`:
+- `ssh_connections_per_minute` (120): new connections; excess ones are closed immediately.
+- `ssh_max_connections_per_client` (32): simultaneous connections; slots are released when a connection ends (a drop guard, also on panic); idle clients do not stay in the table.
+- `ssh_auth_failures_per_window` (60 per `login_failure_window_minutes`): every rejected public-key offer or authentication counts; once over the limit the address is refused WITHOUT any key lookup, which also stops probing
+  for which public keys are registered. A successful login does not reset the count. (A client whose agent offers several keys burns one failure per unknown key, hence the generous default.)
+- `ssh_auth_timeout_secs` (60): one deadline for banner exchange, key exchange and authentication. A connection that has not authenticated by then is cut off by shutting its socket.
+- **Found while testing:** the first version only started the timer after russh's `run_stream` returned, but `run_stream` itself waits for the client's version banner, so a client that connected and said nothing was never timed out.
+  The deadline now covers `run_stream` too. A second finding: dropping russh's `RunningSession` does not stop the connection (it wraps a spawned task) and a polite SSH disconnect is not delivered while the key exchange is still pending,
+  so the cut-off is a `shutdown(Both)` on a duplicate handle of the socket.
+- **Verified [ran]:** 4 unit tests for the connection tracker; 4 real-server tests: connection rate (excess connections get no banner and a real client fails at connection level, not with an auth error), the concurrent cap and
+  slot release, an address that keeps failing authentication loses even its valid key, and silent / banner-only unauthenticated connections are closed after ~2 s while an authenticated session held open for 4 s is left alone.
+- **Not done / caveats:** limits are per address, so many users behind one NAT share them (raise the settings for such sites); no per-user limits; SSH logins are not covered by the account lockout (keys, not passwords).
