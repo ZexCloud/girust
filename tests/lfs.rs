@@ -279,12 +279,31 @@ async fn the_per_object_size_cap_applies_to_the_batch_and_to_the_upload() {
         lfs.put("alice", "r", &small_oid, small).await.status(),
         StatusCode::OK
     );
-    assert_eq!(
-        lfs.put("alice", "r", &big_oid, big).await.status(),
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
-    assert_eq!(
-        lfs.get("alice", "r", &big_oid).await.status(),
-        StatusCode::NOT_FOUND
-    );
+    // The server refuses on Content-Length alone, before reading the body. Depending on timing the
+    // client either reads the 413 or sees the connection close while it is still sending; both are
+    // correct. What must hold either way: the object was not stored (checked below).
+    let refused = lfs
+        .auth(
+            lfs.client
+                .put(lfs.lfs_url("alice", "r", &format!("objects/{big_oid}")))
+                .body(big),
+        )
+        .send()
+        .await;
+    match refused {
+        Ok(resp) => assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE),
+        Err(e) => assert!(
+            e.is_request() || e.is_connect() || e.is_body(),
+            "unexpected client error: {e}"
+        ),
+    }
+    // a fresh client: the aborted upload's connection may have been closed by the server, and
+    // reusing that pooled connection is the client's problem, not what is being tested here
+    let check = reqwest::Client::new()
+        .get(lfs.lfs_url("alice", "r", &format!("objects/{big_oid}")))
+        .basic_auth("x-token", Some(&lfs.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(check.status(), StatusCode::NOT_FOUND);
 }

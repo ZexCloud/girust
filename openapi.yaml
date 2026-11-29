@@ -1301,7 +1301,11 @@ paths:
       tags:
         - repos
       summary: Update a repository.
-      description: Update repository settings.
+      description: >
+        Edit the description (needs write permission), or rename the repository / change its visibility
+        (needs ADMIN permission: a rename changes every clone URL and visibility decides who can read it).
+        The new name follows the creation rules (lowercase, no `.git` suffix, no path characters). A rename
+        moves the repository's files on disk; it is refused with 409 if the new name is taken.
       operationId: updateRepo
       security:
         - bearerAuth: []

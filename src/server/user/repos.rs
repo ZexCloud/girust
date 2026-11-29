@@ -197,19 +197,53 @@ pub async fn update_repo(
         .api_err("Failed to get repo")?
         .or_not_found("Repository not found")?;
 
-    require_repo_permission(store, principal, &repo, Permission::REPO_WRITE).await?;
+    // Renaming changes every clone URL and visibility decides who can read the repository, so both
+    // need admin. A plain writer may only edit the description.
+    let required = if req.name.is_some() || req.public.is_some() {
+        Permission::REPO_ADMIN
+    } else {
+        Permission::REPO_WRITE
+    };
+    require_repo_permission(store, principal, &repo, required).await?;
 
+    let old_name = repo.name.clone();
+    let mut renamed_dir = false;
     if let Some(name) = req.name {
-        if name != repo.name
-            && store
+        // same rules as at creation: the name ends up in a filesystem path
+        validate_repo_name(&name)?;
+        if name != repo.name {
+            if store
                 .get_repo(&repo.namespace_id, &name)
                 .await
                 .api_err("Failed to check repo name")?
                 .is_some()
-        {
-            return Err(ApiError::conflict("Repository name already exists"));
+            {
+                return Err(ApiError::conflict("Repository name already exists"));
+            }
+            // the git directory is named after the repository, so it moves with the name
+            match crate::server::repo_files::rename_repo_dir(
+                &state.data_dir,
+                &repo.namespace_id,
+                &old_name,
+                &name,
+            )
+            .await
+            {
+                Ok(outcome) => {
+                    renamed_dir = outcome == crate::server::repo_files::RenameOutcome::Moved;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(ApiError::conflict(
+                        "Files for that repository name already exist on the server",
+                    ));
+                }
+                Err(e) => {
+                    tracing::error!("Failed to rename repository directory: {e}");
+                    return Err(ApiError::internal("Failed to rename repository"));
+                }
+            }
+            repo.name = name;
         }
-        repo.name = name;
     }
     if let Some(description) = req.description {
         repo.description = Some(description);
@@ -218,10 +252,22 @@ pub async fn update_repo(
         repo.public = public;
     }
 
-    store
-        .update_repo(&repo)
-        .await
-        .api_err("Failed to update repo")?;
+    if let Err(e) = store.update_repo(&repo).await {
+        if renamed_dir {
+            // undo the move so the directory and the record keep agreeing
+            if let Err(undo) = crate::server::repo_files::rename_repo_dir(
+                &state.data_dir,
+                &repo.namespace_id,
+                &repo.name,
+                &old_name,
+            )
+            .await
+            {
+                tracing::error!("Failed to undo repository directory rename: {undo}");
+            }
+        }
+        return Err(ApiError::from_store(e, "Failed to update repo"));
+    }
 
     Ok::<_, ApiError>(Json(ApiResponse::success(repo)))
 }
@@ -246,6 +292,22 @@ pub async fn delete_repo(
         .delete_repo(&repo.id)
         .await
         .api_err("Failed to delete repo")?;
+
+    // the record is gone; now the files (git directory + LFS objects). A failure here leaks disk
+    // space but must not resurrect the repository, so it is logged, not returned.
+    if let Err(e) = crate::server::repo_files::remove_repo_files(
+        &state.data_dir,
+        &repo.namespace_id,
+        &repo.name,
+        &repo.id,
+    )
+    .await
+    {
+        tracing::error!(
+            "Repository {} deleted but its files could not be removed: {e}",
+            repo.id
+        );
+    }
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)
 }

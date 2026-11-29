@@ -468,3 +468,17 @@ the inherited hurl suite only uploads tiny objects. Reproduced first with a 5 MB
 - The maintenance task removes partial uploads older than 24 h (left behind by a crash).
 - **Verified [ran]:** 5 storage unit tests (3 MB roundtrip, wrong hash, too few/too many bytes, endless stream, stale temp purge) and 5 real-server tests (5 MB and 64 MB objects upload and download byte-identically; corrupt upload -> 400 with nothing stored and no temp file left;
   unauthenticated and bad-oid uploads refused; the size cap in batch and upload). **Not verified:** a real `git-lfs` client (not installed here): only the LFS HTTP protocol was exercised directly.
+### 20.3 Repository files follow the repository record (found while verifying the LFS storage limit)
+**Bugs, all reproduced or confirmed by reading before fixing:**
+1. **Deleting a repository left its files behind.** Only the database row was removed (nothing in the code ever called `remove_dir_all`): the git directory and the LFS objects leaked, and a repository
+   later created with the same name inherited the old one's contents (reproduced: a push to the recreated repo was rejected because the old history was still there). It also made any storage accounting dishonest.
+2. **Rename broke the repository.** `PATCH /repos/{id}` changed the name in the database but not the directory, which is named after the repository, so git and the content API could no longer find it.
+3. **The new name was not validated.** The content API builds paths from the stored name, so a name like `../../x` was a path-traversal risk (reading another `.git` directory under the data directory).
+4. **Privilege escalation:** a user with only *write* permission could rename a repository or flip it from private to public.
+**Fixes** (`server/repo_files.rs`): delete removes the git directory and `lfs/<repo id>` after the record (a file error is logged, never returned, so a repository cannot come back to life); rename validates the name with the creation
+rules, moves the directory (refusing with 409 if the target exists, never overwriting) and undoes the move if the database update fails; renaming and changing visibility now need ADMIN, the description still needs only write.
+Every path component is re-checked in the file helpers as defence in depth. Namespace directories are tidied once empty.
+- **Verified [ran]:** 7 unit tests for the file helpers (including that unsafe names never touch anything outside the data directory); 7 real-server tests: delete removes git+LFS files, a recreated repo starts empty (**both failed before the fix**),
+  siblings are untouched, rename moves files and everything keeps working (clone/push under the new name, old name gone, content API, LFS download), invalid and clashing names refused with nothing changed, never-pushed repos can be renamed and deleted,
+  and the writer/admin permission rules. Items 3 and 4 were found by reading the handler; their tests were written together with the fix (no before/after run).
+- **Not done:** a rename or delete racing with an in-flight push is not coordinated; deleting a whole namespace with repos is still refused (as before), so there is no bulk file cleanup path to worry about.
