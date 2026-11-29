@@ -1767,6 +1767,14 @@ impl BlockingStore for SqliteStore {
         Ok(())
     }
 
+    fn update_ssh_key_expiry(&self, id: &str, expires_at: Option<DateTime<Utc>>) -> Result<bool> {
+        let rows = self.conn().execute(
+            "UPDATE ssh_keys SET expires_at = ?1 WHERE id = ?2",
+            params![expires_at.as_ref().map(format_datetime), id],
+        )?;
+        Ok(rows > 0)
+    }
+
     fn has_admin_token(&self) -> Result<bool> {
         let conn = self.conn();
         let count: i32 = conn.query_row(
@@ -2624,6 +2632,33 @@ mod deploy_key_tests {
         );
         assert!(s.get_ssh_key("acct").unwrap().is_some());
         assert!(s.get_ssh_key("other").unwrap().is_some());
+    }
+
+    #[test]
+    fn key_expiry_can_be_set_extended_and_cleared() {
+        let (_d, s) = setup();
+        s.create_ssh_key(&key("k", "SHA256:k", None, None)).unwrap();
+        assert!(s.get_ssh_key("k").unwrap().unwrap().expires_at.is_none());
+
+        let soon = Utc::now() + chrono::Duration::hours(1);
+        assert!(s.update_ssh_key_expiry("k", Some(soon)).unwrap());
+        let stored = s.get_ssh_key("k").unwrap().unwrap().expires_at.unwrap();
+        assert!(
+            (stored - soon).num_milliseconds().abs() < 5,
+            "{stored} vs {soon}"
+        );
+
+        let later = soon + chrono::Duration::days(30);
+        assert!(s.update_ssh_key_expiry("k", Some(later)).unwrap());
+        assert!(s.get_ssh_key("k").unwrap().unwrap().expires_at.unwrap() > stored);
+
+        assert!(s.update_ssh_key_expiry("k", None).unwrap());
+        assert!(s.get_ssh_key("k").unwrap().unwrap().expires_at.is_none());
+
+        assert!(
+            !s.update_ssh_key_expiry("missing", None).unwrap(),
+            "unknown key reports false"
+        );
     }
 
     #[test]

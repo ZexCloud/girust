@@ -3765,6 +3765,7 @@ paths:
               properties:
                 title: {type: string, maxLength: 100, description: Defaults to the key's comment}
                 key: {type: string, description: One OpenSSH public key line}
+                expires_at: {type: string, format: date-time, description: Optional expiry; must be in the future and at most 10 years away. After it the key cannot authenticate.}
       responses:
         '201': {description: Key added}
         '400': {description: Invalid, unsupported or too weak key, or bad title}
@@ -3780,6 +3781,31 @@ paths:
         - {name: id, in: path, required: true, schema: {type: string}}
       responses:
         '200': {description: The key}
+        '404': {description: Not found (also returned for other users' keys)}
+    patch:
+      tags: [accounts]
+      summary: Set, extend or remove a key's expiry.
+      description: >
+        Send {"expires_at": "<RFC 3339>"} to set or extend the expiry, or {"expires_at": null} to remove it.
+        Works for your account keys and for deploy keys you own. An expired key stays listed (expired: true)
+        so it can be extended or deleted.
+      operationId: updateSshKey
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expires_at]
+              properties:
+                expires_at: {type: string, format: date-time, nullable: true}
+      responses:
+        '200': {description: Updated key}
+        '400': {description: Missing, invalid or out-of-range expires_at}
         '404': {description: Not found (also returned for other users' keys)}
     delete:
       tags: [accounts]
@@ -3829,6 +3855,7 @@ paths:
               properties:
                 title: {type: string, maxLength: 100}
                 key: {type: string, description: One OpenSSH public key line}
+                expires_at: {type: string, format: date-time, description: Optional expiry (recommended for CI keys); same rules as for account keys}
                 read_only: {type: boolean, default: true}
       responses:
         '201': {description: Deploy key added}

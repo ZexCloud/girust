@@ -728,3 +728,126 @@ async fn ssh_key_count_is_capped() {
         }
     }
 }
+
+fn in_days(days: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339()
+}
+
+#[tokio::test]
+async fn ssh_key_expiry_is_validated_shown_and_editable() {
+    let server = TestServer::start().await;
+    let api = Api::new(&server);
+    api.create_user("alice", "alice@example.org").await;
+    api.create_user("bob", "bob@example.org").await;
+    let alice = api.login_token("alice").await;
+    let bob = api.login_token("bob").await;
+
+    let add = |token: String, key: &'static str, expires: Value| {
+        let req = api
+            .client
+            .post(format!("{}/api/v1/user/keys", api.base))
+            .bearer_auth(token)
+            .json(&json!({ "key": key, "expires_at": expires }));
+        async move { req.send().await.unwrap() }
+    };
+
+    // rejected: in the past, absurdly far away, not a date
+    for bad in [
+        json!((chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339()),
+        json!(in_days(365 * 11)),
+    ] {
+        let r = add(alice.clone(), ED_PUB, bad.clone()).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(
+        add(alice.clone(), ED_PUB, json!("next tuesday"))
+            .await
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unparsable dates are rejected by the JSON layer"
+    );
+
+    // accepted and reported; not expired
+    let r = add(alice.clone(), ED_PUB, json!(in_days(30))).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let body: Value = r.json().await.unwrap();
+    assert!(body["data"]["expires_at"].is_string(), "{body}");
+    assert_eq!(body["data"]["expired"], false);
+    let id = body["data"]["id"].as_str().unwrap().to_string();
+
+    // a key without expiry says so
+    let r = add(alice.clone(), EC_PUB, Value::Null).await;
+    let body2: Value = r.json().await.unwrap();
+    assert!(
+        body2["data"].get("expires_at").is_none(),
+        "no expiry => field absent"
+    );
+    assert_eq!(body2["data"]["expired"], false);
+    let ec_id = body2["data"]["id"].as_str().unwrap().to_string();
+
+    let patch = |token: String, id: String, body: Value| {
+        let req = api
+            .client
+            .patch(format!("{}/api/v1/user/keys/{id}", api.base))
+            .bearer_auth(token)
+            .json(&body);
+        async move { req.send().await.unwrap() }
+    };
+
+    // extend, then add one to the key that had none, then clear
+    let r = patch(
+        alice.clone(),
+        id.clone(),
+        json!({"expires_at": in_days(90)}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = patch(
+        alice.clone(),
+        ec_id.clone(),
+        json!({"expires_at": in_days(1)}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = patch(alice.clone(), id.clone(), json!({"expires_at": null})).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let cleared: Value = r.json().await.unwrap();
+    assert!(cleared["data"].get("expires_at").is_none(), "{cleared}");
+
+    // invalid patches
+    assert_eq!(
+        patch(alice.clone(), id.clone(), json!({})).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        patch(alice.clone(), id.clone(), json!({"expires_at": 12345}))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        patch(alice.clone(), id.clone(), json!({"expires_at": "soon"}))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        patch(
+            alice.clone(),
+            id.clone(),
+            json!({"expires_at": (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339()})
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST,
+        "cannot set an expiry in the past"
+    );
+
+    // other users cannot touch it (404, not 403)
+    assert_eq!(
+        patch(bob, id, json!({"expires_at": in_days(1)}))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}

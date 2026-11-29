@@ -13,6 +13,8 @@ pub use async_store::{Store, blocking};
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteStore;
 
+use chrono::{DateTime, Utc};
+
 use crate::error::Result;
 use crate::types::*;
 
@@ -173,6 +175,8 @@ pub trait BlockingStore: Send + Sync {
     fn list_repo_ssh_keys(&self, repo_id: &str) -> Result<Vec<SshKey>>;
     fn delete_ssh_key(&self, id: &str) -> Result<bool>;
     fn update_ssh_key_last_used(&self, id: &str) -> Result<()>;
+    /// Sets (or, with `None`, clears) a key's expiry. Returns `false` if the key does not exist.
+    fn update_ssh_key_expiry(&self, id: &str, expires_at: Option<DateTime<Utc>>) -> Result<bool>;
 
     // Admin token check
     fn has_admin_token(&self) -> Result<bool>;

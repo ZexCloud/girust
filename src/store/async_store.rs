@@ -6,6 +6,7 @@
 //! runtime. A natively async backend implements `Store` directly instead.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 
 use super::BlockingStore;
 use crate::error::Result;
@@ -153,6 +154,11 @@ pub trait Store: Send + Sync {
     async fn list_repo_ssh_keys(&self, repo_id: &str) -> Result<Vec<SshKey>>;
     async fn delete_ssh_key(&self, id: &str) -> Result<bool>;
     async fn update_ssh_key_last_used(&self, id: &str) -> Result<()>;
+    async fn update_ssh_key_expiry(
+        &self,
+        id: &str,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Result<bool>;
     async fn has_admin_token(&self) -> Result<bool>;
     async fn close(&self) -> Result<()>;
 }
@@ -458,6 +464,13 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn update_ssh_key_last_used(&self, id: &str) -> Result<()> {
         blocking(|| BlockingStore::update_ssh_key_last_used(self, id))
+    }
+    async fn update_ssh_key_expiry(
+        &self,
+        id: &str,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        blocking(|| BlockingStore::update_ssh_key_expiry(self, id, expires_at))
     }
     async fn has_admin_token(&self) -> Result<bool> {
         blocking(|| BlockingStore::has_admin_token(self))

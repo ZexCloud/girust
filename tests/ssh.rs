@@ -1211,3 +1211,111 @@ impl Env {
         r["data"]["token"].as_str().unwrap().to_string()
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// key expiry
+
+fn in_secs(secs: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339()
+}
+
+#[tokio::test]
+async fn an_expired_key_stops_working_and_extending_it_revives_it() {
+    let s = seeded().await;
+    let env = &s.env;
+    let w = s.work.path();
+
+    // an account key that expires a few seconds from now
+    let short = env.keygen("short_lived");
+    let public = std::fs::read_to_string(short.with_extension("pub")).unwrap();
+    let added: Value = env
+        .client
+        .post(format!("{}/api/v1/user/keys", env.base()))
+        .bearer_auth(&s.alice.token)
+        .json(&json!({"key": public, "expires_at": in_secs(4)}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key_id = added["data"]["id"].as_str().unwrap().to_string();
+
+    // a deploy key with the same short lifetime
+    let ci = env.keygen("ci_short");
+    let ci_public = std::fs::read_to_string(ci.with_extension("pub")).unwrap();
+    let st = env
+        .client
+        .post(format!("{}/api/v1/repos/{}/keys", env.base(), s.r1))
+        .bearer_auth(&s.alice.token)
+        .json(&json!({"key": ci_public, "expires_at": in_secs(4)}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(st, StatusCode::CREATED);
+
+    // both work while valid
+    ok(
+        &env.git(&short, w, &["ls-remote", &env.url("alice", "r1")]),
+        "account key before expiry",
+    );
+    ok(
+        &env.git(&ci, w, &["ls-remote", &env.url("alice", "r1")]),
+        "deploy key before expiry",
+    );
+
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+
+    // both are now refused at authentication
+    for (key, what) in [(&short, "account key"), (&ci, "deploy key")] {
+        let out = env.git(key, w, &["ls-remote", &env.url("alice", "r1")]);
+        assert!(!out.status.success(), "expired {what} still worked");
+        assert!(
+            stderr(&out).contains("Permission denied"),
+            "{what}: {}",
+            stderr(&out)
+        );
+    }
+
+    // the API says so, and the key is still listed (so the owner can extend or delete it)
+    let list: Value = env
+        .client
+        .get(format!("{}/api/v1/user/keys", env.base()))
+        .bearer_auth(&s.alice.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let entry = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == key_id.as_str())
+        .unwrap();
+    assert_eq!(entry["expired"], true, "{entry}");
+
+    // extending the expiry brings the key back
+    let r = env
+        .client
+        .patch(format!("{}/api/v1/user/keys/{key_id}", env.base()))
+        .bearer_auth(&s.alice.token)
+        .json(&json!({"expires_at": (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339()}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    ok(
+        &env.git(&short, w, &["ls-remote", &env.url("alice", "r1")]),
+        "key revived by extending the expiry",
+    );
+
+    // the deploy key stays expired until its own expiry is changed
+    assert!(
+        !env.git(&ci, w, &["ls-remote", &env.url("alice", "r1")])
+            .status
+            .success()
+    );
+}

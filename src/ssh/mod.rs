@@ -143,10 +143,7 @@ async fn identify(
         .get_ssh_key_by_fingerprint(&fingerprint)
         .await
         .ok()??;
-    if record
-        .expires_at
-        .is_some_and(|expiry| expiry < chrono::Utc::now())
-    {
+    if record.is_expired_at(chrono::Utc::now()) {
         return None;
     }
     let account = state.store.get_user(&record.user_id).await.ok()??;

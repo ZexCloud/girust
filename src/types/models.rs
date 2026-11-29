@@ -207,6 +207,12 @@ pub struct SshKey {
 }
 
 impl SshKey {
+    /// True if the key has an expiry and it has passed at `now`.
+    #[must_use]
+    pub fn is_expired_at(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_some_and(|expiry| expiry <= now)
+    }
+
     /// True for a deploy key (limited to one repository).
     #[must_use]
     pub fn is_deploy_key(&self) -> bool {
@@ -244,6 +250,19 @@ mod ssh_key_scope_tests {
             scope_repo_id: scope_repo.map(String::from),
             scope: bits,
         }
+    }
+
+    #[test]
+    fn expiry_is_inclusive_and_absent_means_never() {
+        let now = Utc::now();
+        let mut k = key(None, None);
+        assert!(!k.is_expired_at(now), "no expiry never expires");
+        k.expires_at = Some(now + chrono::Duration::seconds(1));
+        assert!(!k.is_expired_at(now));
+        k.expires_at = Some(now);
+        assert!(k.is_expired_at(now), "expires AT the instant, not after it");
+        k.expires_at = Some(now - chrono::Duration::days(1));
+        assert!(k.is_expired_at(now));
     }
 
     #[test]

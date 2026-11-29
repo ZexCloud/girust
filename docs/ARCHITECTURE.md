@@ -433,7 +433,7 @@ Migration 0003 adds `ssh_keys.scope_repo_id` (FK to repos, `ON DELETE CASCADE`) 
 - **Verified [ran]:** 4 unit tests of the scope rules (incl. fail-closed when bits are missing); 4 store tests (roundtrip, listing, cascade on repo delete, FK enforcement, migration of an existing v2 database);
   4 integration tests with the real OpenSSH client (confinement and read-only, public-repo fence, who may manage keys incl. 404/403 rules and a key dying when its owner's grant is revoked,
   revocation/duplicates/owner disable/repo deletion). **Negative control:** with the key-scope check disabled the two confinement tests fail.
-- **Not done:** key expiry (the column exists, nothing sets it), deploy keys over HTTP (they are SSH keys), per-key last-used display beyond the existing field, admin-level listing of all deploy keys.
+- **Not done:** deploy keys over HTTP (they are SSH keys), per-key last-used display beyond the existing field, admin-level listing of all deploy keys.
 
 ## 19. Backend-neutral errors and the `sqlite` feature (2026-11-29)
 - `Error::Database` no longer wraps `rusqlite::Error`; it boxes any `Error + Send + Sync`. The SQLite module owns `impl From<rusqlite::Error> for Error`, which classifies failures:
@@ -449,3 +449,13 @@ Migration 0003 adds `ssh_keys.scope_repo_id` (FK to repos, `ON DELETE CASCADE`) 
   test FAILS (the losers no longer get 409). The repository race test passed in that control too (the handler's own pre-check catches most duplicates), so it does not discriminate.
 - **Not done:** no second backend exists (Turso was explicitly out of scope), so the "pluggable" claim is demonstrated by compilation and error design, not by a running second implementation; `Busy` -> 503 is
   covered by a mapping unit test only (a real 5-second lock wait was not provoked in a test).
+
+## 20. Smaller pieces (2026-11-29, one at a time)
+### 20.1 SSH key expiry
+- Account keys and deploy keys accept `expires_at` (RFC 3339; must be in the future, at most 10 years away). `PATCH /user/keys/{id}` with `{"expires_at": <date>|null}` sets, extends or clears it.
+  One definition, `SshKey::is_expired_at` (inclusive: a key expires AT its instant), is used by the SSH server's authentication (both the key offer and the signed attempt) and by the API's new `expired` field.
+  Expired keys stay listed so the owner can extend or delete them; they are not purged (and block re-adding the same key until deleted, because fingerprints are unique).
+- Note: API token expiry compares strictly (`expires_at < now`), keys inclusively; the one-instant difference is deliberate for keys and not worth changing for tokens.
+- **Verified [ran]:** unit test of the expiry rule; store test (set/extend/clear/unknown id); API test (past, >10y, unparsable, valid, patch set/clear, invalid patches, other users get 404);
+  real OpenSSH test: an account key and a deploy key created with a 4-second lifetime work, are refused after it ("Permission denied"), show `expired: true`, and the account key works again after its expiry is extended
+  while the deploy key stays expired. This also covers the previously untested expiry branch of the SSH authentication.
