@@ -26,21 +26,25 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::auth::RequirePrincipal;
+use crate::auth::password::{hash_password_async, validate_password_policy};
 use crate::error::Error;
 use crate::mail::Mail;
 use crate::server::AppState;
 use crate::server::accounts::{current_user, store_err};
 use crate::server::ratelimit::{ClientKey, client_ip};
 use crate::server::response::{ApiError, ApiResponse};
-use crate::types::{OneTimeToken, PURPOSE_VERIFY_EMAIL, User};
+use crate::types::{OneTimeToken, PURPOSE_PASSWORD_RESET, PURPOSE_VERIFY_EMAIL, User};
 
 pub const VERIFY_TTL_HOURS: i64 = 48;
+pub const RESET_TTL_MINUTES: i64 = 60;
 pub const MAX_PER_HOUR: i64 = 5;
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/auth/verify-email/request", post(request_verification))
         .route("/auth/verify-email", post(confirm_verification))
+        .route("/auth/password-reset/request", post(request_password_reset))
+        .route("/auth/password-reset", post(reset_password))
 }
 
 /// A fresh secret and the hash that is stored for it.
@@ -214,4 +218,147 @@ pub async fn confirm_verification(
         .await
         .map_err(store_err("Failed to record verification"))?;
     Ok(Json(ApiResponse::success(json!({"verified": true}))))
+}
+
+// ---------------------------------------------------------------------------------------------
+// password reset
+
+#[derive(Deserialize)]
+pub struct ResetRequest {
+    pub email: String,
+}
+
+/// Always answers the same way, whether or not the address belongs to an account, and does the
+/// account-dependent work in the background, so neither the body nor the response time says
+/// which addresses are registered. (Whether mail is configured at all is a fact about the
+/// server, not about an account, so that one is reported.)
+pub async fn request_password_reset(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<ResetRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    limit_public_attempt(&state, peer, &headers)?;
+    if state.mailer.is_none() {
+        return Err(ApiError::not_implemented(
+            "Email delivery is not configured on this server",
+        ));
+    }
+    let email = req.email.trim().to_string();
+    let background = Arc::clone(&state);
+    tokio::spawn(async move {
+        let user = match background.store.get_user_by_email(&email).await {
+            Ok(Some(u)) if u.is_active && u.password_hash.is_some() => u,
+            Ok(_) => return, // unknown, disabled, or password login switched off: say nothing
+            Err(e) => {
+                tracing::error!("password reset lookup failed: {e}");
+                return;
+            }
+        };
+        let url = api_url(&background, "/auth/password-reset");
+        let result = issue_and_mail(
+            &background,
+            &user,
+            PURPOSE_PASSWORD_RESET,
+            Duration::minutes(RESET_TTL_MINUTES),
+            "Reset your password",
+            |token| {
+                format!(
+                    "Hello {},\n\nSomeone asked to reset the password of this account. To choose a new one, send the token below with the new password to\nPOST {url}\nas {{\"token\": \"<token>\", \"new_password\": \"<new password>\"}}\n\nToken: {token}\n\nIt works once and expires in {RESET_TTL_MINUTES} minutes. If this was not you, ignore this message; your password has not changed.",
+                    user.username
+                )
+            },
+        )
+        .await;
+        if let Err(e) = result {
+            // includes the per-account hourly cap; never shown to the requester
+            tracing::warn!("password reset mail not sent: {}", e.message);
+        }
+    });
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(ApiResponse::success(json!({"sent": true}))),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct ResetPasswordRequest {
+    pub token: String,
+    pub new_password: String,
+}
+
+pub async fn reset_password(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<ResetPasswordRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    limit_public_attempt(&state, peer, &headers)?;
+    // checked before the token is spent, so a too-weak password does not burn it
+    validate_password_policy(&req.new_password).map_err(ApiError::bad_request)?;
+
+    let token = state
+        .store
+        .consume_one_time_token(
+            &hash_secret(req.token.trim()),
+            PURPOSE_PASSWORD_RESET,
+            &Utc::now(),
+        )
+        .await
+        .map_err(store_err("Failed to check the token"))?
+        .ok_or_else(invalid_token)?;
+    let mut user = state
+        .store
+        .get_user(&token.user_id)
+        .await
+        .map_err(store_err("Failed to load user"))?
+        .filter(|u| u.is_active)
+        .ok_or_else(invalid_token)?;
+    if user.email != token.email {
+        return Err(invalid_token());
+    }
+
+    user.password_hash = Some(
+        hash_password_async(req.new_password)
+            .await
+            .map_err(store_err("Failed to hash password"))?,
+    );
+    // a reset also ends a lockout: the owner has just proven control of the mailbox
+    user.failed_login_count = 0;
+    user.locked_until = None;
+    state
+        .store
+        .update_user(&user)
+        .await
+        .map_err(store_err("Failed to set the password"))?;
+    // every login session is revoked (API tokens are left alone, as with a normal change)
+    state
+        .store
+        .delete_user_login_tokens(&user.id, None)
+        .await
+        .map_err(store_err("Failed to revoke sessions"))?;
+    // receiving the mail proves the mailbox
+    if let Err(e) = state
+        .store
+        .set_email_verified(&user.id, &user.email, &Utc::now())
+        .await
+    {
+        tracing::warn!("could not record verification after reset: {e}");
+    }
+
+    // best effort: tell the owner, so an unexpected reset does not go unnoticed
+    if let Some(mailer) = state.mailer.clone() {
+        let mail = Mail {
+            to: user.email.clone(),
+            subject: "Your password was changed".into(),
+            body: format!(
+                "Hello {},\n\nThe password of your account was just reset and all signed-in sessions were ended. If this was not you, contact the administrator.",
+                user.username
+            ),
+        };
+        if let Err(e) = mailer.send(mail).await {
+            tracing::warn!("password change notice not sent: {e}");
+        }
+    }
+    Ok(Json(ApiResponse::success(json!({"reset": true}))))
 }

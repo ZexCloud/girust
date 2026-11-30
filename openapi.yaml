@@ -3650,6 +3650,55 @@ paths:
         '200': {description: Verified}
         '400': {description: Invalid or expired token}
         '429': {description: Too many attempts from this address}
+  /api/v1/auth/password-reset/request:
+    post:
+      tags: [accounts]
+      summary: Email a password-reset token.
+      description: >
+        Answers 202 with the same body whether or not the address belongs to an account (and does
+        the account-dependent work in the background), so it cannot be used to find out who is
+        registered. Disabled accounts and accounts without a password get no mail. Needs a mail
+        setup (501 otherwise). At most 5 mails per account per hour; excess requests still get 202.
+      operationId: authRequestPasswordReset
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string}
+      responses:
+        '202': {description: Accepted}
+        '429': {description: Too many attempts from this address}
+        '501': {description: Email delivery is not configured}
+  /api/v1/auth/password-reset:
+    post:
+      tags: [accounts]
+      summary: Set a new password with an emailed token.
+      description: >
+        The token is single use, expires after 60 minutes and only works for the address it was
+        sent to. A password that fails the policy is refused without spending the token. On success
+        every login session is revoked, a lockout is cleared, the address counts as verified and
+        the owner is mailed a notice. API tokens are left alone.
+      operationId: authResetPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, new_password]
+              properties:
+                token: {type: string}
+                new_password: {type: string, minLength: 8, maxLength: 256}
+      responses:
+        '200': {description: Password changed}
+        '400': {description: Invalid or expired token, or the password fails the policy}
+        '429': {description: Too many attempts from this address}
   /api/v1/auth/login:
     post:
       tags: [accounts]
