@@ -1,5 +1,3 @@
-# Not active yet: GitHub only accepts files under .github/workflows/ from a token with the `workflow` scope.
-# To enable CI, move this file to .github/workflows/ci.yml and push.
 name: CI
 
 on:
@@ -17,7 +15,7 @@ env:
 jobs:
   lint:
     name: fmt and clippy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -29,7 +27,7 @@ jobs:
 
   test:
     name: tests (including the hurl API suite)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -47,7 +45,7 @@ jobs:
 
   deny:
     name: licences and advisories
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2

@@ -176,7 +176,7 @@ pub async fn info_refs(
     let repo = if is_write && ctx.repo.is_none() {
         match create_repo_for_push(&state, &ctx.namespace.id, &ctx.repo_name).await {
             Ok(r) => Some(r),
-            Err(e) => return e,
+            Err(e) => return *e,
         }
     } else if ctx.repo.is_none() {
         return git_error_response(GitAuthError::RepoNotFound);
@@ -319,7 +319,7 @@ pub async fn git_receive_pack(
         Some(r) => r,
         None => match create_repo_for_push(&state, &ctx.namespace.id, &ctx.repo_name).await {
             Ok(r) => r,
-            Err(e) => return e,
+            Err(e) => return *e,
         },
     };
 
@@ -398,7 +398,7 @@ async fn create_repo_for_push(
     state: &Arc<AppState>,
     namespace_id: &str,
     repo_name: &str,
-) -> Result<Repo, Response> {
+) -> Result<Repo, Box<Response>> {
     create_repo_record(state, namespace_id, repo_name)
         .await
         .map_err(|e| match e {
@@ -406,7 +406,8 @@ async fn create_repo_for_push(
                 StatusCode::FORBIDDEN,
                 format!("Repository limit reached: {msg}"),
             )
-                .into_response(),
+                .into_response()
+                .into(),
             e => {
                 warn!("Failed to create repo: {e}");
                 (
@@ -414,6 +415,7 @@ async fn create_repo_for_push(
                     "Failed to create repository",
                 )
                     .into_response()
+                    .into()
             }
         })
 }
