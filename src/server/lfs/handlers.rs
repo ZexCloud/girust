@@ -17,6 +17,7 @@ use crate::lfs::{LfsStorage, LfsStorageError, is_valid_oid};
 use crate::server::AppState;
 use crate::server::git::auth::{GitAuth, GitAuthError, check_git_access, extract_git_auth};
 use crate::server::git::handlers::STORAGE_LIMIT_MESSAGE;
+use crate::server::storage_ledger::ReserveError;
 use crate::types::{LfsObject, Namespace, Repo};
 
 const LFS_MEDIA_TYPE: &str = "application/vnd.git-lfs+json";
@@ -172,10 +173,12 @@ impl Budget {
     /// `None` when the namespace has no storage limit.
     async fn for_namespace(state: &Arc<AppState>, namespace: &Namespace) -> Option<Self> {
         let limit = namespace.storage_limit_bytes?;
+        // reservations first: see StorageLedger::reserve for why the order matters
+        let reserved = state.storage.reserved(&namespace.id);
         match state.store.namespace_storage_used(&namespace.id).await {
             Ok(used) => Some(Self {
                 limit,
-                used,
+                used: used.saturating_add(reserved),
                 charged: HashSet::new(),
             }),
             Err(e) => {
@@ -482,20 +485,43 @@ pub async fn upload(
         return lfs_error_response(StatusCode::PAYLOAD_TOO_LARGE, "Object too large");
     }
 
-    // Namespace storage limit, checked before reading the body. An object this repository already
-    // has costs nothing. (Concurrent uploads can overshoot by what is in flight, like pushes.)
-    if let Some(budget) = Budget::for_namespace(&state, &ctx.namespace).await {
-        let already_stored = state
-            .store
-            .get_lfs_object(&ctx.repo.id, &params.oid)
-            .await
-            .ok()
-            .flatten()
-            .is_some();
-        if !already_stored && budget.used.saturating_add(expected_size) > budget.limit {
-            return lfs_error_response(StatusCode::INSUFFICIENT_STORAGE, STORAGE_LIMIT_MESSAGE);
+    // Namespace storage limit. The bytes are reserved before the body is read and held until the
+    // object record exists, so concurrent uploads cannot both claim the same room. An object this
+    // repository already has costs nothing.
+    let reservation = match ctx.namespace.storage_limit_bytes {
+        None => None,
+        Some(limit) => {
+            let already_stored = state
+                .store
+                .get_lfs_object(&ctx.repo.id, &params.oid)
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            if already_stored {
+                None
+            } else {
+                match state
+                    .storage
+                    .reserve(&*state.store, &ctx.namespace.id, limit, expected_size)
+                    .await
+                {
+                    Ok(r) => Some(r),
+                    Err(ReserveError::Full) => {
+                        return lfs_error_response(
+                            StatusCode::INSUFFICIENT_STORAGE,
+                            STORAGE_LIMIT_MESSAGE,
+                        );
+                    }
+                    Err(ReserveError::Lookup(e)) => {
+                        // do not lock everyone out because of a failed lookup
+                        warn!("Failed to read storage usage: {e}");
+                        None
+                    }
+                }
+            }
         }
-    }
+    };
 
     let storage = LfsStorage::new(&state.data_dir);
 
@@ -533,6 +559,8 @@ pub async fn upload(
     if let Err(e) = state.store.create_lfs_object(&lfs_object).await {
         warn!("Failed to create LFS object record: {e}");
     }
+    // the record now counts towards the namespace's usage, so the room can be handed back
+    drop(reservation);
 
     StatusCode::OK.into_response()
 }

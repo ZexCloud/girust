@@ -303,6 +303,14 @@ pub async fn git_receive_pack(
         return resp;
     }
 
+    // pushes to a namespace with a storage limit take turns; held until the size is recorded
+    let push_guard = state
+        .storage
+        .lock_push(
+            &ctx.namespace.id,
+            ctx.namespace.storage_limit_bytes.is_some(),
+        )
+        .await;
     if storage_limit_reached(&state, &ctx.namespace).await {
         return (StatusCode::FORBIDDEN, STORAGE_LIMIT_MESSAGE).into_response();
     }
@@ -340,6 +348,7 @@ pub async fn git_receive_pack(
         is_gzip(&headers),
         state.git_limits,
         move |ok| async move {
+            let _push_guard = push_guard;
             if !ok {
                 return;
             }
@@ -416,8 +425,10 @@ pub(crate) async fn storage_limit_reached(state: &Arc<AppState>, namespace: &Nam
     let Some(limit) = namespace.storage_limit_bytes else {
         return false;
     };
+    // reservations first: see StorageLedger::reserve for why the order matters
+    let reserved = state.storage.reserved(&namespace.id);
     match state.store.namespace_storage_used(&namespace.id).await {
-        Ok(used) => used >= limit,
+        Ok(used) => used.saturating_add(reserved) >= limit,
         Err(e) => {
             // do not lock everyone out because of a failed lookup
             warn!("Failed to read storage usage: {e}");

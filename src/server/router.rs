@@ -30,6 +30,8 @@ pub struct AppState {
     pub lfs_max_object_bytes: u64,
     /// Reverse proxies whose `X-Forwarded-For` header is believed (empty = trust nobody).
     pub trusted_proxies: Vec<ipnet::IpNet>,
+    /// Keeps concurrent pushes and LFS uploads from overshooting storage limits.
+    pub storage: Arc<super::storage_ledger::StorageLedger>,
 }
 
 impl AppState {
@@ -66,6 +68,7 @@ impl AppState {
             login_limits: super::ratelimit::LoginLimits::from_limits(&limits),
             limits,
             trusted_proxies: Vec::new(),
+            storage: Arc::default(),
         }
     }
 }

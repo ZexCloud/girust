@@ -248,3 +248,78 @@ async fn namespaces_without_limits_are_unaffected() {
         assert_eq!(f.create_repo(&format!("r{i}")).await.0, StatusCode::CREATED);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// concurrency: the limit holds when requests arrive together
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_pushes_cannot_all_slip_under_the_storage_limit() {
+    // 300 KiB limit, each push ~400 KiB. Sequentially exactly one is let in (usage is recorded
+    // when it finishes, the rest are refused). Fired together, every one used to see an empty
+    // namespace and succeed.
+    let f = fixture(None, Some(300 * 1024)).await;
+    let work = tempfile::tempdir().unwrap();
+    local_repo_with(400 * 1024, work.path());
+
+    let dir = work.path().to_path_buf();
+    let handles: Vec<_> = (0..6)
+        .map(|i| {
+            let dir = dir.clone();
+            let url = f.remote(&format!("r{i}"));
+            tokio::task::spawn_blocking(move || push(&dir, &url).status.success())
+        })
+        .collect();
+    let mut accepted = 0;
+    for h in handles {
+        if h.await.unwrap() {
+            accepted += 1;
+        }
+    }
+    assert_eq!(accepted, 1, "exactly one concurrent push may fit");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_lfs_uploads_cannot_all_claim_the_same_room() {
+    // 1,000,000 byte limit, eight distinct 400,000 byte objects at once: two fit, six do not.
+    let f = fixture(None, Some(1_000_000)).await;
+    assert_eq!(f.create_repo("lfsrepo").await.0, StatusCode::CREATED);
+
+    let mut uploads = Vec::new();
+    for i in 0..8u8 {
+        let data: Vec<u8> = (0..400_000u32)
+            .map(|n| (n.wrapping_mul(2654435761).rotate_left(u32::from(i) + 1) >> 13) as u8)
+            .collect();
+        let oid = {
+            use sha2::{Digest, Sha256};
+            hex::encode(Sha256::digest(&data))
+        };
+        let url = format!(
+            "{}/git/team/lfsrepo.git/info/lfs/objects/{oid}",
+            f.server.base_url
+        );
+        let client = f.client.clone();
+        let token = f.token.clone();
+        uploads.push(tokio::spawn(async move {
+            client
+                .put(url)
+                .bearer_auth(token)
+                .body(data)
+                .send()
+                .await
+                .map(|r| r.status())
+        }));
+    }
+    let mut ok = 0;
+    let mut refused = 0;
+    for u in uploads {
+        match u.await.unwrap() {
+            Ok(StatusCode::OK) => ok += 1,
+            Ok(StatusCode::INSUFFICIENT_STORAGE) => refused += 1,
+            // an early refusal can close the connection while the body is still being sent
+            Err(_) => refused += 1,
+            Ok(other) => panic!("unexpected status {other}"),
+        }
+    }
+    assert_eq!(ok, 2, "two 400 KB objects fit in 1 MB (refused: {refused})");
+    assert_eq!(refused, 6);
+}

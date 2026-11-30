@@ -11,6 +11,7 @@ pub mod repo_files;
 pub mod response;
 mod router;
 pub mod ssh_keys;
+pub mod storage_ledger;
 pub mod user;
 pub mod validation;
 

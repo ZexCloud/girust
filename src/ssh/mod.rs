@@ -586,6 +586,17 @@ async fn run_exec(
             other => internal("access check", &format!("{other:?}")),
         })?;
 
+    // pushes to a namespace with a storage limit take turns; held until the size is recorded
+    let _push_guard = if is_write {
+        Some(
+            state
+                .storage
+                .lock_push(&namespace.id, namespace.storage_limit_bytes.is_some())
+                .await,
+        )
+    } else {
+        None
+    };
     if is_write && storage_limit_reached(state, &namespace).await {
         return Err(format!("{STORAGE_LIMIT_MESSAGE}."));
     }
