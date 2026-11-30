@@ -3880,6 +3880,48 @@ paths:
       responses:
         '204': {description: Deploy key removed}
         '404': {description: No such deploy key on this repository}
+  /api/v1/admin/audit:
+    get:
+      tags: [admin-users]
+      summary: Read the admin audit log.
+      description: |
+        Every state-changing request (not GET/HEAD/OPTIONS) made through the admin API by an
+        authenticated administrator, newest first: who (a username, or `bootstrap-token`), method,
+        path, resulting status and client address. Request bodies and query strings are never
+        recorded. Rejected attempts (bad or non-admin credentials) are not recorded.
+      operationId: adminListAudit
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: actor, in: query, schema: {type: string}, description: Only entries by this actor}
+        - {name: cursor, in: query, schema: {type: string}, description: "`next_cursor` of the previous page"}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200':
+          description: A page of audit entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: integer}
+                        at: {type: string, format: date-time}
+                        actor_user_id: {type: string, description: Absent for the bootstrap token}
+                        actor_name: {type: string}
+                        token_id: {type: string}
+                        method: {type: string}
+                        path: {type: string}
+                        status: {type: integer}
+                        ip: {type: string}
+                  next_cursor: {type: string}
+                  has_more: {type: boolean}
+        '400': {description: Invalid cursor}
+        '403': {description: Not an administrator}
   /api/v1/admin/users:
     post:
       tags: [admin-users]

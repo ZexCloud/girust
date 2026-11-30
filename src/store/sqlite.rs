@@ -1669,6 +1669,55 @@ impl BlockingStore for SqliteStore {
             .map_err(Error::from)
     }
 
+    fn record_audit(&self, e: &AuditEntry) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO audit_log (at, actor_user_id, actor_name, token_id, method, path, status, ip)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                format_datetime(&e.at),
+                e.actor_user_id,
+                e.actor_name,
+                e.token_id,
+                e.method,
+                e.path,
+                i64::from(e.status),
+                e.ip
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn list_audit(
+        &self,
+        before_id: Option<i64>,
+        actor_name: Option<&str>,
+        limit: i32,
+    ) -> Result<Vec<AuditEntry>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, at, actor_user_id, actor_name, token_id, method, path, status, ip
+             FROM audit_log
+             WHERE id < COALESCE(?1, 9223372036854775807)
+               AND (?2 IS NULL OR actor_name = ?2)
+             ORDER BY id DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![before_id, actor_name, limit], |row| {
+            Ok(AuditEntry {
+                id: row.get(0)?,
+                at: parse_datetime(&row.get::<_, String>(1)?),
+                actor_user_id: row.get(2)?,
+                actor_name: row.get(3)?,
+                token_id: row.get(4)?,
+                method: row.get(5)?,
+                path: row.get(6)?,
+                status: u16::try_from(row.get::<_, i64>(7)?).unwrap_or(0),
+                ip: row.get(8)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
     fn delete_user_login_tokens(
         &self,
         user_id: &str,

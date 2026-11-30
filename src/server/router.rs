@@ -100,7 +100,13 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .nest(
             "/api/v1/admin",
-            admin_router().merge(super::accounts::admin_router()),
+            admin_router()
+                .merge(super::accounts::admin_router())
+                .merge(super::audit::router())
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    super::audit::record_admin_action,
+                )),
         )
         .nest("/api/v1", user_router())
         .nest(

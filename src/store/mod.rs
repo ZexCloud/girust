@@ -167,6 +167,16 @@ pub trait BlockingStore: Send + Sync {
     /// Deletes expired tokens of any kind. Returns how many were deleted.
     fn purge_expired_tokens(&self) -> Result<usize>;
 
+    // Admin audit log
+    fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
+    /// Newest first. `before_id` pages backwards; `actor_name` filters.
+    fn list_audit(
+        &self,
+        before_id: Option<i64>,
+        actor_name: Option<&str>,
+        limit: i32,
+    ) -> Result<Vec<AuditEntry>>;
+
     // SSH key operations
     fn create_ssh_key(&self, key: &SshKey) -> Result<()>;
     fn get_ssh_key(&self, id: &str) -> Result<Option<SshKey>>;

@@ -147,6 +147,13 @@ pub trait Store: Send + Sync {
         except_token_id: Option<&str>,
     ) -> Result<usize>;
     async fn purge_expired_tokens(&self) -> Result<usize>;
+    async fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
+    async fn list_audit(
+        &self,
+        before_id: Option<i64>,
+        actor_name: Option<&str>,
+        limit: i32,
+    ) -> Result<Vec<AuditEntry>>;
     async fn create_ssh_key(&self, key: &SshKey) -> Result<()>;
     async fn get_ssh_key(&self, id: &str) -> Result<Option<SshKey>>;
     async fn get_ssh_key_by_fingerprint(&self, fingerprint: &str) -> Result<Option<SshKey>>;
@@ -443,6 +450,17 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn purge_expired_tokens(&self) -> Result<usize> {
         blocking(|| BlockingStore::purge_expired_tokens(self))
+    }
+    async fn record_audit(&self, entry: &AuditEntry) -> Result<()> {
+        blocking(|| BlockingStore::record_audit(self, entry))
+    }
+    async fn list_audit(
+        &self,
+        before_id: Option<i64>,
+        actor_name: Option<&str>,
+        limit: i32,
+    ) -> Result<Vec<AuditEntry>> {
+        blocking(|| BlockingStore::list_audit(self, before_id, actor_name, limit))
     }
     async fn create_ssh_key(&self, key: &SshKey) -> Result<()> {
         blocking(|| BlockingStore::create_ssh_key(self, key))

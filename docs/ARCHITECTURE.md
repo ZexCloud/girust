@@ -527,4 +527,12 @@ ordinary token of an active user whose flag is set. `RequireAdmin` looks the fla
 - **Verified [ran]:** 2 store tests (roundtrip, default false, change, view exposure, migration 4 on a database that already has users), 6 real-server tests (admin vs normal user on three admin endpoints, the profile shows the flag,
   nobody can self-promote incl. a user-less principal, immediate effect of promotion and demotion on an existing token, a disabled admin is out, the self-lock-out guard and its exceptions, a scoped token of an admin is refused
   while git with the admin user's ordinary token works).
-- **Not done:** no audit log of admin actions; no CLI command to promote a user (use the API with the bootstrap token); no separate "super admin" tier.
+- **Not done:** no CLI command to promote a user (use the API with the bootstrap token); no separate "super admin" tier. (The audit log is 20.8.)
+
+### 20.8 Admin audit log
+Migration 0005 adds `audit_log`. A middleware on `/api/v1/admin` records every non-GET/HEAD/OPTIONS request made by an authenticated admin (user or bootstrap token): time, actor name (`bootstrap-token` or the username), actor user id, token id, method, **original** path (the middleware sees the nest-stripped path, so `OriginalUri` is used), final status and client address (`client_ip`, so X-Forwarded-For counts only from `--trusted-proxy`). Read with `GET /admin/audit` (admin only; `actor`, `cursor`, `limit` 1-200; newest first).
+- Actor columns are not foreign keys, so entries outlive the user or token they name. Bodies and query strings are **never** stored (they can hold passwords) [ran: test checks the password and email of a create-user call are absent].
+- Failed requests are recorded with their status (404 etc.). Attempts without valid admin credentials are **not** recorded; they are request-log noise.
+- **Caveat:** the row is written after the handler ran, so a crash in between loses it, and a failed insert is logged but does not fail the request. It is a record of what happened, not a gate. Read-only admin requests are not logged.
+- **Not done:** no retention or purge (the table grows without bound); no per-action names (method + path only); only the admin API is covered, not other privileged operations such as the CLI.
+- **Verified [ran]:** 3 real-server tests (attribution to user vs bootstrap, original path, statuses, reads and rejected attempts absent, no secrets stored; admin-only access, filter, paging in pages of 2 with strictly decreasing ids, bad cursor 400; entries survive deactivating the actor).

@@ -1,5 +1,6 @@
 pub mod accounts;
 mod admin;
+pub mod audit;
 pub mod content;
 pub mod dto;
 pub mod git;

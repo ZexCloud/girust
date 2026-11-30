@@ -28,6 +28,8 @@ pub struct RequireAdmin {
     pub token: Token,
     /// The acting user; `None` for the bootstrap admin token (which belongs to no user).
     pub user_id: Option<String>,
+    /// The acting user's username; `None` for the bootstrap admin token.
+    pub username: Option<String>,
 }
 
 /// Extractor that requires principal authentication (non-admin token with principal_id)
@@ -110,6 +112,7 @@ impl FromRequestParts<Arc<AppState>> for RequireAdmin {
             return Ok(RequireAdmin {
                 token,
                 user_id: None,
+                username: None,
             });
         }
 
@@ -122,6 +125,7 @@ impl FromRequestParts<Arc<AppState>> for RequireAdmin {
         match user {
             Some(u) if u.is_admin && u.is_active => Ok(RequireAdmin {
                 user_id: Some(u.id),
+                username: Some(u.username),
                 token,
             }),
             _ => Err(AuthError::NotAdmin),

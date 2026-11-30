@@ -186,6 +186,26 @@ pub struct LoginSession {
     pub created_at: DateTime<Utc>,
 }
 
+/// One state-changing request made through the admin API.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditEntry {
+    /// Assigned by the store; ignored on insert.
+    #[serde(default)]
+    pub id: i64,
+    pub at: DateTime<Utc>,
+    /// `None` when the bootstrap admin token was used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_user_id: Option<String>,
+    /// Username, or `bootstrap-token`.
+    pub actor_name: String,
+    pub token_id: String,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SshKey {
     pub id: String,
