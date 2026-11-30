@@ -157,7 +157,15 @@ fn create_test_git_content(data_dir: &std::path::Path, namespace_id: &str) -> St
         .join("test-repo.git");
     std::fs::create_dir_all(&repo_path).expect("create repo dir");
 
-    let repo = git2::Repository::init_bare(&repo_path).expect("init bare repo");
+    let repo = // the branch is pinned: a plain init follows the machine's `init.defaultBranch`, which is
+    // `main` on a developer machine and `master` on a clean CI runner
+    git2::Repository::init_opts(
+        &repo_path,
+        git2::RepositoryInitOptions::new()
+            .bare(true)
+            .initial_head("main"),
+    )
+    .expect("init bare repo");
 
     let readme_content =
         b"# Test Repository\nThis is a test repository for API testing.\nMore content";
