@@ -147,6 +147,21 @@ pub trait Store: Send + Sync {
         except_token_id: Option<&str>,
     ) -> Result<usize>;
     async fn purge_expired_tokens(&self) -> Result<usize>;
+    async fn create_one_time_token(&self, token: &OneTimeToken, max_per_hour: i64) -> Result<()>;
+    async fn consume_one_time_token(
+        &self,
+        token_hash: &str,
+        purpose: &str,
+        now: &DateTime<Utc>,
+    ) -> Result<Option<OneTimeToken>>;
+    async fn delete_one_time_tokens(&self, user_id: &str, purpose: &str) -> Result<usize>;
+    async fn purge_expired_one_time_tokens(&self, now: &DateTime<Utc>) -> Result<usize>;
+    async fn set_email_verified(
+        &self,
+        user_id: &str,
+        email: &str,
+        at: &DateTime<Utc>,
+    ) -> Result<()>;
     async fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
     async fn list_audit(
         &self,
@@ -450,6 +465,31 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn purge_expired_tokens(&self) -> Result<usize> {
         blocking(|| BlockingStore::purge_expired_tokens(self))
+    }
+    async fn create_one_time_token(&self, token: &OneTimeToken, max_per_hour: i64) -> Result<()> {
+        blocking(|| BlockingStore::create_one_time_token(self, token, max_per_hour))
+    }
+    async fn consume_one_time_token(
+        &self,
+        token_hash: &str,
+        purpose: &str,
+        now: &DateTime<Utc>,
+    ) -> Result<Option<OneTimeToken>> {
+        blocking(|| BlockingStore::consume_one_time_token(self, token_hash, purpose, now))
+    }
+    async fn delete_one_time_tokens(&self, user_id: &str, purpose: &str) -> Result<usize> {
+        blocking(|| BlockingStore::delete_one_time_tokens(self, user_id, purpose))
+    }
+    async fn purge_expired_one_time_tokens(&self, now: &DateTime<Utc>) -> Result<usize> {
+        blocking(|| BlockingStore::purge_expired_one_time_tokens(self, now))
+    }
+    async fn set_email_verified(
+        &self,
+        user_id: &str,
+        email: &str,
+        at: &DateTime<Utc>,
+    ) -> Result<()> {
+        blocking(|| BlockingStore::set_email_verified(self, user_id, email, at))
     }
     async fn record_audit(&self, entry: &AuditEntry) -> Result<()> {
         blocking(|| BlockingStore::record_audit(self, entry))

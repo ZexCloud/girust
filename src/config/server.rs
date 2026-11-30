@@ -39,6 +39,10 @@ pub struct ServerConfig {
     /// for per-client rate limiting. Leave empty unless the server runs behind a proxy.
     #[serde(default)]
     pub trusted_proxies: Vec<String>,
+    /// Directory that receives every outgoing email as a file. Without it, features that need
+    /// email (verification, password reset) answer 503. There is no SMTP delivery yet.
+    #[serde(default)]
+    pub mail_outbox_dir: Option<PathBuf>,
     /// Tunable limits (`[limits]` table). See [`super::Limits`].
     #[serde(default)]
     pub limits: super::Limits,
@@ -54,6 +58,7 @@ pub struct ServerConfigOverrides {
     pub ssh_port: Option<u16>,
     pub ssh_host: Option<String>,
     pub trusted_proxies: Vec<String>,
+    pub mail_outbox_dir: Option<PathBuf>,
 }
 
 impl ServerConfig {
@@ -152,6 +157,9 @@ impl ServerConfig {
         if overrides.ssh_host.is_some() {
             config.ssh_host = overrides.ssh_host;
         }
+        if let Some(dir) = overrides.mail_outbox_dir {
+            config.mail_outbox_dir = Some(dir);
+        }
         if !overrides.trusted_proxies.is_empty() {
             config.trusted_proxies = overrides.trusted_proxies;
         }
@@ -173,6 +181,7 @@ impl Default for ServerConfig {
             ssh_port: None,
             ssh_host: None,
             trusted_proxies: Vec::new(),
+            mail_outbox_dir: None,
             limits: super::Limits::default(),
         }
     }

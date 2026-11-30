@@ -110,7 +110,7 @@ fn row_to_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<Token> {
     })
 }
 
-const USER_COLUMNS: &str = "id, principal_id, username, email, display_name, password_hash, is_active, is_admin, failed_login_count, locked_until, last_login_at, created_at, updated_at";
+const USER_COLUMNS: &str = "id, principal_id, username, email, display_name, password_hash, is_active, is_admin, failed_login_count, locked_until, last_login_at, created_at, updated_at, email_verified";
 
 fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
     Ok(User {
@@ -129,6 +129,7 @@ fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
             .map(|s| parse_datetime(&s)),
         created_at: parse_datetime(&row.get::<_, String>(11)?),
         updated_at: parse_datetime(&row.get::<_, String>(12)?),
+        email_verified: row.get(13)?,
     })
 }
 
@@ -1669,6 +1670,111 @@ impl BlockingStore for SqliteStore {
             .map_err(Error::from)
     }
 
+    fn create_one_time_token(&self, t: &OneTimeToken, max_per_hour: i64) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        let now = format_datetime(&t.created_at);
+        let hour_ago = format_datetime(&(t.created_at - chrono::Duration::hours(1)));
+        // rows are kept for an hour after creation so that they still count towards the limit
+        tx.execute(
+            "DELETE FROM one_time_tokens
+             WHERE user_id = ?1 AND created_at <= ?2 AND (used_at IS NOT NULL OR expires_at <= ?3)",
+            params![t.user_id, hour_ago, now],
+        )?;
+        let recent: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM one_time_tokens
+             WHERE user_id = ?1 AND purpose = ?2 AND created_at > ?3",
+            params![t.user_id, t.purpose, hour_ago],
+            |r| r.get(0),
+        )?;
+        if recent >= max_per_hour {
+            return Err(Error::LimitExceeded(
+                "too many requests for this account, try again later".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE one_time_tokens SET used_at = ?3
+             WHERE user_id = ?1 AND purpose = ?2 AND used_at IS NULL",
+            params![t.user_id, t.purpose, now],
+        )?;
+        tx.execute(
+            "INSERT INTO one_time_tokens (id, user_id, purpose, token_hash, email, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                t.id,
+                t.user_id,
+                t.purpose,
+                t.token_hash,
+                t.email,
+                now,
+                format_datetime(&t.expires_at)
+            ],
+        )
+        .map_err(unique_to_exists)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn consume_one_time_token(
+        &self,
+        token_hash: &str,
+        purpose: &str,
+        now: &DateTime<Utc>,
+    ) -> Result<Option<OneTimeToken>> {
+        // one UPDATE ... RETURNING: the "unused" test and the marking cannot be separated
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        let row = tx
+            .query_row(
+                "UPDATE one_time_tokens SET used_at = ?3
+                 WHERE token_hash = ?1 AND purpose = ?2 AND used_at IS NULL AND expires_at > ?3
+                 RETURNING id, user_id, purpose, token_hash, email, created_at, expires_at, used_at",
+                params![token_hash, purpose, format_datetime(now)],
+                |r| {
+                    Ok(OneTimeToken {
+                        id: r.get(0)?,
+                        user_id: r.get(1)?,
+                        purpose: r.get(2)?,
+                        token_hash: r.get(3)?,
+                        email: r.get(4)?,
+                        created_at: parse_datetime(&r.get::<_, String>(5)?),
+                        expires_at: parse_datetime(&r.get::<_, String>(6)?),
+                        used_at: r.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
+                    })
+                },
+            )
+            .optional()?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    fn delete_one_time_tokens(&self, user_id: &str, purpose: &str) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM one_time_tokens WHERE user_id = ?1 AND purpose = ?2",
+            params![user_id, purpose],
+        )?)
+    }
+
+    fn purge_expired_one_time_tokens(&self, now: &DateTime<Utc>) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM one_time_tokens
+             WHERE created_at <= ?2 AND (used_at IS NOT NULL OR expires_at <= ?1)",
+            params![
+                format_datetime(now),
+                format_datetime(&(*now - chrono::Duration::hours(1)))
+            ],
+        )?)
+    }
+
+    fn set_email_verified(&self, user_id: &str, email: &str, at: &DateTime<Utc>) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO user_email_verified (user_id, email, verified_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, verified_at = excluded.verified_at",
+            params![user_id, email, format_datetime(at)],
+        )?;
+        Ok(())
+    }
+
     fn record_audit(&self, e: &AuditEntry) -> Result<()> {
         self.conn().execute(
             "INSERT INTO audit_log (at, actor_user_id, actor_name, token_id, method, path, status, ip)
@@ -2024,6 +2130,7 @@ mod user_tests {
             password_hash: Some("hash".to_string()),
             is_active: true,
             is_admin: false,
+            email_verified: false,
             failed_login_count: 0,
             locked_until: None,
             last_login_at: None,
@@ -2246,6 +2353,148 @@ mod user_tests {
         assert!(s.delete_principal("p-alice").unwrap());
         assert!(s.get_user("u-alice").unwrap().is_none());
         assert!(s.get_ssh_key("k1").unwrap().is_none());
+    }
+
+    #[test]
+    fn one_time_tokens_are_single_use_expiring_purpose_bound_and_rate_limited() {
+        let (_d, s) = store();
+        let (ns, p, u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+        let now = Utc::now();
+        let tok = |id: &str, hash: &str, purpose: &str, ttl_min: i64| OneTimeToken {
+            id: id.into(),
+            user_id: u.id.clone(),
+            purpose: purpose.into(),
+            token_hash: hash.into(),
+            email: u.email.clone(),
+            created_at: now,
+            expires_at: now + chrono::Duration::minutes(ttl_min),
+            used_at: None,
+        };
+
+        s.create_one_time_token(&tok("1", "h1", PURPOSE_VERIFY_EMAIL, 60), 3)
+            .unwrap();
+        // wrong purpose and unknown hash find nothing, and do not burn the token
+        assert!(
+            s.consume_one_time_token("h1", PURPOSE_PASSWORD_RESET, &now)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            s.consume_one_time_token("nope", PURPOSE_VERIFY_EMAIL, &now)
+                .unwrap()
+                .is_none()
+        );
+        // single use
+        let got = s
+            .consume_one_time_token("h1", PURPOSE_VERIFY_EMAIL, &now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (got.user_id.as_str(), got.email.as_str()),
+            ("u-alice", "a@example.org")
+        );
+        assert!(
+            s.consume_one_time_token("h1", PURPOSE_VERIFY_EMAIL, &now)
+                .unwrap()
+                .is_none()
+        );
+
+        // expiry
+        s.create_one_time_token(&tok("2", "h2", PURPOSE_VERIFY_EMAIL, 10), 3)
+            .unwrap();
+        let later = now + chrono::Duration::minutes(11);
+        assert!(
+            s.consume_one_time_token("h2", PURPOSE_VERIFY_EMAIL, &later)
+                .unwrap()
+                .is_none()
+        );
+
+        // a newer token supersedes the older unused one
+        s.create_one_time_token(&tok("3", "h3", PURPOSE_PASSWORD_RESET, 60), 3)
+            .unwrap();
+        s.create_one_time_token(&tok("4", "h4", PURPOSE_PASSWORD_RESET, 60), 3)
+            .unwrap();
+        assert!(
+            s.consume_one_time_token("h3", PURPOSE_PASSWORD_RESET, &now)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            s.consume_one_time_token("h4", PURPOSE_PASSWORD_RESET, &now)
+                .unwrap()
+                .is_some()
+        );
+
+        // at most `max_per_hour` per user and purpose; the other purpose has its own budget
+        s.create_one_time_token(&tok("5", "h5", PURPOSE_PASSWORD_RESET, 60), 3)
+            .unwrap();
+        assert!(matches!(
+            s.create_one_time_token(&tok("6", "h6", PURPOSE_PASSWORD_RESET, 60), 3),
+            Err(Error::LimitExceeded(_))
+        ));
+        // verify_email already has 2 recent rows (ids 1 and 2)
+        s.create_one_time_token(&tok("7", "h7", PURPOSE_VERIFY_EMAIL, 60), 3)
+            .unwrap();
+    }
+
+    #[test]
+    fn concurrent_consumers_of_one_token_get_exactly_one_success() {
+        let (_d, s) = store();
+        let s = std::sync::Arc::new(s);
+        let (ns, p, u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+        let now = Utc::now();
+        s.create_one_time_token(
+            &OneTimeToken {
+                id: "1".into(),
+                user_id: u.id.clone(),
+                purpose: PURPOSE_PASSWORD_RESET.into(),
+                token_hash: "h".into(),
+                email: u.email.clone(),
+                created_at: now,
+                expires_at: now + chrono::Duration::minutes(60),
+                used_at: None,
+            },
+            5,
+        )
+        .unwrap();
+        let wins: usize = (0..8)
+            .map(|_| {
+                let s = std::sync::Arc::clone(&s);
+                std::thread::spawn(move || {
+                    s.consume_one_time_token("h", PURPOSE_PASSWORD_RESET, &Utc::now())
+                        .unwrap()
+                        .is_some() as usize
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .sum();
+        assert_eq!(wins, 1);
+    }
+
+    #[test]
+    fn email_verification_follows_the_address() {
+        let (_d, s) = store();
+        let (ns, p, mut u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+        assert!(!s.get_user(&u.id).unwrap().unwrap().email_verified);
+        s.set_email_verified(&u.id, "a@example.org", &Utc::now())
+            .unwrap();
+        assert!(s.get_user(&u.id).unwrap().unwrap().email_verified);
+        // changing the address makes the account unverified again, without touching anything else
+        u.email = "new@example.org".into();
+        s.update_user(&u).unwrap();
+        assert!(!s.get_user(&u.id).unwrap().unwrap().email_verified);
+        // verifying a stale address does not count
+        s.set_email_verified(&u.id, "a@example.org", &Utc::now())
+            .unwrap();
+        assert!(!s.get_user(&u.id).unwrap().unwrap().email_verified);
+        s.set_email_verified(&u.id, "new@example.org", &Utc::now())
+            .unwrap();
+        assert!(s.get_user(&u.id).unwrap().unwrap().email_verified);
     }
 }
 
@@ -2574,6 +2823,7 @@ mod deploy_key_tests {
             password_hash: None,
             is_active: true,
             is_admin: false,
+            email_verified: false,
             failed_login_count: 0,
             locked_until: None,
             last_login_at: None,
@@ -3000,6 +3250,7 @@ mod admin_flag_tests {
             password_hash: None,
             is_active: true,
             is_admin: admin,
+            email_verified: false,
             failed_login_count: 0,
             locked_until: None,
             last_login_at: None,

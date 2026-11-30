@@ -164,6 +164,9 @@ pub struct User {
     pub is_active: bool,
     /// May use the admin API with an ordinary login or API token.
     pub is_admin: bool,
+    /// The current email address has been confirmed. Changing the address resets this.
+    #[serde(default)]
+    pub email_verified: bool,
     #[serde(skip)]
     pub failed_login_count: i64,
     #[serde(skip)]
@@ -185,6 +188,24 @@ pub struct LoginSession {
     pub user_agent: Option<String>,
     pub created_at: DateTime<Utc>,
 }
+
+/// A single-use, expiring secret sent by email (the database keeps only its hash).
+#[derive(Debug, Clone)]
+pub struct OneTimeToken {
+    pub id: String,
+    pub user_id: String,
+    /// `verify_email` or `password_reset`.
+    pub purpose: String,
+    pub token_hash: String,
+    /// The address the token was sent to.
+    pub email: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub used_at: Option<DateTime<Utc>>,
+}
+
+pub const PURPOSE_VERIFY_EMAIL: &str = "verify_email";
+pub const PURPOSE_PASSWORD_RESET: &str = "password_reset";
 
 /// One state-changing request made through the admin API.
 #[derive(Debug, Clone, Serialize, Deserialize)]

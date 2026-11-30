@@ -15,6 +15,10 @@ data_dir = "./data"
 # Leave empty unless girust runs behind a proxy.
 # trusted_proxies = ["10.0.0.0/8"]
 
+# Every outgoing email (address verification, password reset) is written to this directory as a
+# file. Without it those features answer 503. There is no SMTP delivery yet.
+# mail_outbox_dir = "./data/outbox"
+
 # Every value below is the built-in default. Invalid values stop the server at start-up.
 [limits]
 max_push_bytes = 1073741824           # GIRUST_MAX_PUSH_BYTES: largest push/fetch body, 0 = unlimited

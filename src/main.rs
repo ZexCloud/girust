@@ -105,6 +105,11 @@ enum Commands {
         /// rate limiting; repeat for several. Leave unset unless running behind a proxy.
         #[arg(long = "trusted-proxy")]
         trusted_proxies: Vec<String>,
+
+        /// Directory that receives every outgoing email as a file (verification and password
+        /// reset need it; there is no SMTP delivery yet)
+        #[arg(long)]
+        mail_outbox_dir: Option<String>,
     },
 
     /// Authentication commands
@@ -396,6 +401,7 @@ fn main() -> anyhow::Result<()> {
             ssh_port,
             ssh_host,
             trusted_proxies,
+            mail_outbox_dir,
         } => {
             let overrides = ServerConfigOverrides {
                 host,
@@ -405,6 +411,7 @@ fn main() -> anyhow::Result<()> {
                 ssh_port,
                 ssh_host,
                 trusted_proxies,
+                mail_outbox_dir: mail_outbox_dir.map(Into::into),
             };
             let config_path = config.as_ref().map(std::path::Path::new);
             let server_config = ServerConfig::load_with_overrides(config_path, overrides)?;
@@ -545,15 +552,18 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
 
     info!("Admin token available at {}", token_file.display());
 
-    let state = Arc::new(
-        AppState::new(
-            Arc::new(store),
-            config.data_dir.clone(),
-            config.public_base_url.clone(),
-        )
-        .with_limits(config.limits.clone())
-        .with_trusted_proxies(config.trusted_proxy_nets()?),
-    );
+    let mut state = AppState::new(
+        Arc::new(store),
+        config.data_dir.clone(),
+        config.public_base_url.clone(),
+    )
+    .with_limits(config.limits.clone())
+    .with_trusted_proxies(config.trusted_proxy_nets()?);
+    if let Some(dir) = &config.mail_outbox_dir {
+        info!("Outgoing email is written to {}", dir.display());
+        state = state.with_mailer(Arc::new(girust::mail::FileMailer::new(dir)));
+    }
+    let state = Arc::new(state);
 
     girust::server::maintenance::spawn(Arc::clone(&state));
 

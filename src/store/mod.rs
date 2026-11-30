@@ -167,6 +167,24 @@ pub trait BlockingStore: Send + Sync {
     /// Deletes expired tokens of any kind. Returns how many were deleted.
     fn purge_expired_tokens(&self) -> Result<usize>;
 
+    // One-time tokens (email verification, password reset)
+    /// Stores a token and supersedes the user's earlier unused tokens for the same purpose, so
+    /// only the newest link works. `LimitExceeded` if `max_per_hour` tokens were already created
+    /// for the user and purpose in the last hour (stops mail flooding without locking anyone out).
+    fn create_one_time_token(&self, token: &OneTimeToken, max_per_hour: i64) -> Result<()>;
+    /// Marks a token used and returns it, if it exists, has this purpose, is unused and has not
+    /// expired. Atomic: of two concurrent callers with the same token only one gets `Some`.
+    fn consume_one_time_token(
+        &self,
+        token_hash: &str,
+        purpose: &str,
+        now: &DateTime<Utc>,
+    ) -> Result<Option<OneTimeToken>>;
+    fn delete_one_time_tokens(&self, user_id: &str, purpose: &str) -> Result<usize>;
+    fn purge_expired_one_time_tokens(&self, now: &DateTime<Utc>) -> Result<usize>;
+    /// Records that `email` belongs to the user. Only counts while it is still their address.
+    fn set_email_verified(&self, user_id: &str, email: &str, at: &DateTime<Utc>) -> Result<()>;
+
     // Admin audit log
     fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
     /// Newest first. `before_id` pages backwards; `actor_name` filters.

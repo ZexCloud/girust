@@ -87,7 +87,7 @@ fn validate_display_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn store_err(what: &'static str) -> impl Fn(Error) -> ApiError {
+pub(crate) fn store_err(what: &'static str) -> impl Fn(Error) -> ApiError {
     move |e| ApiError::from_store(e, what)
 }
 
@@ -296,7 +296,10 @@ pub async fn logout(
 // ---------------------------------------------------------------------------------------------
 // the current user
 
-async fn current_user(state: &Arc<AppState>, auth: &RequirePrincipal) -> Result<User, ApiError> {
+pub(crate) async fn current_user(
+    state: &Arc<AppState>,
+    auth: &RequirePrincipal,
+) -> Result<User, ApiError> {
     state
         .store
         .get_user_by_principal_id(&auth.principal.id)
@@ -508,6 +511,7 @@ pub async fn admin_create_user(
         password_hash: Some(password_hash),
         is_active: true,
         is_admin: req.is_admin,
+        email_verified: false,
         failed_login_count: 0,
         locked_until: None,
         last_login_at: None,

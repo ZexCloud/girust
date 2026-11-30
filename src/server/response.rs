@@ -116,6 +116,26 @@ impl ApiError {
         }
     }
 
+    /// 501: this server is not set up to do that (a feature that needs configuration).
+    #[must_use]
+    pub fn not_implemented(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_IMPLEMENTED,
+            message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    /// 502: something this request depends on (the mail system) failed.
+    #[must_use]
+    pub fn bad_gateway(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            message: message.into(),
+            retry_after: None,
+        }
+    }
+
     /// 503 with a short `Retry-After`: the service is temporarily unable to take the request.
     #[must_use]
     pub fn service_unavailable(message: impl Into<String>) -> Self {

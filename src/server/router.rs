@@ -32,9 +32,18 @@ pub struct AppState {
     pub trusted_proxies: Vec<ipnet::IpNet>,
     /// Keeps concurrent pushes and LFS uploads from overshooting storage limits.
     pub storage: Arc<super::storage_ledger::StorageLedger>,
+    /// Delivers email (verification, password reset). `None`: those features answer 503.
+    pub mailer: Option<Arc<dyn crate::mail::Mailer>>,
 }
 
 impl AppState {
+    /// Sets how outgoing email is delivered.
+    #[must_use]
+    pub fn with_mailer(mut self, mailer: Arc<dyn crate::mail::Mailer>) -> Self {
+        self.mailer = Some(mailer);
+        self
+    }
+
     /// Sets the reverse proxies whose `X-Forwarded-For` header is trusted.
     #[must_use]
     pub fn with_trusted_proxies(mut self, proxies: Vec<ipnet::IpNet>) -> Self {
@@ -69,6 +78,7 @@ impl AppState {
             limits,
             trusted_proxies: Vec::new(),
             storage: Arc::default(),
+            mailer: None,
         }
     }
 }
@@ -114,7 +124,9 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .nest("/api/v1", user_router())
         .nest(
             "/api/v1",
-            super::accounts::public_router().merge(super::ssh_keys::router()),
+            super::accounts::public_router()
+                .merge(super::ssh_keys::router())
+                .merge(super::account_mail::router()),
         )
         .nest("/api/v1", content_router())
         .nest("/git", git_router())

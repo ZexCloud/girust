@@ -1,3 +1,4 @@
+pub mod account_mail;
 pub mod accounts;
 mod admin;
 pub mod audit;

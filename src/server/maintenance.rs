@@ -30,6 +30,14 @@ pub async fn run_once(state: &Arc<AppState>) -> usize {
         tracing::info!("maintenance: removed {stale} stale partial LFS upload(s)");
     }
 
+    if let Err(e) = state
+        .store
+        .purge_expired_one_time_tokens(&chrono::Utc::now())
+        .await
+    {
+        tracing::warn!("maintenance: failed to purge one-time tokens: {e}");
+    }
+
     match state.store.purge_expired_tokens().await {
         Ok(n) => {
             if n > 0 {

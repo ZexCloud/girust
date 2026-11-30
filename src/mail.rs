@@ -1,0 +1,140 @@
+//! Outgoing email.
+//!
+//! The server only needs to hand a message to *something* that delivers it, so delivery is a
+//! trait ([`Mailer`]). Two implementations ship:
+//!
+//! * [`FileMailer`] writes every message to a file in a directory (owner-readable only). That is
+//!   enough to develop and test the flows, and an operator can point a local delivery agent or a
+//!   small script at the directory.
+//! * No mailer at all: features that need email answer `503 Email delivery is not configured`
+//!   instead of silently dropping messages.
+//!
+//! There is deliberately **no SMTP client yet**: I cannot test one against a real server here,
+//! and an untested mail path in an authentication flow is worse than none. A `SmtpMailer` is one
+//! more `impl Mailer`.
+//!
+//! Message bodies carry one-time tokens, so nothing here ever logs a body.
+
+use std::path::PathBuf;
+
+use async_trait::async_trait;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mail {
+    pub to: String,
+    pub subject: String,
+    pub body: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("mail delivery failed: {0}")]
+pub struct MailError(pub String);
+
+#[async_trait]
+pub trait Mailer: Send + Sync {
+    async fn send(&self, mail: Mail) -> Result<(), MailError>;
+}
+
+/// Writes each message to `<dir>/<unix-millis>-<sequence>-<random>.eml`.
+pub struct FileMailer {
+    dir: PathBuf,
+}
+
+impl FileMailer {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+}
+
+/// Header values must not contain line breaks, or a crafted subject/address could inject headers.
+fn header_safe(value: &str) -> Result<&str, MailError> {
+    if value.contains(['\r', '\n']) {
+        Err(MailError("line break in a header value".into()))
+    } else {
+        Ok(value)
+    }
+}
+
+#[async_trait]
+impl Mailer for FileMailer {
+    async fn send(&self, mail: Mail) -> Result<(), MailError> {
+        let text = format!(
+            "To: {}\nSubject: {}\nDate: {}\n\n{}\n",
+            header_safe(&mail.to)?,
+            header_safe(&mail.subject)?,
+            chrono::Utc::now().to_rfc2822(),
+            mail.body
+        );
+        // time, then a sequence number, so files sort in the order the mails were sent even
+        // within one millisecond; the random part only guards against two processes colliding
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let name = format!(
+            "{}-{:08}-{}.eml",
+            chrono::Utc::now().timestamp_millis(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            uuid::Uuid::new_v4().simple()
+        );
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            use std::io::Write;
+            std::fs::create_dir_all(&dir)?;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(dir.join(name))?.write_all(text.as_bytes())
+        })
+        .await
+        .map_err(|e| MailError(e.to_string()))?
+        .map_err(|e| MailError(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn file_mailer_writes_a_private_file_and_refuses_header_injection() {
+        let d = tempfile::tempdir().unwrap();
+        let m = FileMailer::new(d.path().join("out"));
+        m.send(Mail {
+            to: "a@example.org".into(),
+            subject: "Hi".into(),
+            body: "token abc".into(),
+        })
+        .await
+        .unwrap();
+        let files: Vec<_> = std::fs::read_dir(d.path().join("out"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1);
+        let text = std::fs::read_to_string(&files[0]).unwrap();
+        assert!(text.contains("To: a@example.org") && text.contains("token abc"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        for bad in [
+            Mail {
+                to: "a@example.org\nBcc: x@y".into(),
+                subject: "s".into(),
+                body: "b".into(),
+            },
+            Mail {
+                to: "a@example.org".into(),
+                subject: "s\r\nBcc: x@y".into(),
+                body: "b".into(),
+            },
+        ] {
+            assert!(m.send(bad).await.is_err());
+        }
+        assert_eq!(std::fs::read_dir(d.path().join("out")).unwrap().count(), 1);
+    }
+}

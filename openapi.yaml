@@ -3610,6 +3610,46 @@ paths:
   # ============================================================================
   # GIT PROTOCOL - Smart HTTP
   # ============================================================================
+  /api/v1/auth/verify-email/request:
+    post:
+      tags: [accounts]
+      summary: Email the signed-in user a token to confirm their address.
+      description: >
+        Needs the server to have a mail setup (`mail_outbox_dir`), otherwise 501. A newer request
+        supersedes older tokens; at most 5 per account per hour.
+      operationId: authRequestEmailVerification
+      security:
+        - bearerAuth: []
+      responses:
+        '200': {description: The address is already verified (nothing was sent)}
+        '202': {description: Mail sent}
+        '401': {description: Not signed in}
+        '429': {description: Too many requests for this account}
+        '501': {description: Email delivery is not configured}
+        '502': {description: The mail system failed}
+  /api/v1/auth/verify-email:
+    post:
+      tags: [accounts]
+      summary: Confirm an email address with the emailed token.
+      description: >
+        No login needed (the token comes from the mailbox). Tokens are single use, expire after 48
+        hours and only verify the address they were sent to. Unknown, used, expired and mismatched
+        tokens all give the same 400.
+      operationId: authVerifyEmail
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: {type: string}
+      responses:
+        '200': {description: Verified}
+        '400': {description: Invalid or expired token}
+        '429': {description: Too many attempts from this address}
   /api/v1/auth/login:
     post:
       tags: [accounts]
@@ -4363,6 +4403,7 @@ components:
         display_name: {type: string}
         is_active: {type: boolean}
         is_admin: {type: boolean, description: May use the admin API with an ordinary login or API token}
+        email_verified: {type: boolean, description: The current email address has been confirmed; changing the address resets it}
         last_login_at: {type: string, format: date-time}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
