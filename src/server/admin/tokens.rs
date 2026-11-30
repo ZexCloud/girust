@@ -28,7 +28,7 @@ pub async fn list_tokens(
         .store
         .list_tokens(cursor, DEFAULT_PAGE_SIZE + 1)
         .await
-        .map_err(|_| ApiError::internal("Failed to list tokens"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to list tokens"))?;
 
     let (tokens, next_cursor, has_more) =
         paginate(tokens, DEFAULT_PAGE_SIZE as usize, |t| t.id.clone());
@@ -54,7 +54,7 @@ pub async fn get_token(
         .store
         .get_token_by_id(&id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get token"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get token"))?
         .ok_or_else(|| ApiError::not_found("Token not found"))?;
 
     let response = token_to_response(&state, token).await?;
@@ -71,7 +71,7 @@ pub async fn delete_token(
         .store
         .get_token_by_id(&id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get token"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get token"))?
         .ok_or_else(|| ApiError::not_found("Token not found"))?;
 
     if token.id == admin.token.id {
@@ -82,7 +82,7 @@ pub async fn delete_token(
         .store
         .delete_token(&token.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to delete token"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to delete token"))?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)
 }
@@ -115,7 +115,7 @@ pub async fn token_to_response(
                 .store
                 .list_principal_namespace_grants(principal_id)
                 .await
-                .map_err(|_| ApiError::internal("Failed to list namespace grants"))?;
+                .map_err(|e| ApiError::from_store(e, "Failed to list namespace grants"))?;
 
             response.namespace_grants = ns_grants
                 .into_iter()
@@ -130,7 +130,7 @@ pub async fn token_to_response(
                 .store
                 .list_principal_repo_grants(principal_id)
                 .await
-                .map_err(|_| ApiError::internal("Failed to list repo grants"))?;
+                .map_err(|e| ApiError::from_store(e, "Failed to list repo grants"))?;
 
             response.repo_grants = repo_grants
                 .into_iter()

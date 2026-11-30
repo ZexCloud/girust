@@ -154,10 +154,8 @@ pub async fn create_repo(
                 "Repository limit reached: {msg}"
             )));
         }
-        Err(e) => {
-            tracing::error!("Failed to create repo: {e}");
-            return Err(ApiError::internal("Failed to create repo"));
-        }
+        // a request that lost a race at the unique index is a conflict, not a server error
+        Err(e) => return Err(ApiError::from_store(e, "Failed to create repo")),
     }
 
     Ok::<_, ApiError>((StatusCode::CREATED, Json(ApiResponse::success(repo))))

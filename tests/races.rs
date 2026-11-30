@@ -18,6 +18,10 @@ async fn tally(responses: Vec<StatusCode>) -> (usize, usize, usize) {
         .filter(|s| **s == StatusCode::CONFLICT)
         .count();
     let other = responses.len() - created - conflict;
+    if other > 0 {
+        // shown when the assertion that follows fails
+        eprintln!("statuses that were neither 201 nor 409: {responses:?}");
+    }
     (created, conflict, other)
 }
 
@@ -84,28 +88,33 @@ async fn racing_repository_creation_gives_one_winner_and_clean_conflicts() {
         .unwrap();
     let token = login["data"]["token"].as_str().unwrap().to_string();
 
-    let attempts = (0..16).map(|_| {
-        let client = client.clone();
-        let base = server.base_url.clone();
-        let token = token.clone();
-        async move {
-            client
-                .post(format!("{base}/api/v1/repos"))
-                .bearer_auth(token)
-                .json(&json!({"name": "contested"}))
-                .send()
-                .await
-                .unwrap()
-                .status()
-        }
-    });
-    let (created, conflict, other) = tally(join_all(attempts).await).await;
-    assert_eq!(created, 1, "exactly one creation may win");
-    assert_eq!(conflict, 15);
-    assert_eq!(
-        other, 0,
-        "the losers of the race must not see a server error"
-    );
+    // several rounds, each on its own name, to give the race more chances to happen
+    for round in 0..6 {
+        let name = format!("contested-{round}");
+        let attempts = (0..16).map(|_| {
+            let client = client.clone();
+            let base = server.base_url.clone();
+            let token = token.clone();
+            let name = name.clone();
+            async move {
+                client
+                    .post(format!("{base}/api/v1/repos"))
+                    .bearer_auth(token)
+                    .json(&json!({"name": name}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        });
+        let (created, conflict, other) = tally(join_all(attempts).await).await;
+        assert_eq!(created, 1, "round {round}: exactly one creation may win");
+        assert_eq!(conflict, 15, "round {round}");
+        assert_eq!(
+            other, 0,
+            "round {round}: the losers of the race must not see a server error"
+        );
+    }
 }
 
 #[tokio::test]

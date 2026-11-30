@@ -30,7 +30,7 @@ pub async fn create_namespace(
         .store
         .get_namespace_by_name(&req.name)
         .await
-        .map_err(|_| ApiError::internal("Failed to check existing namespace"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to check existing namespace"))?;
 
     if existing.is_some() {
         return Err(ApiError::conflict("Namespace already exists"));
@@ -49,7 +49,7 @@ pub async fn create_namespace(
         .store
         .create_namespace(&ns)
         .await
-        .map_err(|_| ApiError::internal("Failed to create namespace"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to create namespace"))?;
 
     Ok((StatusCode::CREATED, Json(ApiResponse::success(ns))))
 }
@@ -65,7 +65,7 @@ pub async fn list_namespaces(
         .store
         .list_namespaces(cursor, DEFAULT_PAGE_SIZE + 1)
         .await
-        .map_err(|_| ApiError::internal("Failed to list namespaces"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to list namespaces"))?;
 
     let (namespaces, next_cursor, has_more) =
         paginate(namespaces, DEFAULT_PAGE_SIZE as usize, |ns| ns.id.clone());
@@ -86,7 +86,7 @@ pub async fn get_namespace(
         .store
         .get_namespace_by_name(&name)
         .await
-        .map_err(|_| ApiError::internal("Failed to get namespace"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get namespace"))?
         .ok_or_else(|| ApiError::not_found("Namespace not found"))?;
 
     Ok::<_, ApiError>(Json(ApiResponse::success(ns)))
@@ -101,14 +101,14 @@ pub async fn delete_namespace(
         .store
         .get_namespace_by_name(&name)
         .await
-        .map_err(|_| ApiError::internal("Failed to get namespace"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get namespace"))?
         .ok_or_else(|| ApiError::not_found("Namespace not found"))?;
 
     let repos = state
         .store
         .list_repos(&ns.id, "", 1)
         .await
-        .map_err(|_| ApiError::internal("Failed to check repos"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to check repos"))?;
 
     if !repos.is_empty() {
         return Err(ApiError::conflict(
@@ -120,7 +120,7 @@ pub async fn delete_namespace(
         .store
         .count_namespace_principals(&ns.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to check principals"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to check principals"))?;
 
     if principal_count > 0 {
         return Err(ApiError::conflict(
@@ -132,7 +132,7 @@ pub async fn delete_namespace(
         .store
         .delete_namespace(&ns.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to delete namespace"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to delete namespace"))?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)
 }

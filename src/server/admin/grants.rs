@@ -38,14 +38,14 @@ pub async fn create_namespace_grant(
         .store
         .get_principal(&principal_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get principal"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
     let ns = state
         .store
         .get_namespace(&req.namespace_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get namespace"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get namespace"))?
         .ok_or_else(|| ApiError::not_found("Namespace not found"))?;
 
     let allow_bits = parse_permissions(&req.allow)?;
@@ -69,7 +69,7 @@ pub async fn create_namespace_grant(
             if matches!(e, crate::error::Error::PrimaryNamespaceGrant) {
                 ApiError::bad_request("Cannot grant permissions to primary namespace owner")
             } else {
-                ApiError::internal("Failed to create grant")
+                ApiError::from_store(e, "Failed to create grant")
             }
         })?;
 
@@ -77,7 +77,7 @@ pub async fn create_namespace_grant(
         .store
         .list_principal_namespace_grants(&principal.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to list grants"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to list grants"))?;
 
     let responses: Vec<NamespaceGrantResponse> = grants
         .into_iter()
@@ -100,14 +100,14 @@ pub async fn list_namespace_grants(
         .store
         .get_principal(&principal_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get principal"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
     let grants = state
         .store
         .list_principal_namespace_grants(&principal.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to list grants"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to list grants"))?;
 
     let responses: Vec<NamespaceGrantResponse> = grants
         .into_iter()
@@ -136,14 +136,14 @@ pub async fn get_namespace_grant(
         .store
         .get_principal(&path.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get principal"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
     let grant = state
         .store
         .get_namespace_grant(&principal.id, &path.ns_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get grant"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get grant"))?
         .ok_or_else(|| ApiError::not_found("Grant not found"))?;
 
     let response = NamespaceGrantResponse {
@@ -164,21 +164,21 @@ pub async fn delete_namespace_grant(
         .store
         .get_principal(&path.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get principal"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
     let grant = state
         .store
         .get_namespace_grant(&principal.id, &path.ns_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to check grant"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to check grant"))?
         .ok_or_else(|| ApiError::not_found("Grant not found"))?;
 
     state
         .store
         .delete_namespace_grant(&principal.id, &grant.namespace_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to delete grant"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to delete grant"))?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)
 }
@@ -193,14 +193,14 @@ pub async fn create_repo_grant(
         .store
         .get_principal(&principal_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get principal"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
     let repo = state
         .store
         .get_repo_by_id(&req.repo_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get repo"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get repo"))?
         .ok_or_else(|| ApiError::not_found("Repository not found"))?;
 
     let allow_bits = parse_permissions(&req.allow)?;
@@ -220,13 +220,13 @@ pub async fn create_repo_grant(
         .store
         .upsert_repo_grant(&grant)
         .await
-        .map_err(|_| ApiError::internal("Failed to create grant"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to create grant"))?;
 
     let grants = state
         .store
         .list_principal_repo_grants(&principal.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to list grants"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to list grants"))?;
 
     let responses: Vec<RepoGrantResponse> = grants
         .into_iter()
@@ -249,14 +249,14 @@ pub async fn list_repo_grants(
         .store
         .get_principal(&principal_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get principal"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
     let grants = state
         .store
         .list_principal_repo_grants(&principal.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to list grants"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to list grants"))?;
 
     let responses: Vec<RepoGrantResponse> = grants
         .into_iter()
@@ -285,14 +285,14 @@ pub async fn get_repo_grant(
         .store
         .get_principal(&path.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get principal"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
     let grant = state
         .store
         .get_repo_grant(&principal.id, &path.repo_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get grant"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get grant"))?
         .ok_or_else(|| ApiError::not_found("Grant not found"))?;
 
     let response = RepoGrantResponse {
@@ -313,21 +313,21 @@ pub async fn delete_repo_grant(
         .store
         .get_principal(&path.id)
         .await
-        .map_err(|_| ApiError::internal("Failed to get principal"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
     let grant = state
         .store
         .get_repo_grant(&principal.id, &path.repo_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to check grant"))?
+        .map_err(|e| ApiError::from_store(e, "Failed to check grant"))?
         .ok_or_else(|| ApiError::not_found("Grant not found"))?;
 
     state
         .store
         .delete_repo_grant(&principal.id, &grant.repo_id)
         .await
-        .map_err(|_| ApiError::internal("Failed to delete grant"))?;
+        .map_err(|e| ApiError::from_store(e, "Failed to delete grant"))?;
 
     Ok::<_, ApiError>(StatusCode::NO_CONTENT)
 }

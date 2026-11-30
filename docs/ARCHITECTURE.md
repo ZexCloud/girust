@@ -446,7 +446,7 @@ Migration 0003 adds `ssh_keys.scope_repo_id` (FK to repos, `ON DELETE CASCADE`) 
   A second backend adds its own feature and implements `BlockingStore` (or `Store` directly); nothing else needs to change. The binary still needs a backend, so it requires `cli` (and thus `sqlite`).
 - **Verified [ran]:** 3 error-classification unit tests (including real constraint violations from SQLite), 3 HTTP-mapping unit tests, 3 race tests against a real server (16 concurrent user creations -> exactly 1
   created + 15 x 409; 16 concurrent repo creations -> 1 + 15 x 409; 12 racing creations for a limit of 3 -> exactly 3). **Negative control:** with every database error made opaque the user-creation race
-  test FAILS (the losers no longer get 409). The repository race test passed in that control too (the handler's own pre-check catches most duplicates), so it does not discriminate.
+  test FAILS (the losers no longer get 409). The repository race test passed in that control too (the handler's own pre-check catches most duplicates), so it did not discriminate then; it does now, see 20.13.
 - **Not done:** no second backend exists (Turso was explicitly out of scope), so the "pluggable" claim is demonstrated by compilation and error design, not by a running second implementation; `Busy` -> 503 is
   covered by a mapping unit test only (a real 5-second lock wait was not provoked in a test).
 
@@ -573,3 +573,10 @@ Migration 0006 adds `user_email_verified` and `one_time_tokens`, and `email_veri
   - **The TOTP secret is stored unencrypted** (the server has to compute codes from it); anyone who can read the database can produce valid codes. Encrypting it needs a server-side key that does not exist yet.
   - No WebAuthn/passkeys; no "trusted device" memory; no policy to require two-factor for all or for admins; no notification mail when it is switched on or off; the issuer in the QR URI is fixed to `girust`.
   - I did not scan the QR/URI with a real authenticator app (none here); correctness rests on the RFC vectors and the `otpauth://` format.
+
+### 20.13 Lost races on create returned 500 (found by CI, fixed)
+The first CI runs that included the new account tests failed once in `racing_repository_creation_gives_one_winner_and_clean_conflicts` (14 conflicts instead of 15). It never failed locally, so I reproduced it by running the test repeatedly with every core busy: some of the 16 racing requests got **500**.
+- **Cause:** `POST /repos` checks "does it exist?" and then inserts. A request that passed the check but lost at the unique index got `AlreadyExists` from the store, and the handler turned *every* store error into a generic 500. Many handlers inherited from the original project did the same (`.map_err(|_| ApiError::internal(..))`), which also threw the error away unlogged and hid `Busy` as a 500.
+- **Fix:** repo creation, and all 48 such sites in the admin handlers (namespaces, principals, grants, tokens), now go through `ApiError::from_store`: same messages, but conflicts are 409, lock contention 503 with Retry-After, and a real failure is logged before the generic 500.
+- **Test made discriminating [ran, A/B]:** the race test now runs 6 rounds of 16 racers. With the old handler it failed in 19 of 30 runs under CPU load (and once with no load); with the fix, 0 of 30 under the same load. This is probabilistic evidence, not a proof.
+- **Left:** a few remaining `ApiError::internal` calls are not store errors (session retry exhaustion, `git archive` timeout, a rename filesystem error); they are logged where they are generated. The admin create endpoints still use check-then-insert, but a lost race is now a clean 409.
