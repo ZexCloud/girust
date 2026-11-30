@@ -99,6 +99,9 @@ pub struct LoginRequest {
     /// Username or email address.
     pub login: String,
     pub password: String,
+    /// Authenticator-app code or recovery code; required only if the account has two-factor on.
+    #[serde(default)]
+    pub otp: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -157,6 +160,24 @@ async fn issue_login_token(
     Err(ApiError::internal("Failed to create session"))
 }
 
+/// Counts a failed login on the account, locking it once the configured number is reached.
+async fn record_login_failure(
+    state: &Arc<AppState>,
+    user: &mut User,
+    now: chrono::DateTime<Utc>,
+) -> Result<(), ApiError> {
+    user.failed_login_count += 1;
+    if user.failed_login_count >= state.limits.account_lockout_failures {
+        user.locked_until = Some(now + Duration::minutes(state.limits.account_lockout_minutes));
+        user.failed_login_count = 0;
+    }
+    state
+        .store
+        .update_user(user)
+        .await
+        .map_err(store_err("Failed to record login failure"))
+}
+
 /// Wait the client is told to observe after hitting a login limit.
 fn too_many_logins(wait: std::time::Duration) -> ApiError {
     ApiError::too_many_requests("Too many login attempts, try again later", wait)
@@ -187,7 +208,8 @@ pub async fn login(
 
     let result = login_inner(&state, &headers, req, ip).await;
     if let Err(e) = &result {
-        if e.status == StatusCode::UNAUTHORIZED {
+        // asking for the second factor is not a failed attempt
+        if e.status == StatusCode::UNAUTHORIZED && e.code != Some("two_factor_required") {
             // every kind of credential failure counts: unknown user, wrong password, locked...
             state.login_limits.failures.record(key, now);
         }
@@ -237,17 +259,29 @@ async fn login_inner(
         .map_err(store_err("Failed to verify password"))?;
 
     if !ok {
-        user.failed_login_count += 1;
-        if user.failed_login_count >= state.limits.account_lockout_failures {
-            user.locked_until = Some(now + Duration::minutes(state.limits.account_lockout_minutes));
-            user.failed_login_count = 0;
-        }
-        state
-            .store
-            .update_user(&user)
-            .await
-            .map_err(store_err("Failed to record login failure"))?;
+        record_login_failure(state, &mut user, now).await?;
         return Err(invalid_credentials());
+    }
+
+    // Second factor, if the account has one. Reached only with the right password. Asking for
+    // the code is not a failure; a wrong code counts like a wrong password (lockout included).
+    let totp = state
+        .store
+        .get_totp(&user.id)
+        .await
+        .map_err(store_err("Failed to load two-factor settings"))?
+        .filter(|c| c.confirmed);
+    if let Some(cred) = totp {
+        let otp = req.otp.as_deref().map(str::trim).unwrap_or_default();
+        if otp.is_empty() {
+            return Err(
+                ApiError::unauthorized("Two-factor code required").with_code("two_factor_required")
+            );
+        }
+        if !crate::server::two_factor::verify_second_factor(state, &user.id, &cred, otp).await? {
+            record_login_failure(state, &mut user, now).await?;
+            return Err(invalid_credentials());
+        }
     }
 
     user.failed_login_count = 0;
@@ -581,6 +615,9 @@ pub struct AdminUpdateUserRequest {
     /// Clears a lockout early.
     #[serde(default)]
     pub unlock: bool,
+    /// Switches the user's two-factor authentication off (they lost their device and codes).
+    #[serde(default)]
+    pub reset_two_factor: bool,
 }
 
 pub async fn admin_update_user(
@@ -638,6 +675,14 @@ pub async fn admin_update_user(
     if req.unlock {
         user.locked_until = None;
         user.failed_login_count = 0;
+    }
+
+    if req.reset_two_factor {
+        state
+            .store
+            .disable_totp(&user.id)
+            .await
+            .map_err(store_err("Failed to reset two-factor authentication"))?;
     }
 
     match state.store.update_user(&user).await {

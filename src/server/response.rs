@@ -59,6 +59,9 @@ pub struct ApiError {
     pub message: String,
     /// Sent as the `Retry-After` header (seconds) when set.
     pub retry_after: Option<u64>,
+    /// A stable machine-readable reason, sent as `code` next to the message, for the few errors
+    /// a client has to act on differently (for example `two_factor_required`).
+    pub code: Option<&'static str>,
 }
 
 impl ApiError {
@@ -68,6 +71,7 @@ impl ApiError {
             status: StatusCode::BAD_REQUEST,
             message: message.into(),
             retry_after: None,
+            code: None,
         }
     }
 
@@ -77,6 +81,7 @@ impl ApiError {
             status: StatusCode::NOT_FOUND,
             message: message.into(),
             retry_after: None,
+            code: None,
         }
     }
 
@@ -86,6 +91,7 @@ impl ApiError {
             status: StatusCode::CONFLICT,
             message: message.into(),
             retry_after: None,
+            code: None,
         }
     }
 
@@ -95,6 +101,7 @@ impl ApiError {
             status: StatusCode::FORBIDDEN,
             message: message.into(),
             retry_after: None,
+            code: None,
         }
     }
 
@@ -104,6 +111,7 @@ impl ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: message.into(),
             retry_after: None,
+            code: None,
         }
     }
 
@@ -113,7 +121,14 @@ impl ApiError {
             status: StatusCode::UNAUTHORIZED,
             message: message.into(),
             retry_after: None,
+            code: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_code(mut self, code: &'static str) -> Self {
+        self.code = Some(code);
+        self
     }
 
     /// 501: this server is not set up to do that (a feature that needs configuration).
@@ -123,6 +138,7 @@ impl ApiError {
             status: StatusCode::NOT_IMPLEMENTED,
             message: message.into(),
             retry_after: None,
+            code: None,
         }
     }
 
@@ -133,6 +149,7 @@ impl ApiError {
             status: StatusCode::BAD_GATEWAY,
             message: message.into(),
             retry_after: None,
+            code: None,
         }
     }
 
@@ -143,6 +160,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             message: message.into(),
             retry_after: Some(1),
+            code: None,
         }
     }
 
@@ -171,6 +189,7 @@ impl ApiError {
             status: StatusCode::TOO_MANY_REQUESTS,
             message: message.into(),
             retry_after: Some(retry_after.as_secs_f64().ceil().max(1.0) as u64),
+            code: None,
         }
     }
 
@@ -180,13 +199,17 @@ impl ApiError {
             status: StatusCode::PAYLOAD_TOO_LARGE,
             message: message.into(),
             retry_after: None,
+            code: None,
         }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = json!({ "data": null, "error": self.message });
+        let mut body = json!({ "data": null, "error": self.message });
+        if let Some(code) = self.code {
+            body["code"] = json!(code);
+        }
         let mut response = (self.status, Json(body)).into_response();
         if let Some(secs) = self.retry_after {
             if let Ok(value) = secs.to_string().parse() {

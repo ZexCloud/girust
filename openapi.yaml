@@ -3699,6 +3699,105 @@ paths:
         '200': {description: Password changed}
         '400': {description: Invalid or expired token, or the password fails the policy}
         '429': {description: Too many attempts from this address}
+  /api/v1/user/2fa:
+    get:
+      tags: [accounts]
+      summary: Two-factor status of the signed-in user.
+      operationId: getTwoFactorStatus
+      security:
+        - bearerAuth: []
+      responses:
+        '200': {description: "{enabled, setup_pending, recovery_codes_remaining}"}
+  /api/v1/user/2fa/setup:
+    post:
+      tags: [accounts]
+      summary: Start two-factor enrolment.
+      description: >
+        Needs the password. Returns a fresh base32 secret and an `otpauth://` URI for an
+        authenticator app. Nothing changes about logging in until `enable` succeeds; calling this
+        again before then replaces the pending secret. 409 if two-factor is already on.
+      operationId: setupTwoFactor
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: {type: string}
+      responses:
+        '200': {description: "{secret, otpauth_uri}"}
+        '403': {description: Wrong password}
+        '409': {description: Already enabled}
+        '429': {description: Too many failed attempts from this address}
+  /api/v1/user/2fa/enable:
+    post:
+      tags: [accounts]
+      summary: Finish enrolment with a code from the app.
+      description: Returns ten recovery codes, shown only this once.
+      operationId: enableTwoFactor
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string}
+      responses:
+        '200': {description: "{enabled: true, recovery_codes: [...]}"}
+        '400': {description: The code is not valid}
+        '409': {description: No setup in progress}
+  /api/v1/user/2fa/disable:
+    post:
+      tags: [accounts]
+      summary: Switch two-factor off.
+      description: Needs the password and an app code or a recovery code (which is spent).
+      operationId: disableTwoFactor
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, code]
+              properties:
+                password: {type: string}
+                code: {type: string}
+      responses:
+        '204': {description: Disabled}
+        '403': {description: Wrong password or code}
+        '409': {description: Two-factor is not enabled}
+  /api/v1/user/2fa/recovery-codes:
+    post:
+      tags: [accounts]
+      summary: Replace the recovery codes.
+      description: Needs the password and a code; the old set stops working.
+      operationId: regenerateRecoveryCodes
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, code]
+              properties:
+                password: {type: string}
+                code: {type: string}
+      responses:
+        '200': {description: "{recovery_codes: [...]}"}
+        '403': {description: Wrong password or code}
+        '409': {description: Two-factor is not enabled}
   /api/v1/auth/login:
     post:
       tags: [accounts]
@@ -3707,7 +3806,10 @@ paths:
         Verifies a username-or-email and password and returns an expiring API token (lifetime set by
         GIRUST_SESSION_DAYS, default 30). The token works for the REST API and as the password for
         git over HTTP. Every failure (unknown user, wrong password, disabled or locked account)
-        returns the same 401. After 10 consecutive failures an account is locked for 15 minutes.
+        returns the same 401. If the account has two-factor authentication on, the right password
+        without `otp` gets 401 with `"code": "two_factor_required"` (asking is not counted as a
+        failure); send the request again with an app code or recovery code in `otp`. A wrong
+        password never reveals whether two-factor is on. After 10 consecutive failures an account is locked for 15 minutes.
       operationId: authLogin
       security: []
       requestBody:
@@ -3720,6 +3822,7 @@ paths:
               properties:
                 login: {type: string, description: Username or email address}
                 password: {type: string}
+                otp: {type: string, description: Authenticator-app code or recovery code; needed only if two-factor is on}
       responses:
         '200':
           description: Logged in
@@ -4081,6 +4184,7 @@ paths:
                 is_active: {type: boolean}
                 is_admin: {type: boolean, description: Grant or remove admin rights; effective immediately for existing tokens. You cannot remove your own (409).}
                 password: {type: string}
+                reset_two_factor: {type: boolean, description: Switch the user's two-factor authentication off (lost device and codes)}
                 unlock: {type: boolean}
       responses:
         '200': {description: Updated user}

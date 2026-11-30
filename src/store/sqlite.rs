@@ -1775,6 +1775,132 @@ impl BlockingStore for SqliteStore {
         Ok(())
     }
 
+    fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &DateTime<Utc>) -> Result<()> {
+        let rows = self.conn().execute(
+            "INSERT INTO totp_credentials (user_id, secret, created_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret,
+                 created_at = excluded.created_at, last_used_step = 0
+             WHERE confirmed_at IS NULL",
+            params![user_id, secret, format_datetime(now)],
+        )?;
+        if rows == 0 {
+            return Err(Error::AlreadyExists);
+        }
+        Ok(())
+    }
+
+    fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT secret, confirmed_at IS NOT NULL, last_used_step
+                 FROM totp_credentials WHERE user_id = ?1",
+                params![user_id],
+                |r| {
+                    Ok(TotpCredential {
+                        secret: r.get(0)?,
+                        confirmed: r.get(1)?,
+                        last_used_step: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn confirm_totp(
+        &self,
+        user_id: &str,
+        step: i64,
+        now: &DateTime<Utc>,
+        recovery_hashes: &[String],
+    ) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        let rows = tx.execute(
+            "UPDATE totp_credentials SET confirmed_at = ?2, last_used_step = ?3
+             WHERE user_id = ?1 AND confirmed_at IS NULL",
+            params![user_id, format_datetime(now), step],
+        )?;
+        if rows == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM recovery_codes WHERE user_id = ?1",
+            params![user_id],
+        )?;
+        for h in recovery_hashes {
+            tx.execute(
+                "INSERT INTO recovery_codes (user_id, code_hash) VALUES (?1, ?2)",
+                params![user_id, h],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    fn use_totp_step(&self, user_id: &str, step: i64) -> Result<bool> {
+        let rows = self.conn().execute(
+            "UPDATE totp_credentials SET last_used_step = ?2
+             WHERE user_id = ?1 AND confirmed_at IS NOT NULL AND last_used_step < ?2",
+            params![user_id, step],
+        )?;
+        Ok(rows == 1)
+    }
+
+    fn use_recovery_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+        now: &DateTime<Utc>,
+    ) -> Result<bool> {
+        let rows = self.conn().execute(
+            "UPDATE recovery_codes SET used_at = ?3
+             WHERE user_id = ?1 AND code_hash = ?2 AND used_at IS NULL",
+            params![user_id, code_hash, format_datetime(now)],
+        )?;
+        Ok(rows == 1)
+    }
+
+    fn count_recovery_codes(&self, user_id: &str) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM recovery_codes WHERE user_id = ?1 AND used_at IS NULL",
+            params![user_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    fn replace_recovery_codes(&self, user_id: &str, recovery_hashes: &[String]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        tx.execute(
+            "DELETE FROM recovery_codes WHERE user_id = ?1",
+            params![user_id],
+        )?;
+        for h in recovery_hashes {
+            tx.execute(
+                "INSERT INTO recovery_codes (user_id, code_hash) VALUES (?1, ?2)",
+                params![user_id, h],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn disable_totp(&self, user_id: &str) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        tx.execute(
+            "DELETE FROM recovery_codes WHERE user_id = ?1",
+            params![user_id],
+        )?;
+        let rows = tx.execute(
+            "DELETE FROM totp_credentials WHERE user_id = ?1",
+            params![user_id],
+        )?;
+        tx.commit()?;
+        Ok(rows > 0)
+    }
+
     fn record_audit(&self, e: &AuditEntry) -> Result<()> {
         self.conn().execute(
             "INSERT INTO audit_log (at, actor_user_id, actor_name, token_id, method, path, status, ip)
@@ -2495,6 +2621,86 @@ mod user_tests {
         s.set_email_verified(&u.id, "new@example.org", &Utc::now())
             .unwrap();
         assert!(s.get_user(&u.id).unwrap().unwrap().email_verified);
+    }
+
+    #[test]
+    fn totp_enrolment_replay_guard_and_recovery_codes() {
+        let (_d, s) = store();
+        let (ns, p, u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+        let now = Utc::now();
+        assert!(s.get_totp(&u.id).unwrap().is_none());
+
+        // pending enrolment can be restarted with a new secret, and does not count as enabled
+        s.begin_totp_setup(&u.id, "AAAA", &now).unwrap();
+        s.begin_totp_setup(&u.id, "BBBB", &now).unwrap();
+        let c = s.get_totp(&u.id).unwrap().unwrap();
+        assert_eq!((c.secret.as_str(), c.confirmed), ("BBBB", false));
+        assert!(
+            !s.use_totp_step(&u.id, 5).unwrap(),
+            "a pending credential cannot be used to log in"
+        );
+
+        let hashes: Vec<String> = (0..3).map(|i| format!("h{i}")).collect();
+        assert!(s.confirm_totp(&u.id, 100, &now, &hashes).unwrap());
+        assert!(
+            !s.confirm_totp(&u.id, 100, &now, &hashes).unwrap(),
+            "already confirmed"
+        );
+        assert!(matches!(
+            s.begin_totp_setup(&u.id, "CCCC", &now),
+            Err(Error::AlreadyExists)
+        ));
+        assert_eq!(
+            s.get_totp(&u.id).unwrap().unwrap().secret,
+            "BBBB",
+            "untouched"
+        );
+
+        // replay guard: only a strictly newer step is accepted
+        assert!(!s.use_totp_step(&u.id, 100).unwrap());
+        assert!(!s.use_totp_step(&u.id, 99).unwrap());
+        assert!(s.use_totp_step(&u.id, 101).unwrap());
+        assert!(!s.use_totp_step(&u.id, 101).unwrap());
+
+        // recovery codes work once each
+        assert_eq!(s.count_recovery_codes(&u.id).unwrap(), 3);
+        assert!(s.use_recovery_code(&u.id, "h1", &now).unwrap());
+        assert!(!s.use_recovery_code(&u.id, "h1", &now).unwrap());
+        assert!(!s.use_recovery_code(&u.id, "nope", &now).unwrap());
+        assert_eq!(s.count_recovery_codes(&u.id).unwrap(), 2);
+        s.replace_recovery_codes(&u.id, &["x".into()]).unwrap();
+        assert_eq!(s.count_recovery_codes(&u.id).unwrap(), 1);
+        assert!(
+            !s.use_recovery_code(&u.id, "h0", &now).unwrap(),
+            "old codes are gone"
+        );
+
+        // disabling removes everything and allows a fresh enrolment
+        assert!(s.disable_totp(&u.id).unwrap());
+        assert!(!s.disable_totp(&u.id).unwrap());
+        assert_eq!(s.count_recovery_codes(&u.id).unwrap(), 0);
+        s.begin_totp_setup(&u.id, "DDDD", &now).unwrap();
+    }
+
+    #[test]
+    fn two_threads_presenting_the_same_totp_step_cannot_both_win() {
+        let (_d, s) = store();
+        let s = std::sync::Arc::new(s);
+        let (ns, p, u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+        s.begin_totp_setup(&u.id, "AAAA", &Utc::now()).unwrap();
+        assert!(s.confirm_totp(&u.id, 1, &Utc::now(), &[]).unwrap());
+        let wins: usize = (0..8)
+            .map(|_| {
+                let s = std::sync::Arc::clone(&s);
+                std::thread::spawn(move || s.use_totp_step("u-alice", 50).unwrap() as usize)
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .sum();
+        assert_eq!(wins, 1);
     }
 }
 

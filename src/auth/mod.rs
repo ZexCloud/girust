@@ -3,6 +3,7 @@ mod middleware;
 pub mod password;
 pub mod ssh;
 mod token;
+pub mod totp;
 
 pub use helpers::{
     TokenValidationError, ValidatedToken, extract_basic_auth_token, extract_token_from_header,

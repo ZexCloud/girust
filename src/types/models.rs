@@ -204,6 +204,16 @@ pub struct OneTimeToken {
     pub used_at: Option<DateTime<Utc>>,
 }
 
+/// A user's TOTP enrolment.
+#[derive(Debug, Clone)]
+pub struct TotpCredential {
+    /// Base32.
+    pub secret: String,
+    /// False while enrolment is pending.
+    pub confirmed: bool,
+    pub last_used_step: i64,
+}
+
 pub const PURPOSE_VERIFY_EMAIL: &str = "verify_email";
 pub const PURPOSE_PASSWORD_RESET: &str = "password_reset";
 

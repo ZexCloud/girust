@@ -13,6 +13,7 @@ pub mod response;
 mod router;
 pub mod ssh_keys;
 pub mod storage_ledger;
+pub mod two_factor;
 pub mod user;
 pub mod validation;
 

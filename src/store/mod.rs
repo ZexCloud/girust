@@ -185,6 +185,35 @@ pub trait BlockingStore: Send + Sync {
     /// Records that `email` belongs to the user. Only counts while it is still their address.
     fn set_email_verified(&self, user_id: &str, email: &str, at: &DateTime<Utc>) -> Result<()>;
 
+    // Two-factor authentication
+    /// Starts (or restarts) enrolment with a fresh secret. `AlreadyExists` if two-factor is
+    /// already on: it has to be disabled first.
+    fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &DateTime<Utc>) -> Result<()>;
+    fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>>;
+    /// Finishes enrolment: marks the credential confirmed with `step` as already used and stores
+    /// the (hashed) recovery codes, replacing any earlier ones. False if nothing was pending.
+    fn confirm_totp(
+        &self,
+        user_id: &str,
+        step: i64,
+        now: &DateTime<Utc>,
+        recovery_hashes: &[String],
+    ) -> Result<bool>;
+    /// Records `step` as used if it is newer than the last one. Atomic: of two logins presenting
+    /// the same code, only one gets true.
+    fn use_totp_step(&self, user_id: &str, step: i64) -> Result<bool>;
+    /// Spends a recovery code. Atomic, like `use_totp_step`.
+    fn use_recovery_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+        now: &DateTime<Utc>,
+    ) -> Result<bool>;
+    fn count_recovery_codes(&self, user_id: &str) -> Result<i64>;
+    fn replace_recovery_codes(&self, user_id: &str, recovery_hashes: &[String]) -> Result<()>;
+    /// Removes the credential and the recovery codes. True if there was a credential.
+    fn disable_totp(&self, user_id: &str) -> Result<bool>;
+
     // Admin audit log
     fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
     /// Newest first. `before_id` pages backwards; `actor_name` filters.

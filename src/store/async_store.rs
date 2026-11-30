@@ -162,6 +162,31 @@ pub trait Store: Send + Sync {
         email: &str,
         at: &DateTime<Utc>,
     ) -> Result<()>;
+    async fn begin_totp_setup(
+        &self,
+        user_id: &str,
+        secret: &str,
+        now: &DateTime<Utc>,
+    ) -> Result<()>;
+    async fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>>;
+    async fn confirm_totp(
+        &self,
+        user_id: &str,
+        step: i64,
+        now: &DateTime<Utc>,
+        recovery_hashes: &[String],
+    ) -> Result<bool>;
+    async fn use_totp_step(&self, user_id: &str, step: i64) -> Result<bool>;
+    async fn use_recovery_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+        now: &DateTime<Utc>,
+    ) -> Result<bool>;
+    async fn count_recovery_codes(&self, user_id: &str) -> Result<i64>;
+    async fn replace_recovery_codes(&self, user_id: &str, recovery_hashes: &[String])
+    -> Result<()>;
+    async fn disable_totp(&self, user_id: &str) -> Result<bool>;
     async fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
     async fn list_audit(
         &self,
@@ -490,6 +515,50 @@ impl<T: BlockingStore + Send + Sync> Store for T {
         at: &DateTime<Utc>,
     ) -> Result<()> {
         blocking(|| BlockingStore::set_email_verified(self, user_id, email, at))
+    }
+    async fn begin_totp_setup(
+        &self,
+        user_id: &str,
+        secret: &str,
+        now: &DateTime<Utc>,
+    ) -> Result<()> {
+        blocking(|| BlockingStore::begin_totp_setup(self, user_id, secret, now))
+    }
+    async fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>> {
+        blocking(|| BlockingStore::get_totp(self, user_id))
+    }
+    async fn confirm_totp(
+        &self,
+        user_id: &str,
+        step: i64,
+        now: &DateTime<Utc>,
+        recovery_hashes: &[String],
+    ) -> Result<bool> {
+        blocking(|| BlockingStore::confirm_totp(self, user_id, step, now, recovery_hashes))
+    }
+    async fn use_totp_step(&self, user_id: &str, step: i64) -> Result<bool> {
+        blocking(|| BlockingStore::use_totp_step(self, user_id, step))
+    }
+    async fn use_recovery_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+        now: &DateTime<Utc>,
+    ) -> Result<bool> {
+        blocking(|| BlockingStore::use_recovery_code(self, user_id, code_hash, now))
+    }
+    async fn count_recovery_codes(&self, user_id: &str) -> Result<i64> {
+        blocking(|| BlockingStore::count_recovery_codes(self, user_id))
+    }
+    async fn replace_recovery_codes(
+        &self,
+        user_id: &str,
+        recovery_hashes: &[String],
+    ) -> Result<()> {
+        blocking(|| BlockingStore::replace_recovery_codes(self, user_id, recovery_hashes))
+    }
+    async fn disable_totp(&self, user_id: &str) -> Result<bool> {
+        blocking(|| BlockingStore::disable_totp(self, user_id))
     }
     async fn record_audit(&self, entry: &AuditEntry) -> Result<()> {
         blocking(|| BlockingStore::record_audit(self, entry))
