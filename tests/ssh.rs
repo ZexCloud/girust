@@ -130,6 +130,23 @@ impl Env {
             .unwrap()
     }
 
+    /// Like [`git`](Self::git) but with the ssh client at debug level. Which reason an OpenSSH
+    /// version prints for a closed connection at `LogLevel=ERROR` differs between versions (a
+    /// recent client prints it, the 9.x one on CI does not), the debug log has it everywhere.
+    fn git_debug(&self, key: &Path, dir: &Path, args: &[&str]) -> Output {
+        Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env(
+                "GIT_SSH_COMMAND",
+                self.ssh_command(key)
+                    .replace("LogLevel=ERROR", "LogLevel=DEBUG1"),
+            )
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .unwrap()
+    }
+
     fn ssh(&self, key: &Path, user: &str, remote_command: &[&str]) -> Output {
         Command::new("sh")
             .arg("-c")
@@ -1377,7 +1394,7 @@ async fn new_connections_per_address_are_rate_limited_before_any_handshake() {
 
     // a real client from the same address is turned away too, at the connection level (it is
     // not an authentication or "repository not found" failure)
-    let out = env.git(
+    let out = env.git_debug(
         &s.alice.key,
         s.work.path(),
         &["ls-remote", &env.url("alice", "r1")],
@@ -1390,8 +1407,12 @@ async fn new_connections_per_address_are_rate_limited_before_any_handshake() {
             || err.contains("kex_exchange_identification"),
         "expected a connection-level failure, got: {err}"
     );
+    // it never got as far as offering a key or asking for a repository
     assert!(
-        !err.contains("Permission denied") && !err.contains("not found"),
+        !err.contains("Permission denied")
+            && !err.contains("not found")
+            && !err.contains("Authenticated to")
+            && !err.contains("Offering public key"),
         "{err}"
     );
 }
