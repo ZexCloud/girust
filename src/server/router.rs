@@ -34,9 +34,19 @@ pub struct AppState {
     pub storage: Arc<super::storage_ledger::StorageLedger>,
     /// Delivers email (verification, password reset). `None`: those features answer 503.
     pub mailer: Option<Arc<dyn crate::mail::Mailer>>,
+    /// Seals secrets stored in the database (two-factor secrets). `AppState::new` starts with a
+    /// throwaway in-memory key; the server binary installs the real one with `with_secret_box`.
+    pub secrets: Arc<crate::auth::secretbox::SecretBox>,
 }
 
 impl AppState {
+    /// Sets the key used to seal stored secrets.
+    #[must_use]
+    pub fn with_secret_box(mut self, secrets: Arc<crate::auth::secretbox::SecretBox>) -> Self {
+        self.secrets = secrets;
+        self
+    }
+
     /// Sets how outgoing email is delivered.
     #[must_use]
     pub fn with_mailer(mut self, mailer: Arc<dyn crate::mail::Mailer>) -> Self {
@@ -79,6 +89,7 @@ impl AppState {
             trusted_proxies: Vec::new(),
             storage: Arc::default(),
             mailer: None,
+            secrets: Arc::new(crate::auth::secretbox::SecretBox::ephemeral()),
         }
     }
 }

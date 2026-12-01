@@ -17,6 +17,10 @@ data_dir = "./data"
 
 # Every outgoing email (address verification, password reset) is written to this directory as a
 # file. Without it those features answer 503. There is no SMTP delivery yet.
+# Stored secrets (two-factor) are encrypted with a key kept in <data_dir>/secret.key, created on first
+# start. Back it up with the database; without it those secrets cannot be recovered. To keep the key
+# elsewhere, set GIRUST_SECRET_KEY to 64 hex characters (for example `openssl rand -hex 32`).
+
 # mail_outbox_dir = "./data/outbox"
 
 # Every value below is the built-in default. Invalid values stop the server at start-up.

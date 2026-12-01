@@ -1,7 +1,7 @@
 use std::fs;
 use std::sync::Arc;
 
-use anyhow::bail;
+use anyhow::{Context as _, bail};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
 use tracing::info;
@@ -559,6 +559,23 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
     )
     .with_limits(config.limits.clone())
     .with_trusted_proxies(config.trusted_proxy_nets()?);
+    {
+        use girust::auth::secretbox::{KEY_ENV, KeySource, SecretBox};
+        let env_key = std::env::var(KEY_ENV).ok();
+        let (secrets, source) = SecretBox::resolve(&config.data_dir, env_key.as_deref())
+            .with_context(|| "cannot load the key that protects stored secrets")?;
+        match source {
+            KeySource::Env => info!("Stored secrets are sealed with the key from {KEY_ENV}"),
+            KeySource::File(p) => {
+                info!("Stored secrets are sealed with the key in {}", p.display())
+            }
+            KeySource::CreatedFile(p) => info!(
+                "Created {} (the key that seals stored secrets). Back it up with the database: without it, two-factor secrets cannot be recovered.",
+                p.display()
+            ),
+        }
+        state = state.with_secret_box(Arc::new(secrets));
+    }
     if let Some(dir) = &config.mail_outbox_dir {
         info!("Outgoing email is written to {}", dir.display());
         state = state.with_mailer(Arc::new(girust::mail::FileMailer::new(dir)));

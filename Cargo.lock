@@ -1248,6 +1248,7 @@ dependencies = [
 name = "girust"
 version = "0.0.2"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "argon2 0.5.3",
  "assert_cmd",

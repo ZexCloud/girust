@@ -169,6 +169,7 @@ pub trait Store: Send + Sync {
         now: &DateTime<Utc>,
     ) -> Result<()>;
     async fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>>;
+    async fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()>;
     async fn confirm_totp(
         &self,
         user_id: &str,
@@ -526,6 +527,9 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>> {
         blocking(|| BlockingStore::get_totp(self, user_id))
+    }
+    async fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()> {
+        blocking(|| BlockingStore::update_totp_secret(self, user_id, secret))
     }
     async fn confirm_totp(
         &self,

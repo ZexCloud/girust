@@ -26,6 +26,7 @@ use serde_json::json;
 
 use crate::auth::RequirePrincipal;
 use crate::auth::password::verify_password_async;
+use crate::auth::secretbox::SecretBox;
 use crate::auth::totp;
 use crate::error::Error;
 use crate::server::AppState;
@@ -50,6 +51,39 @@ fn is_app_code(input: &str) -> bool {
     input.len() == totp::DIGITS as usize && input.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// What the secret is bound to when sealed, so it cannot be moved to another user's row.
+fn secret_context(user_id: &str) -> String {
+    format!("totp:{user_id}")
+}
+
+/// The plaintext TOTP secret of a credential.
+///
+/// Secrets are stored sealed. One that is still in the clear (written before sealing existed) is
+/// accepted and sealed on the spot. One that cannot be opened (the key changed or the row was
+/// damaged) fails closed: the login is refused, and the log says why.
+async fn plain_secret(
+    state: &Arc<AppState>,
+    user_id: &str,
+    cred: &TotpCredential,
+) -> Result<String, ApiError> {
+    if !SecretBox::is_sealed(&cred.secret) {
+        let sealed = state.secrets.seal(&cred.secret, &secret_context(user_id));
+        if let Err(e) = state.store.update_totp_secret(user_id, &sealed).await {
+            tracing::warn!("could not seal a legacy two-factor secret: {e}");
+        }
+        return Ok(cred.secret.clone());
+    }
+    state
+        .secrets
+        .open(&cred.secret, &secret_context(user_id))
+        .map_err(|e| {
+            tracing::error!(
+                "two-factor secret of user {user_id} cannot be opened ({e}); was the secret key changed or lost?"
+            );
+            ApiError::internal("Two-factor settings could not be read; ask an administrator to reset them")
+        })
+}
+
 /// Checks an app code or a recovery code for a user with two-factor enabled, spending it.
 /// An app code is spent by recording its time step, a recovery code by marking it used; both are
 /// single atomic updates, so the same value cannot succeed twice, even concurrently.
@@ -62,7 +96,8 @@ pub(crate) async fn verify_second_factor(
     let input = input.trim();
     if is_app_code(input) {
         let step = totp::step_at(Utc::now().timestamp());
-        match totp::verify(&cred.secret, input, step, cred.last_used_step) {
+        let secret = plain_secret(state, user_id, cred).await?;
+        match totp::verify(&secret, input, step, cred.last_used_step) {
             Some(matched) => state
                 .store
                 .use_totp_step(user_id, matched)
@@ -171,9 +206,10 @@ pub async fn setup(
     check_password(&state, &user, req.password, key).await?;
 
     let secret = totp::generate_secret();
+    let sealed = state.secrets.seal(&secret, &secret_context(&user.id));
     match state
         .store
-        .begin_totp_setup(&user.id, &secret, &Utc::now())
+        .begin_totp_setup(&user.id, &sealed, &Utc::now())
         .await
     {
         Ok(()) => {}
@@ -217,7 +253,8 @@ pub async fn enable(
         })?;
 
     let step = totp::step_at(Utc::now().timestamp());
-    let Some(matched) = totp::verify(&pending.secret, &req.code, step, 0) else {
+    let secret = plain_secret(&state, &user.id, &pending).await?;
+    let Some(matched) = totp::verify(&secret, &req.code, step, 0) else {
         state.login_limits.failures.record(key, Instant::now());
         return Err(ApiError::bad_request("That code is not valid"));
     };

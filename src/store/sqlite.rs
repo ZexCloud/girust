@@ -1789,6 +1789,14 @@ impl BlockingStore for SqliteStore {
         Ok(())
     }
 
+    fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE totp_credentials SET secret = ?2 WHERE user_id = ?1",
+            params![user_id, secret],
+        )?;
+        Ok(())
+    }
+
     fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>> {
         Ok(self
             .conn()

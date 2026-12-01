@@ -190,6 +190,8 @@ pub trait BlockingStore: Send + Sync {
     /// already on: it has to be disabled first.
     fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &DateTime<Utc>) -> Result<()>;
     fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>>;
+    /// Replaces the stored secret (used to seal one that was stored in the clear).
+    fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()>;
     /// Finishes enrolment: marks the credential confirmed with `step` as already used and stores
     /// the (hashed) recovery codes, replacing any earlier ones. False if nothing was pending.
     fn confirm_totp(

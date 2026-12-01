@@ -506,3 +506,207 @@ async fn an_admin_can_reset_a_users_two_factor_and_it_is_audited() {
         "{audit}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// the stored secret is encrypted
+
+fn db(e: &Env) -> rusqlite::Connection {
+    rusqlite::Connection::open(e.server.temp_dir.path().join("girust.db")).unwrap()
+}
+
+fn stored_secret(e: &Env, username: &str) -> String {
+    db(e)
+        .query_row(
+            "SELECT t.secret FROM totp_credentials t
+             JOIN user_accounts u ON u.id = t.user_id WHERE u.username = ?1",
+            [username],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn set_stored_secret(e: &Env, username: &str, value: &str) {
+    db(e)
+        .execute(
+            "UPDATE totp_credentials SET secret = ?2
+             WHERE user_id = (SELECT id FROM user_accounts WHERE username = ?1)",
+            [username, value],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_secret_is_stored_sealed_and_only_the_server_key_opens_it() {
+    let e = Env::with_mail().await;
+    let (secret, _, _) = e.enrol("alice").await;
+
+    let stored = stored_secret(&e, "alice");
+    assert!(stored.starts_with("v1:"), "{stored}");
+    assert!(
+        !stored.contains(&secret),
+        "the base32 secret must not appear in the database"
+    );
+    // a key file was created, owner-only
+    let key = e.server.temp_dir.path().join("secret.key");
+    assert!(key.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    // and logins still work through the sealed form
+    assert_eq!(
+        e.login_otp("alice", PASSWORD, Some(&code(&secret, 0)))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_secret_stored_in_the_clear_is_accepted_once_and_sealed() {
+    let e = Env::with_mail().await;
+    let (secret, _, _) = e.enrol("alice").await;
+    set_stored_secret(&e, "alice", &secret); // as written before sealing existed
+    assert_eq!(stored_secret(&e, "alice"), secret);
+
+    assert_eq!(
+        e.login_otp("alice", PASSWORD, Some(&code(&secret, 0)))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let now = stored_secret(&e, "alice");
+    assert!(
+        now.starts_with("v1:") && !now.contains(&secret),
+        "upgraded in place: {now}"
+    );
+    assert_eq!(
+        e.login_otp("alice", PASSWORD, Some(&code(&secret, 1)))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_secret_fails_closed_and_a_sealed_secret_cannot_be_moved_to_another_user() {
+    let e = Env::with_mail().await;
+    let (a_secret, _, _) = e.enrol("alice").await;
+    let (b_secret, _, _) = e.enrol("bob").await;
+
+    // alice's sealed secret copied into bob's row: bob must not be able to open it (the user id is
+    // part of what is authenticated), so even alice's valid code does not get bob in
+    set_stored_secret(&e, "bob", &stored_secret(&e, "alice"));
+    let (st, body) = e
+        .login_otp("bob", PASSWORD, Some(&code(&a_secret, 0)))
+        .await;
+    assert_ne!(st, StatusCode::OK, "{body}");
+    assert!(body["data"]["token"].is_null());
+    let (st, body) = e
+        .login_otp("bob", PASSWORD, Some(&code(&b_secret, 0)))
+        .await;
+    assert_ne!(st, StatusCode::OK, "{body}");
+
+    // a damaged value: refused, no token
+    set_stored_secret(
+        &e,
+        "alice",
+        "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    );
+    let (st, body) = e
+        .login_otp("alice", PASSWORD, Some(&code(&a_secret, 0)))
+        .await;
+    assert_ne!(st, StatusCode::OK, "{body}");
+    assert!(body["data"]["token"].is_null());
+
+    // an administrator can recover the account
+    let users: Value =
+        e.c.get(e.url("/api/v1/admin/users"))
+            .bearer_auth(&e.server.admin_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    let id = users["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "alice")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    e.c.patch(e.url(&format!("/api/v1/admin/users/{id}")))
+        .bearer_auth(&e.server.admin_token)
+        .json(&json!({"reset_two_factor": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(e.login_otp("alice", PASSWORD, None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_key_can_come_from_the_environment_instead_of_a_file() {
+    let outbox = tempfile::tempdir().unwrap();
+    let server = TestServer::start_custom(
+        &[("GIRUST_SECRET_KEY", &"ab".repeat(32))],
+        &[
+            "--mail-outbox-dir",
+            outbox.path().join("o").to_str().unwrap(),
+        ],
+    )
+    .await;
+    let e = Env {
+        server,
+        c: reqwest::Client::new(),
+        outbox,
+    };
+    let (secret, _, _) = e.enrol("alice").await;
+    assert!(stored_secret(&e, "alice").starts_with("v1:"));
+    assert!(
+        !e.server.temp_dir.path().join("secret.key").exists(),
+        "no key file when the env key is used"
+    );
+    assert_eq!(
+        e.login_otp("alice", PASSWORD, Some(&code(&secret, 0)))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_environment_key_stops_the_server_from_starting() {
+    // start-up must refuse rather than fall back to some other key
+    let dir = tempfile::tempdir().unwrap();
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/girust");
+    let _ = TestServer::start().await; // makes sure the binary is built
+    assert!(
+        std::process::Command::new(&bin)
+            .args(["admin", "init", "--data-dir"])
+            .arg(dir.path())
+            .arg("--non-interactive")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let out = std::process::Command::new(&bin)
+        .args(["serve", "--port", "0", "--data-dir"])
+        .arg(dir.path())
+        .env("GIRUST_SECRET_KEY", "not-hex")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("GIRUST_SECRET_KEY"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
