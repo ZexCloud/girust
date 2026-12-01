@@ -74,7 +74,10 @@ impl Env {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             return vec![];
         };
-        let mut files: Vec<_> = rd.map(|e| e.unwrap().path()).collect();
+        let mut files: Vec<_> = rd
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "eml"))
+            .collect();
         files.sort();
         files.iter().map(|p| read_mail(p)).collect()
     }

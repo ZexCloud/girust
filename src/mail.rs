@@ -35,7 +35,8 @@ pub trait Mailer: Send + Sync {
     async fn send(&self, mail: Mail) -> Result<(), MailError>;
 }
 
-/// Writes each message to `<dir>/<unix-millis>-<sequence>-<random>.eml`.
+/// Writes each message to `<dir>/<unix-millis>-<sequence>-<random>.eml`. A file appears under
+/// that name only once it is complete.
 pub struct FileMailer {
     dir: PathBuf,
 }
@@ -85,7 +86,13 @@ impl Mailer for FileMailer {
                 use std::os::unix::fs::OpenOptionsExt;
                 opts.mode(0o600);
             }
-            opts.open(dir.join(name))?.write_all(text.as_bytes())
+            // written under a hidden name and renamed when complete, so whoever watches the
+            // directory (a delivery agent, a test) never sees a half-written message
+            let tmp = dir.join(format!(".{name}.part"));
+            let mut f = opts.open(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, dir.join(name))
         })
         .await
         .map_err(|e| MailError(e.to_string()))?
@@ -112,7 +119,8 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
-        assert_eq!(files.len(), 1);
+        assert_eq!(files.len(), 1, "no leftover partial files: {files:?}");
+        assert!(files[0].extension().is_some_and(|e| e == "eml"));
         let text = std::fs::read_to_string(&files[0]).unwrap();
         assert!(text.contains("To: a@example.org") && text.contains("token abc"));
         #[cfg(unix)]
@@ -136,5 +144,44 @@ mod tests {
             assert!(m.send(bad).await.is_err());
         }
         assert_eq!(std::fs::read_dir(d.path().join("out")).unwrap().count(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_watcher_never_sees_a_half_written_message() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("out");
+        let m = std::sync::Arc::new(FileMailer::new(&dir));
+        let body = "x".repeat(96 * 1024 * 1024);
+        let sender = {
+            let m = m.clone();
+            tokio::spawn(async move {
+                m.send(Mail {
+                    to: "a@example.org".into(),
+                    subject: "big".into(),
+                    body,
+                })
+                .await
+                .unwrap();
+            })
+        };
+        let mut seen = 0;
+        while !sender.is_finished() || seen == 0 {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    if e.path().extension().is_some_and(|x| x == "eml") {
+                        // length first: cheap enough to poll constantly
+                        let len = std::fs::metadata(e.path()).unwrap().len();
+                        assert!(
+                            len >= 96 * 1024 * 1024,
+                            "saw a partial message ({len} bytes)"
+                        );
+                        seen += 1;
+                    }
+                }
+            }
+            std::thread::yield_now();
+        }
+        sender.await.unwrap();
+        assert!(seen > 0);
     }
 }
