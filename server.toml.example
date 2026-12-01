@@ -21,6 +21,18 @@ data_dir = "./data"
 # start. Back it up with the database; without it those secrets cannot be recovered. To keep the key
 # elsewhere, set GIRUST_SECRET_KEY to 64 hex characters (for example `openssl rand -hex 32`).
 
+# Send email (address verification, password reset) through an SMTP server. Use this OR
+# mail_outbox_dir, not both. `girust admin test-mail --to you@example.org` checks the setup.
+# [smtp]
+# host = "smtp.example.org"
+# port = 587                      # default: 587 (starttls), 465 (tls), 25 (none)
+# tls = "starttls"                # "starttls" (refuses to go on without it), "tls", or "none"
+# username = "mailer"
+# password = "..."                # better: GIRUST_SMTP_PASSWORD in the environment
+# from = "girust <noreply@example.org>"
+# ca_file = "/etc/girust/mail-ca.pem"   # extra CA to trust, for a private mail server
+# timeout_secs = 30
+
 # mail_outbox_dir = "./data/outbox"
 
 # Every value below is the built-in default. Invalid values stop the server at start-up.

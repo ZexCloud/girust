@@ -37,6 +37,17 @@ pub enum AdminCommands {
         command: PermissionCommands,
     },
 
+    /// Send a test email with the configured delivery (SMTP or outbox) to check the setup
+    TestMail {
+        /// Address to send the test message to
+        #[arg(long)]
+        to: String,
+
+        /// Config file path (default: ./server.toml or /etc/girust/server.toml)
+        #[arg(long, short)]
+        config: Option<String>,
+    },
+
     /// Show server status information
     Info {
         /// Data directory for database and repositories

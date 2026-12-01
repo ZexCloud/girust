@@ -388,6 +388,9 @@ fn main() -> anyhow::Result<()> {
                     )?;
                 }
             },
+            AdminCommands::TestMail { to, config } => {
+                run_test_mail(config, to)?;
+            }
             AdminCommands::Info { data_dir, json } => {
                 run_info(data_dir, json)?;
             }
@@ -530,6 +533,45 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The configured way of sending email, if any.
+fn build_mailer(config: &ServerConfig) -> anyhow::Result<Option<Arc<dyn girust::mail::Mailer>>> {
+    if let Some(smtp) = &config.smtp {
+        let m = girust::mail::smtp::SmtpMailer::new(smtp).map_err(|e| anyhow::anyhow!(e))?;
+        info!(
+            "Outgoing email goes through SMTP at {}:{} ({:?})",
+            smtp.host,
+            smtp.port(),
+            smtp.tls
+        );
+        return Ok(Some(Arc::new(m)));
+    }
+    if let Some(dir) = &config.mail_outbox_dir {
+        info!("Outgoing email is written to {}", dir.display());
+        return Ok(Some(Arc::new(girust::mail::FileMailer::new(dir))));
+    }
+    Ok(None)
+}
+
+fn run_test_mail(config: Option<String>, to: String) -> anyhow::Result<()> {
+    let cfg = ServerConfig::load_with_overrides(
+        config.as_deref().map(std::path::Path::new),
+        ServerConfigOverrides::default(),
+    )?;
+    let mailer = build_mailer(&cfg)?
+        .context("no email delivery is configured (set [smtp] or mail_outbox_dir)")?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(mailer.send(girust::mail::Mail {
+            to: to.clone(),
+            subject: "girust test message".into(),
+            body: "If you can read this, girust can send email.".into(),
+        }))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("Test message sent to {to}");
+    Ok(())
+}
+
 #[tokio::main]
 async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
     let token_file = config.data_dir.join(".admin_token");
@@ -576,9 +618,8 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
         }
         state = state.with_secret_box(Arc::new(secrets));
     }
-    if let Some(dir) = &config.mail_outbox_dir {
-        info!("Outgoing email is written to {}", dir.display());
-        state = state.with_mailer(Arc::new(girust::mail::FileMailer::new(dir)));
+    if let Some(mailer) = build_mailer(&config)? {
+        state = state.with_mailer(mailer);
     }
     let state = Arc::new(state);
 

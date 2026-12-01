@@ -43,6 +43,10 @@ pub struct ServerConfig {
     /// email (verification, password reset) answer 503. There is no SMTP delivery yet.
     #[serde(default)]
     pub mail_outbox_dir: Option<PathBuf>,
+    /// Send email through an SMTP server (`[smtp]` table). Mutually exclusive with
+    /// `mail_outbox_dir`.
+    #[serde(default)]
+    pub smtp: Option<super::SmtpConfig>,
     /// Tunable limits (`[limits]` table). See [`super::Limits`].
     #[serde(default)]
     pub limits: super::Limits,
@@ -166,6 +170,16 @@ impl ServerConfig {
 
         // file values, then GIRUST_* environment variables on top, then validation
         config.limits = config.limits.resolve()?;
+        if let Some(smtp) = config.smtp.take() {
+            let env = std::env::var(super::smtp::PASSWORD_ENV).ok();
+            config.smtp = Some(
+                smtp.resolve(env.as_deref())
+                    .map_err(|e| anyhow::anyhow!(e))?,
+            );
+        }
+        if config.smtp.is_some() && config.mail_outbox_dir.is_some() {
+            anyhow::bail!("choose one way to send email: [smtp] or mail_outbox_dir, not both");
+        }
 
         Ok(config)
     }
@@ -182,6 +196,7 @@ impl Default for ServerConfig {
             ssh_host: None,
             trusted_proxies: Vec::new(),
             mail_outbox_dir: None,
+            smtp: None,
             limits: super::Limits::default(),
         }
     }

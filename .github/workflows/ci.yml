@@ -49,3 +49,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          # the action's default toolchain (1.85) is older than the crate's rust-version
+          rust-version: stable
