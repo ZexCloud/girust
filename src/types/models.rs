@@ -204,6 +204,20 @@ pub struct OneTimeToken {
     pub used_at: Option<DateTime<Utc>>,
 }
 
+/// A registered passkey (WebAuthn credential).
+#[derive(Debug, Clone)]
+pub struct PasskeyRecord {
+    pub id: String,
+    pub user_id: String,
+    /// base64url credential id; unique.
+    pub credential_id: String,
+    pub name: String,
+    /// The serialised credential (public key, counter, flags). No secret in it.
+    pub passkey_json: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
 /// A user's TOTP enrolment.
 #[derive(Debug, Clone)]
 pub struct TotpCredential {

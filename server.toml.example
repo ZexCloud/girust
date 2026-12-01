@@ -21,6 +21,11 @@ data_dir = "./data"
 # start. Back it up with the database; without it those secrets cannot be recovered. To keep the key
 # elsewhere, set GIRUST_SECRET_KEY to 64 hex characters (for example `openssl rand -hex 32`).
 
+# Passkeys (WebAuthn) need public_base_url to be the server's https address (http://localhost
+# works for development). The relying-party id is its host; to share passkeys across subdomains
+# set it to the parent domain.
+# webauthn_rp_id = "example.org"
+
 # Send email (address verification, password reset) through an SMTP server. Use this OR
 # mail_outbox_dir, not both. `girust admin test-mail --to you@example.org` checks the setup.
 # [smtp]

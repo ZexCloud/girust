@@ -88,6 +88,11 @@ impl TestServer {
             p
         });
 
+        // arguments may name the port the server is about to get, e.g. a public URL
+        let extra_args: Vec<String> = extra_args
+            .iter()
+            .map(|a| a.replace("{PORT}", &port.to_string()))
+            .collect();
         let server_process = Command::new(&binary)
             .args(["serve", "--data-dir"])
             .arg(data_dir)

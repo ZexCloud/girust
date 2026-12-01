@@ -7,6 +7,7 @@ pub mod dto;
 pub mod git;
 mod lfs;
 pub mod maintenance;
+pub mod passkeys;
 pub mod ratelimit;
 pub mod repo_files;
 pub mod response;

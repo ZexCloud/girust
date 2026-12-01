@@ -154,13 +154,13 @@ pub(crate) async fn verify_second_factor(
     }
 }
 
-fn client_key(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> ClientKey {
+pub(crate) fn client_key(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> ClientKey {
     ClientKey::from_ip(client_ip(peer, headers, &state.trusted_proxies))
 }
 
 /// Wrong passwords and codes on these endpoints count against the same per-address failure
 /// budget as logins, so a stolen session cannot be used to guess either.
-fn check_budget(state: &AppState, key: ClientKey) -> Result<(), ApiError> {
+pub(crate) fn check_budget(state: &AppState, key: ClientKey) -> Result<(), ApiError> {
     state
         .login_limits
         .failures
@@ -170,7 +170,7 @@ fn check_budget(state: &AppState, key: ClientKey) -> Result<(), ApiError> {
         })
 }
 
-async fn check_password(
+pub(crate) async fn check_password(
     state: &Arc<AppState>,
     user: &User,
     password: String,

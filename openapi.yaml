@@ -3802,6 +3802,126 @@ paths:
         '200': {description: "{recovery_codes: [...]}"}
         '403': {description: Wrong password or code}
         '409': {description: Two-factor is not enabled}
+  /api/v1/user/passkeys:
+    get:
+      tags: [accounts]
+      summary: List the signed-in user's passkeys.
+      description: Names and dates only; no credential material.
+      operationId: listPasskeys
+      security:
+        - bearerAuth: []
+      responses:
+        '200': {description: "[{id, name, created_at, last_used_at}]"}
+  /api/v1/user/passkeys/register/start:
+    post:
+      tags: [accounts]
+      summary: Start registering a passkey.
+      description: >
+        Needs the password. Returns `registration_id` and `options`, the WebAuthn creation options
+        for `navigator.credentials.create` (a discoverable credential with user verification is
+        requested). The challenge works once and expires after 5 minutes. 501 unless the server
+        has an https `public_base_url` (or http://localhost). While two-factor is on, a plain API
+        token gets 403 `session_required`.
+      operationId: startPasskeyRegistration
+      x-requires-session-when-two-factor-on: true
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: {type: string}
+                name: {type: string, maxLength: 60, description: 'Label, default "Passkey"'}
+      responses:
+        '200': {description: "{registration_id, options}"}
+        '403': {description: Wrong password, or a session is required}
+        '409': {description: The user already has 20 passkeys}
+        '501': {description: Passkeys are not configured}
+  /api/v1/user/passkeys/register/finish:
+    post:
+      tags: [accounts]
+      summary: Finish registering a passkey.
+      description: >
+        Send the authenticator's answer (the JSON form of the `PublicKeyCredential` from
+        `navigator.credentials.create`). Origin, relying-party id, challenge and user verification
+        are verified; the credential is stored. A challenge belongs to the user who started it and
+        is used up even if this call fails.
+      operationId: finishPasskeyRegistration
+      x-requires-session-when-two-factor-on: true
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [registration_id, credential]
+              properties:
+                registration_id: {type: string}
+                credential: {type: object}
+      responses:
+        '201': {description: "{id, name, created_at, last_used_at}"}
+        '400': {description: Invalid or expired registration, or the answer was not accepted}
+        '409': {description: That passkey is already registered}
+  /api/v1/user/passkeys/{id}:
+    delete:
+      tags: [accounts]
+      summary: Remove a passkey.
+      operationId: deletePasskey
+      x-requires-session-when-two-factor-on: true
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '204': {description: Removed}
+        '404': {description: No such passkey of yours}
+  /api/v1/auth/passkey/start:
+    post:
+      tags: [accounts]
+      summary: Start a passkey sign-in.
+      description: >
+        No login or username needed. Returns `authentication_id` and `options` for
+        `navigator.credentials.get` (no allow-list: the authenticator offers the user's discoverable
+        passkeys). The challenge works once and expires after 5 minutes.
+      operationId: startPasskeyLogin
+      security: []
+      responses:
+        '200': {description: "{authentication_id, options}"}
+        '429': {description: Too many attempts from this address}
+        '501': {description: Passkeys are not configured}
+        '503': {description: Too many sign-ins waiting}
+  /api/v1/auth/passkey/finish:
+    post:
+      tags: [accounts]
+      summary: Finish a passkey sign-in.
+      description: >
+        Send the authenticator's assertion. On success returns the same body as a password login.
+        User verification is required, so a passkey sign-in is multi-factor by itself and is not
+        asked for a two-factor code. Every failure (unknown or reused challenge, unknown
+        credential, wrong origin or signature, a user handle that is not the credential's owner, a
+        disabled account) gives the same 401.
+      operationId: finishPasskeyLogin
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [authentication_id, credential]
+              properties:
+                authentication_id: {type: string}
+                credential: {type: object}
+      responses:
+        '200': {description: Signed in (same body as password login)}
+        '401': {description: Passkey sign-in failed}
+        '429': {description: Too many failed attempts from this address}
   /api/v1/auth/login:
     post:
       tags: [accounts]

@@ -193,6 +193,19 @@ pub trait Store: Send + Sync {
     async fn replace_recovery_codes(&self, user_id: &str, recovery_hashes: &[String])
     -> Result<()>;
     async fn disable_totp(&self, user_id: &str) -> Result<bool>;
+    async fn create_passkey(&self, passkey: &PasskeyRecord) -> Result<()>;
+    async fn list_user_passkeys(&self, user_id: &str) -> Result<Vec<PasskeyRecord>>;
+    async fn get_passkey_by_credential_id(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<PasskeyRecord>>;
+    async fn update_passkey_credential(
+        &self,
+        id: &str,
+        passkey_json: &str,
+        used_at: &DateTime<Utc>,
+    ) -> Result<()>;
+    async fn delete_passkey(&self, user_id: &str, id: &str) -> Result<bool>;
     async fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
     async fn list_audit(
         &self,
@@ -576,6 +589,29 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn disable_totp(&self, user_id: &str) -> Result<bool> {
         blocking(|| BlockingStore::disable_totp(self, user_id))
+    }
+    async fn create_passkey(&self, passkey: &PasskeyRecord) -> Result<()> {
+        blocking(|| BlockingStore::create_passkey(self, passkey))
+    }
+    async fn list_user_passkeys(&self, user_id: &str) -> Result<Vec<PasskeyRecord>> {
+        blocking(|| BlockingStore::list_user_passkeys(self, user_id))
+    }
+    async fn get_passkey_by_credential_id(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<PasskeyRecord>> {
+        blocking(|| BlockingStore::get_passkey_by_credential_id(self, credential_id))
+    }
+    async fn update_passkey_credential(
+        &self,
+        id: &str,
+        passkey_json: &str,
+        used_at: &DateTime<Utc>,
+    ) -> Result<()> {
+        blocking(|| BlockingStore::update_passkey_credential(self, id, passkey_json, used_at))
+    }
+    async fn delete_passkey(&self, user_id: &str, id: &str) -> Result<bool> {
+        blocking(|| BlockingStore::delete_passkey(self, user_id, id))
     }
     async fn record_audit(&self, entry: &AuditEntry) -> Result<()> {
         blocking(|| BlockingStore::record_audit(self, entry))

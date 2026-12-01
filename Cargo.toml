@@ -2,7 +2,7 @@
 name = "girust"
 version = "0.0.2"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "A self-hostable Git forge written in Rust (early development; started from bantamhq/cutman)."
 license = "MIT"
 repository = "https://github.com/ZexCloud/girust"
@@ -67,6 +67,8 @@ serde-saphyr = "2"
 russh = "0.65.4"
 rand10 = { package = "rand", version = "0.10", features = ["thread_rng"] }
 lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
+webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
+webauthn-rs-proto = "0.6"
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["stream"] }
@@ -78,6 +80,7 @@ tokio = { version = "1", features = ["test-util", "macros"] }
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "ring", "pem"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
 
 # The profile that 'dist' will build with
 [profile.dist]

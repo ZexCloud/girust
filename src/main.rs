@@ -618,6 +618,18 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
         }
         state = state.with_secret_box(Arc::new(secrets));
     }
+    match &config.public_base_url {
+        Some(url) => {
+            match girust::server::passkeys::build_webauthn(url, config.webauthn_rp_id.as_deref()) {
+                Ok(wa) => {
+                    info!("Passkeys are enabled for {url}");
+                    state = state.with_webauthn(wa);
+                }
+                Err(e) => tracing::warn!("Passkeys are disabled: {e}"),
+            }
+        }
+        None => info!("Passkeys are disabled (set public_base_url to the server's https address)"),
+    }
     if let Some(mailer) = build_mailer(&config)? {
         state = state.with_mailer(mailer);
     }

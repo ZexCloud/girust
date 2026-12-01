@@ -223,6 +223,21 @@ pub trait BlockingStore: Send + Sync {
     /// Removes the credential and the recovery codes. True if there was a credential.
     fn disable_totp(&self, user_id: &str) -> Result<bool>;
 
+    // Passkeys
+    /// `AlreadyExists` if that credential id is registered already (by anyone).
+    fn create_passkey(&self, passkey: &PasskeyRecord) -> Result<()>;
+    fn list_user_passkeys(&self, user_id: &str) -> Result<Vec<PasskeyRecord>>;
+    fn get_passkey_by_credential_id(&self, credential_id: &str) -> Result<Option<PasskeyRecord>>;
+    /// Stores the credential after a sign-in (the signature counter moves) and notes the time.
+    fn update_passkey_credential(
+        &self,
+        id: &str,
+        passkey_json: &str,
+        used_at: &DateTime<Utc>,
+    ) -> Result<()>;
+    /// Removes one of the user's passkeys. False if the user has no such passkey.
+    fn delete_passkey(&self, user_id: &str, id: &str) -> Result<bool>;
+
     // Admin audit log
     fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
     /// Newest first. `before_id` pages backwards; `actor_name` filters.

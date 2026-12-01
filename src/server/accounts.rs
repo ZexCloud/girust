@@ -105,10 +105,10 @@ pub struct LoginRequest {
 }
 
 #[derive(Serialize)]
-struct LoginResponse {
-    token: String,
-    expires_at: chrono::DateTime<Utc>,
-    user: User,
+pub(crate) struct LoginResponse {
+    pub(crate) token: String,
+    pub(crate) expires_at: chrono::DateTime<Utc>,
+    pub(crate) user: User,
 }
 
 fn invalid_credentials() -> ApiError {
@@ -118,7 +118,7 @@ fn invalid_credentials() -> ApiError {
 }
 
 /// Mints an expiring API token for the user and records it as a login session.
-async fn issue_login_token(
+pub(crate) async fn issue_login_token(
     state: &Arc<AppState>,
     user: &User,
     user_agent: Option<String>,

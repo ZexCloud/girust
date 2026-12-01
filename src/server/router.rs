@@ -37,9 +37,20 @@ pub struct AppState {
     /// Seals secrets stored in the database (two-factor secrets). `AppState::new` starts with a
     /// throwaway in-memory key; the server binary installs the real one with `with_secret_box`.
     pub secrets: Arc<crate::auth::secretbox::SecretBox>,
+    /// WebAuthn relying party for passkeys. `None`: passkey endpoints answer 501.
+    pub webauthn: Option<Arc<webauthn_rs::prelude::Webauthn>>,
+    /// Passkey challenges that were sent and not yet answered.
+    pub ceremonies: Arc<super::passkeys::Ceremonies>,
 }
 
 impl AppState {
+    /// Enables passkeys with this relying party.
+    #[must_use]
+    pub fn with_webauthn(mut self, webauthn: webauthn_rs::prelude::Webauthn) -> Self {
+        self.webauthn = Some(Arc::new(webauthn));
+        self
+    }
+
     /// Sets the key used to seal stored secrets.
     #[must_use]
     pub fn with_secret_box(mut self, secrets: Arc<crate::auth::secretbox::SecretBox>) -> Self {
@@ -90,6 +101,8 @@ impl AppState {
             storage: Arc::default(),
             mailer: None,
             secrets: Arc::new(crate::auth::secretbox::SecretBox::ephemeral()),
+            webauthn: None,
+            ceremonies: Arc::default(),
         }
     }
 }
@@ -138,7 +151,8 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             super::accounts::public_router()
                 .merge(super::ssh_keys::router())
                 .merge(super::account_mail::router())
-                .merge(super::two_factor::router()),
+                .merge(super::two_factor::router())
+                .merge(super::passkeys::router()),
         )
         .nest("/api/v1", content_router())
         .nest("/git", git_router())

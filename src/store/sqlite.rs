@@ -133,6 +133,18 @@ fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
     })
 }
 
+fn row_to_passkey(row: &rusqlite::Row<'_>) -> rusqlite::Result<PasskeyRecord> {
+    Ok(PasskeyRecord {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        credential_id: row.get(2)?,
+        name: row.get(3)?,
+        passkey_json: row.get(4)?,
+        created_at: parse_datetime(&row.get::<_, String>(5)?),
+        last_used_at: row.get::<_, Option<String>>(6)?.map(|s| parse_datetime(&s)),
+    })
+}
+
 const SSH_KEY_COLUMNS: &str = "id, user_id, title, key_type, public_key, fingerprint_sha256, created_at, last_used_at, expires_at, scope_repo_id, scope_bits";
 
 fn row_to_ssh_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<SshKey> {
@@ -1909,6 +1921,68 @@ impl BlockingStore for SqliteStore {
         Ok(rows > 0)
     }
 
+    fn create_passkey(&self, p: &PasskeyRecord) -> Result<()> {
+        self.conn()
+            .execute(
+                "INSERT INTO passkeys (id, user_id, credential_id, name, passkey, created_at, last_used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    p.id,
+                    p.user_id,
+                    p.credential_id,
+                    p.name,
+                    p.passkey_json,
+                    format_datetime(&p.created_at),
+                    p.last_used_at.as_ref().map(format_datetime)
+                ],
+            )
+            .map_err(unique_to_exists)?;
+        Ok(())
+    }
+
+    fn list_user_passkeys(&self, user_id: &str) -> Result<Vec<PasskeyRecord>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, credential_id, name, passkey, created_at, last_used_at
+             FROM passkeys WHERE user_id = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = stmt.query_map(params![user_id], row_to_passkey)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    fn get_passkey_by_credential_id(&self, credential_id: &str) -> Result<Option<PasskeyRecord>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT id, user_id, credential_id, name, passkey, created_at, last_used_at
+                 FROM passkeys WHERE credential_id = ?1",
+                params![credential_id],
+                row_to_passkey,
+            )
+            .optional()?)
+    }
+
+    fn update_passkey_credential(
+        &self,
+        id: &str,
+        passkey_json: &str,
+        used_at: &DateTime<Utc>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE passkeys SET passkey = ?2, last_used_at = ?3 WHERE id = ?1",
+            params![id, passkey_json, format_datetime(used_at)],
+        )?;
+        Ok(())
+    }
+
+    fn delete_passkey(&self, user_id: &str, id: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2",
+            params![id, user_id],
+        )? > 0)
+    }
+
     fn record_audit(&self, e: &AuditEntry) -> Result<()> {
         self.conn().execute(
             "INSERT INTO audit_log (at, actor_user_id, actor_name, token_id, method, path, status, ip)
@@ -2728,6 +2802,62 @@ mod user_tests {
             .map(|h| h.join().unwrap())
             .sum();
         assert_eq!(wins, 1);
+    }
+
+    #[test]
+    fn passkeys_are_unique_per_credential_owned_by_one_user_and_die_with_the_account() {
+        let (_d, s) = store();
+        let (ns, p, u) = account("alice", "a@example.org");
+        s.create_user_account(&ns, &p, &u).unwrap();
+        let (ns2, p2, u2) = account("bob", "b@example.org");
+        s.create_user_account(&ns2, &p2, &u2).unwrap();
+        let now = Utc::now();
+        let rec = |id: &str, user: &str, cred: &str| PasskeyRecord {
+            id: id.into(),
+            user_id: user.into(),
+            credential_id: cred.into(),
+            name: format!("name-{id}"),
+            passkey_json: "{}".into(),
+            created_at: now,
+            last_used_at: None,
+        };
+        s.create_passkey(&rec("1", &u.id, "cred-a")).unwrap();
+        s.create_passkey(&rec("2", &u.id, "cred-b")).unwrap();
+        // a credential id is unique across all users
+        assert!(matches!(
+            s.create_passkey(&rec("3", &u2.id, "cred-a")),
+            Err(Error::AlreadyExists)
+        ));
+        assert_eq!(s.list_user_passkeys(&u.id).unwrap().len(), 2);
+        assert!(s.list_user_passkeys(&u2.id).unwrap().is_empty());
+
+        assert_eq!(
+            s.get_passkey_by_credential_id("cred-b")
+                .unwrap()
+                .unwrap()
+                .id,
+            "2"
+        );
+        assert!(s.get_passkey_by_credential_id("nope").unwrap().is_none());
+
+        s.update_passkey_credential("1", "{\"counter\":9}", &now)
+            .unwrap();
+        let got = s.get_passkey_by_credential_id("cred-a").unwrap().unwrap();
+        assert_eq!(got.passkey_json, "{\"counter\":9}");
+        assert!(got.last_used_at.is_some());
+
+        // only the owner can delete
+        assert!(!s.delete_passkey(&u2.id, "1").unwrap());
+        assert!(s.delete_passkey(&u.id, "1").unwrap());
+        assert!(!s.delete_passkey(&u.id, "1").unwrap());
+        assert_eq!(s.list_user_passkeys(&u.id).unwrap().len(), 1);
+
+        // and they go with the account
+        s.delete_user_login_tokens(&u.id, None).unwrap();
+        s.conn()
+            .execute("DELETE FROM users WHERE id = ?1", params![u.id])
+            .unwrap();
+        assert!(s.get_passkey_by_credential_id("cred-b").unwrap().is_none());
     }
 }
 

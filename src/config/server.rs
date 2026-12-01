@@ -43,6 +43,10 @@ pub struct ServerConfig {
     /// email (verification, password reset) answer 503. There is no SMTP delivery yet.
     #[serde(default)]
     pub mail_outbox_dir: Option<PathBuf>,
+    /// Relying-party id for passkeys when it should be a parent domain of `public_base_url`
+    /// (default: the host of `public_base_url`).
+    #[serde(default)]
+    pub webauthn_rp_id: Option<String>,
     /// Send email through an SMTP server (`[smtp]` table). Mutually exclusive with
     /// `mail_outbox_dir`.
     #[serde(default)]
@@ -197,6 +201,7 @@ impl Default for ServerConfig {
             trusted_proxies: Vec::new(),
             mail_outbox_dir: None,
             smtp: None,
+            webauthn_rp_id: None,
             limits: super::Limits::default(),
         }
     }
