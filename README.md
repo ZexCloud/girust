@@ -20,7 +20,7 @@ Third-party code and ideas used in the project are listed in [NOTICE](NOTICE).
 - Git over SSH (opt-in with `--ssh-port`): public-key auth against keys registered through the API, same permissions as HTTP
 - Git LFS
 - Namespaces (personal and shared), nestable folders, repo tags
-- User accounts with password login (argon2id), sessions, lockout, email verification and password reset (mail through SMTP with enforced TLS, or an outbox directory), TOTP two-factor login with recovery codes, passkeys (WebAuthn) for passwordless sign-in; API tokens (SHA-256 stored, optionally scoped to one repository) and allow/deny permission bits
+- User accounts with password login (argon2id), sessions, lockout, email verification and password reset (mail through SMTP with enforced TLS, or an outbox directory), TOTP two-factor login with recovery codes (optionally also for API tokens over HTTP), passkeys (WebAuthn) for passwordless sign-in; API tokens (SHA-256 stored, optionally scoped to one repository) and allow/deny permission bits
   at namespace and repository level
 - REST API with an [OpenAPI spec](openapi.yaml): repos, content (commits, trees, blobs, blame, diff,
   compare, archive, README, search, uploads)

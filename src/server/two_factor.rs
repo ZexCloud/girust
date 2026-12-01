@@ -18,7 +18,7 @@ use axum::{
     extract::{ConnectInfo, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -30,6 +30,7 @@ use crate::auth::secretbox::SecretBox;
 use crate::auth::totp;
 use crate::error::Error;
 use crate::server::AppState;
+use crate::server::account_mail::limit_public_attempt;
 use crate::server::accounts::{current_user, store_err};
 use crate::server::ratelimit::{ClientKey, client_ip};
 use crate::server::response::{ApiError, ApiResponse};
@@ -44,6 +45,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/user/2fa/enable", post(enable))
         .route("/user/2fa/disable", post(disable))
         .route("/user/2fa/recovery-codes", post(regenerate_recovery_codes))
+        .route("/user/2fa/token-policy", put(set_token_policy))
+        .route("/auth/token/unlock", post(unlock_token))
 }
 
 /// True if `input` looks like an app code (six digits) rather than a recovery code.
@@ -224,6 +227,7 @@ pub async fn status(
     Ok(Json(ApiResponse::success(json!({
         "enabled": cred.as_ref().is_some_and(|c| c.confirmed),
         "setup_pending": cred.as_ref().is_some_and(|c| !c.confirmed),
+        "token_protection": cred.as_ref().is_some_and(|c| c.confirmed && c.gate_tokens),
         "recovery_codes_remaining": remaining,
     }))))
 }
@@ -405,4 +409,141 @@ pub async fn regenerate_recovery_codes(
         .await
         .map_err(store_err("Failed to store recovery codes"))?;
     Ok(Json(ApiResponse::success(json!({"recovery_codes": codes}))))
+}
+
+// ---------------------------------------------------------------------------------------------
+// two-factor protection of API tokens (HTTP level)
+
+#[derive(Deserialize)]
+pub struct TokenPolicyRequest {
+    pub password: String,
+    /// An app code or a recovery code.
+    pub code: String,
+    pub require_otp_for_tokens: bool,
+}
+
+/// Switches protection of the user's API tokens on or off. While it is on, every API token of
+/// theirs that is not a login session is refused (REST, git, LFS and the content API) until it
+/// has been unlocked with a code, and stays unlocked for `token_unlock_minutes`. Needs a signed-in
+/// session, the password and a code, like the other changes to the two-factor setup.
+pub async fn set_token_policy(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<TokenPolicyRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    require_session_if_two_factor(&state, &auth).await?;
+    let user = current_user(&state, &auth).await?;
+    let key = client_key(&state, peer, &headers);
+    reauthenticate(
+        &state,
+        &user,
+        PasswordAndCode {
+            password: req.password,
+            code: req.code,
+        },
+        key,
+    )
+    .await?;
+    state
+        .store
+        .set_totp_token_policy(&user.id, req.require_otp_for_tokens)
+        .await
+        .map_err(store_err("Failed to change the token policy"))?;
+    Ok(Json(ApiResponse::success(json!({
+        "token_protection": req.require_otp_for_tokens,
+        "unlock_window_minutes": state.limits.token_unlock_minutes,
+    }))))
+}
+
+#[derive(Deserialize)]
+pub struct UnlockRequest {
+    /// An app code or a recovery code.
+    pub code: String,
+}
+
+/// Unlocks the API token that makes this request, for `token_unlock_minutes`.
+///
+/// The token is sent as usual (`Authorization`); it is checked without the token policy, since a
+/// locked token has to be able to present itself here. Wrong codes count like wrong codes at
+/// login: against the account lockout and the per-address failure budget.
+pub async fn unlock_token(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<UnlockRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    use crate::auth::{TokenValidationError, extract_token_from_header, validate_token_ungated};
+
+    let key = client_key(&state, peer, &headers);
+    check_budget(&state, key)?;
+    limit_public_attempt(&state, peer, &headers)?;
+
+    let raw = extract_token_from_header(
+        headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|h| h.to_str().ok()),
+    )
+    .map_err(|_| ApiError::unauthorized("Invalid token"))?
+    .ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
+    let validated = validate_token_ungated(&state, &raw)
+        .await
+        .map_err(|e| match e {
+            TokenValidationError::InternalError => ApiError::internal("Failed to check the token"),
+            _ => ApiError::unauthorized("Invalid token"),
+        })?;
+    let token = validated.token;
+    let principal_id = token.principal_id.clone().ok_or_else(|| {
+        ApiError::bad_request("This token belongs to no user and has no second factor")
+    })?;
+
+    let mut user = state
+        .store
+        .get_user_by_principal_id(&principal_id)
+        .await
+        .map_err(store_err("Failed to load user"))?
+        .filter(|u| u.is_active)
+        .ok_or_else(|| ApiError::unauthorized("Invalid token"))?;
+    let cred = state
+        .store
+        .get_totp(&user.id)
+        .await
+        .map_err(store_err("Failed to load two-factor settings"))?
+        .filter(|c| c.confirmed)
+        .ok_or_else(|| {
+            ApiError::conflict("Two-factor authentication is not on for this account")
+        })?;
+    if !cred.gate_tokens {
+        return Err(ApiError::conflict(
+            "Two-factor protection of API tokens is not switched on for this account",
+        ));
+    }
+    let gate = state
+        .store
+        .token_gate_state(&token.id, &principal_id)
+        .await
+        .map_err(store_err("Failed to check the token"))?;
+    if gate.is_some_and(|g| g.is_login_session) {
+        return Err(ApiError::conflict(
+            "A login session passed two-factor authentication when it was created and needs no unlock",
+        ));
+    }
+    let now = Utc::now();
+    if user.locked_until.is_some_and(|until| until > now) {
+        return Err(ApiError::unauthorized("Invalid credentials"));
+    }
+
+    if !verify_second_factor(&state, &user.id, &cred, &req.code).await? {
+        crate::server::accounts::record_login_failure(&state, &mut user, now).await?;
+        state.login_limits.failures.record(key, Instant::now());
+        return Err(ApiError::unauthorized("Invalid credentials"));
+    }
+    let until = now + chrono::Duration::minutes(state.limits.token_unlock_minutes);
+    state
+        .store
+        .unlock_token(&token.id, &until)
+        .await
+        .map_err(store_err("Failed to unlock the token"))?;
+    Ok(Json(ApiResponse::success(json!({"unlocked_until": until}))))
 }

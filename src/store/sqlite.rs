@@ -1813,7 +1813,7 @@ impl BlockingStore for SqliteStore {
         Ok(self
             .conn()
             .query_row(
-                "SELECT secret, confirmed_at IS NOT NULL, last_used_step
+                "SELECT secret, confirmed_at IS NOT NULL, last_used_step, gate_tokens
                  FROM totp_credentials WHERE user_id = ?1",
                 params![user_id],
                 |r| {
@@ -1821,10 +1821,54 @@ impl BlockingStore for SqliteStore {
                         secret: r.get(0)?,
                         confirmed: r.get(1)?,
                         last_used_step: r.get(2)?,
+                        gate_tokens: r.get(3)?,
                     })
                 },
             )
             .optional()?)
+    }
+
+    fn set_totp_token_policy(&self, user_id: &str, on: bool) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE totp_credentials SET gate_tokens = ?2
+             WHERE user_id = ?1 AND confirmed_at IS NOT NULL",
+            params![user_id, on],
+        )? > 0)
+    }
+
+    fn token_gate_state(
+        &self,
+        token_id: &str,
+        principal_id: &str,
+    ) -> Result<Option<TokenGateState>> {
+        // one query on the request path: nothing is returned for users without two-factor
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT t.gate_tokens,
+                        EXISTS (SELECT 1 FROM login_sessions s WHERE s.token_id = ?1),
+                        (SELECT verified_until FROM token_unlocks WHERE token_id = ?1)
+                 FROM totp_credentials t JOIN users u ON u.id = t.user_id
+                 WHERE u.principal_id = ?2 AND t.confirmed_at IS NOT NULL",
+                params![token_id, principal_id],
+                |r| {
+                    Ok(TokenGateState {
+                        required: r.get(0)?,
+                        is_login_session: r.get(1)?,
+                        unlocked_until: r.get::<_, Option<String>>(2)?.map(|s| parse_datetime(&s)),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn unlock_token(&self, token_id: &str, until: &DateTime<Utc>) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO token_unlocks (token_id, verified_until) VALUES (?1, ?2)
+             ON CONFLICT(token_id) DO UPDATE SET verified_until = excluded.verified_until",
+            params![token_id, format_datetime(until)],
+        )?;
+        Ok(())
     }
 
     fn confirm_totp(

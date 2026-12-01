@@ -12,6 +12,8 @@ pub enum TokenValidationError {
     InvalidToken,
     TokenExpired,
     AdminTokenNotAllowed,
+    /// The owner protects their API tokens with two-factor and this one is not unlocked.
+    SecondFactorRequired,
     InternalError,
 }
 
@@ -46,6 +48,24 @@ pub async fn validate_token(
     state: &Arc<AppState>,
     raw_token: &str,
     allow_admin: bool,
+) -> Result<ValidatedToken, TokenValidationError> {
+    validate_token_with(state, raw_token, allow_admin, true).await
+}
+
+/// Like [`validate_token`] but without the two-factor token policy. Only for the endpoint that
+/// *unlocks* a token: a locked token has to be able to present itself there.
+pub async fn validate_token_ungated(
+    state: &Arc<AppState>,
+    raw_token: &str,
+) -> Result<ValidatedToken, TokenValidationError> {
+    validate_token_with(state, raw_token, false, false).await
+}
+
+async fn validate_token_with(
+    state: &Arc<AppState>,
+    raw_token: &str,
+    allow_admin: bool,
+    apply_two_factor_policy: bool,
 ) -> Result<ValidatedToken, TokenValidationError> {
     let (lookup, _secret) =
         parse_token(raw_token).map_err(|_| TokenValidationError::InvalidToken)?;
@@ -83,6 +103,24 @@ pub async fn validate_token(
             .map_err(|_| TokenValidationError::InternalError)?,
         None => None,
     };
+
+    // Two-factor protection of API tokens: a user who switched it on has every token that is not a
+    // login session refused until it was unlocked with a code, for a limited time. This is the one
+    // place all of REST, git (and so LFS) and the content API validate tokens, so all are covered.
+    if apply_two_factor_policy && let Some(principal_id) = &token.principal_id {
+        let gate = state
+            .store
+            .token_gate_state(&token.id, principal_id)
+            .await
+            .map_err(|_| TokenValidationError::InternalError)?;
+        if let Some(g) = gate
+            && g.required
+            && !g.is_login_session
+            && g.unlocked_until.is_none_or(|until| until <= Utc::now())
+        {
+            return Err(TokenValidationError::SecondFactorRequired);
+        }
+    }
 
     if let Err(e) = state.store.update_token_last_used(&token.id).await {
         tracing::warn!("Failed to update token last_used_at: {e}");

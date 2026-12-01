@@ -226,6 +226,18 @@ pub struct TotpCredential {
     /// False while enrolment is pending.
     pub confirmed: bool,
     pub last_used_step: i64,
+    /// API tokens of this user must be unlocked with a code before they are accepted.
+    pub gate_tokens: bool,
+}
+
+/// What the request path needs to know to decide whether a token may be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenGateState {
+    /// The owner has two-factor on *and* switched on protection of tokens.
+    pub required: bool,
+    /// The token is a login session (which passed the second factor when it was created).
+    pub is_login_session: bool,
+    pub unlocked_until: Option<DateTime<Utc>>,
 }
 
 pub const PURPOSE_VERIFY_EMAIL: &str = "verify_email";

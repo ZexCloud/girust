@@ -8,7 +8,9 @@ pub mod totp;
 
 pub use helpers::{
     TokenValidationError, ValidatedToken, extract_basic_auth_token, extract_token_from_header,
-    validate_token,
+    validate_token, validate_token_ungated,
 };
-pub use middleware::{AdminToken, AuthToken, RequireAdmin, RequireAuth, RequirePrincipal};
+pub use middleware::{
+    AdminToken, AuthToken, RequireAdmin, RequireAuth, RequirePrincipal, TOKEN_LOCKED_MESSAGE,
+};
 pub use token::{TokenGenerator, parse_token};

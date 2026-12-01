@@ -25,6 +25,7 @@ pub enum OptionalAuthError {
     InvalidToken,
     TokenExpired,
     AdminTokenNotAllowed,
+    TokenLocked,
     InternalError,
 }
 
@@ -38,10 +39,14 @@ impl IntoResponse for OptionalAuthError {
                 StatusCode::FORBIDDEN,
                 "Admin token cannot be used for this operation",
             ),
+            Self::TokenLocked => (StatusCode::FORBIDDEN, crate::auth::TOKEN_LOCKED_MESSAGE),
             Self::InternalError => (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
         };
 
-        let body = json!({ "data": null, "error": message });
+        let mut body = json!({ "data": null, "error": message });
+        if message == crate::auth::TOKEN_LOCKED_MESSAGE {
+            body["code"] = json!("token_locked");
+        }
 
         let mut response = (status, Json(body)).into_response();
 
@@ -94,6 +99,7 @@ impl FromRequestParts<Arc<AppState>> for OptionalAuth {
                 TokenValidationError::AdminTokenNotAllowed => {
                     OptionalAuthError::AdminTokenNotAllowed
                 }
+                TokenValidationError::SecondFactorRequired => OptionalAuthError::TokenLocked,
                 TokenValidationError::InternalError => OptionalAuthError::InternalError,
             })?;
 

@@ -55,4 +55,5 @@ ssh_connections_per_minute = 120      # GIRUST_SSH_CONNECTIONS_PER_MINUTE: new S
 ssh_max_connections_per_client = 32   # GIRUST_SSH_MAX_CONNECTIONS_PER_CLIENT: simultaneous SSH connections per address
 ssh_auth_failures_per_window = 60     # GIRUST_SSH_AUTH_FAILURES_PER_WINDOW: rejected SSH authentications per address
 ssh_auth_timeout_secs = 60            # GIRUST_SSH_AUTH_TIMEOUT_SECS: close connections that have not authenticated
+token_unlock_minutes = 720            # GIRUST_TOKEN_UNLOCK_MINUTES: how long a token stays unlocked after its 2FA code (users who opt in)
 # db_pool_size = 4                    # GIRUST_DB_POOL_SIZE: unset = one per core, between 2 and 8

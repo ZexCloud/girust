@@ -39,6 +39,9 @@ pub struct Limits {
     /// A connection that has not authenticated within this many seconds is closed.
     /// (`GIRUST_SSH_AUTH_TIMEOUT_SECS`)
     pub ssh_auth_timeout_secs: u64,
+    /// How long an API token stays unlocked after its two-factor code was accepted, for users who
+    /// switched on two-factor protection of tokens, in minutes. (`GIRUST_TOKEN_UNLOCK_MINUTES`)
+    pub token_unlock_minutes: i64,
     /// Number of database connections. Unset = one per core, between 2 and 8. (`GIRUST_DB_POOL_SIZE`)
     pub db_pool_size: Option<usize>,
 }
@@ -59,6 +62,7 @@ impl Default for Limits {
             ssh_max_connections_per_client: 32,
             ssh_auth_failures_per_window: 60,
             ssh_auth_timeout_secs: 60,
+            token_unlock_minutes: 720,
             db_pool_size: None,
         }
     }
@@ -119,6 +123,7 @@ impl Limits {
             self.ssh_auth_failures_per_window
         );
         set!("GIRUST_SSH_AUTH_TIMEOUT_SECS", self.ssh_auth_timeout_secs);
+        set!("GIRUST_TOKEN_UNLOCK_MINUTES", self.token_unlock_minutes);
         if let Some(v) = get("GIRUST_DB_POOL_SIZE") {
             self.db_pool_size = Some(parse_var("GIRUST_DB_POOL_SIZE", &v)?);
         }
@@ -194,6 +199,12 @@ impl Limits {
             1_000_000,
         )?;
         within("ssh_auth_timeout_secs", self.ssh_auth_timeout_secs, 1, 3600)?;
+        within(
+            "token_unlock_minutes",
+            self.token_unlock_minutes,
+            1,
+            7 * 24 * 60,
+        )?;
         if let Some(n) = self.db_pool_size {
             within("db_pool_size", n, 1, 64)?;
         }
@@ -238,6 +249,7 @@ mod tests {
         );
         assert_eq!(l.session_days, 30);
         assert_eq!(l.db_pool_size, None);
+        assert_eq!(l.token_unlock_minutes, 720);
     }
 
     #[test]
@@ -265,6 +277,7 @@ mod tests {
             "GIRUST_SSH_MAX_CONNECTIONS_PER_CLIENT",
             "GIRUST_SSH_AUTH_FAILURES_PER_WINDOW",
             "GIRUST_SSH_AUTH_TIMEOUT_SECS",
+            "GIRUST_TOKEN_UNLOCK_MINUTES",
             "GIRUST_DB_POOL_SIZE",
         ] {
             assert!(
@@ -328,6 +341,7 @@ mod tests {
             ("GIRUST_SSH_MAX_CONNECTIONS_PER_CLIENT", "12"),
             ("GIRUST_SSH_AUTH_FAILURES_PER_WINDOW", "13"),
             ("GIRUST_SSH_AUTH_TIMEOUT_SECS", "14"),
+            ("GIRUST_TOKEN_UNLOCK_MINUTES", "15"),
             ("GIRUST_DB_POOL_SIZE", "10"),
         ]))
         .unwrap();
@@ -347,6 +361,7 @@ mod tests {
                 ssh_max_connections_per_client: 12,
                 ssh_auth_failures_per_window: 13,
                 ssh_auth_timeout_secs: 14,
+                token_unlock_minutes: 15,
                 db_pool_size: Some(10),
             }
         );
@@ -395,6 +410,8 @@ mod tests {
             bad(|l| l.ssh_auth_failures_per_window = 0).contains("ssh_auth_failures_per_window")
         );
         assert!(bad(|l| l.ssh_auth_timeout_secs = 0).contains("ssh_auth_timeout_secs"));
+        assert!(bad(|l| l.token_unlock_minutes = 0).contains("token_unlock_minutes"));
+        assert!(bad(|l| l.token_unlock_minutes = 7 * 24 * 60 + 1).contains("token_unlock_minutes"));
         assert!(bad(|l| l.db_pool_size = Some(0)).contains("db_pool_size"));
         assert!(bad(|l| l.db_pool_size = Some(1000)).contains("db_pool_size"));
     }

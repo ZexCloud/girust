@@ -40,6 +40,8 @@ pub enum GitAuthError {
     InvalidCredentials,
     TokenExpired,
     AdminTokenNotAllowed,
+    /// The owner protects their API tokens with two-factor and this one is not unlocked.
+    TokenLocked,
     AuthRequired,
     NamespaceNotFound,
     RepoNotFound,
@@ -55,7 +57,10 @@ impl GitAuthError {
             Self::InvalidCredentials | Self::TokenExpired | Self::AuthRequired => {
                 StatusCode::UNAUTHORIZED
             }
-            Self::AdminTokenNotAllowed | Self::PermissionDenied => StatusCode::FORBIDDEN,
+            // 403, not 401: a 401 makes git forget the credential and ask again in a loop
+            Self::AdminTokenNotAllowed | Self::PermissionDenied | Self::TokenLocked => {
+                StatusCode::FORBIDDEN
+            }
             Self::NamespaceNotFound | Self::RepoNotFound => StatusCode::NOT_FOUND,
             Self::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
             Self::InvalidRepoName => StatusCode::BAD_REQUEST,
@@ -67,6 +72,9 @@ impl GitAuthError {
             Self::InvalidCredentials => "Invalid credentials",
             Self::TokenExpired => "Token expired",
             Self::AdminTokenNotAllowed => "Admin token cannot be used for git operations",
+            Self::TokenLocked => {
+                "Two-factor authentication is required for this token: unlock it with POST /api/v1/auth/token/unlock and a code"
+            }
             Self::AuthRequired => "Authentication required",
             Self::NamespaceNotFound => "Namespace not found",
             Self::RepoNotFound => "Repository not found",
@@ -112,6 +120,7 @@ pub async fn extract_git_auth(
             }
             TokenValidationError::TokenExpired => GitAuthError::TokenExpired,
             TokenValidationError::AdminTokenNotAllowed => GitAuthError::AdminTokenNotAllowed,
+            TokenValidationError::SecondFactorRequired => GitAuthError::TokenLocked,
             TokenValidationError::InternalError => GitAuthError::InternalError,
         })?;
 

@@ -1053,3 +1053,360 @@ async fn the_user_can_choose_to_keep_tokens_and_keys_but_other_sessions_always_e
         .await;
     assert!(session_required(st, &b));
 }
+
+// ---------------------------------------------------------------------------------------------
+// HTTP-level two-factor: API tokens must be unlocked with a code
+
+impl Env {
+    async fn set_policy(&self, session: &str, on: bool, code: &str) -> (StatusCode, Value) {
+        self.send(
+            reqwest::Method::PUT,
+            session,
+            "/api/v1/user/2fa/token-policy",
+            Some(json!({"password": PASSWORD, "code": code, "require_otp_for_tokens": on})),
+        )
+        .await
+    }
+
+    async fn unlock(&self, token: &str, code: &str) -> (StatusCode, Value) {
+        self.post(
+            Some(token),
+            "/api/v1/auth/token/unlock",
+            json!({"code": code}),
+        )
+        .await
+    }
+}
+
+fn git_ls_remote(e: &Env, token: &str, repo: &str) -> std::process::Output {
+    let host = e.server.base_url.trim_start_matches("http://");
+    std::process::Command::new("git")
+        .args([
+            "ls-remote",
+            &format!("http://x-token:{token}@{host}/git/alice/{repo}"),
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .unwrap()
+}
+
+/// Pushes one commit to alice/r with the given token (a repository has no files before that).
+fn seed_push(e: &Env, token: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    };
+    run(&["init", "-q", "-b", "main"]);
+    std::fs::write(dir.path().join("README.md"), "hello\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "init"]);
+    let host = e.server.base_url.trim_start_matches("http://");
+    run(&[
+        "push",
+        "-q",
+        &format!("http://x-token:{token}@{host}/git/alice/r"),
+        "main",
+    ]);
+}
+
+fn locked(st: StatusCode, b: &Value) -> bool {
+    st == StatusCode::FORBIDDEN && b["code"] == "token_locked"
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protected_token_is_refused_everywhere_over_http_until_it_is_unlocked() {
+    let e = Env::with_mail().await;
+    let (secret, recovery, session) = e.enrol("alice").await;
+    // "r" is private, so git has to present the token (git only sends credentials after a 401,
+    // so a public repository would be read anonymously and prove nothing); "pub" is public, to
+    // show that a locked token is refused by the content API even there
+    e.send(
+        reqwest::Method::POST,
+        &session,
+        "/api/v1/repos",
+        Some(json!({"name": "r", "public": false})),
+    )
+    .await;
+    let (_, repo) = e
+        .send(
+            reqwest::Method::POST,
+            &session,
+            "/api/v1/repos",
+            Some(json!({"name": "pub", "public": true})),
+        )
+        .await;
+    let repo_id = repo["data"]["id"].as_str().unwrap().to_string();
+    seed_push(&e, &session);
+    let pat = e.api_token(&e.principal_id(&session).await).await;
+    let other = e.api_token(&e.principal_id(&session).await).await;
+
+    // before the policy is on, the token works as before
+    assert_eq!(
+        e.send(reqwest::Method::GET, &pat, "/api/v1/user", None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert!(git_ls_remote(&e, &pat, "r").status.success());
+
+    // switching it on needs a session, the password and a code
+    let (st, b) = e.set_policy(&pat, true, &code(&secret, 0)).await;
+    assert!(
+        session_required(st, &b),
+        "a token cannot change the policy: {st} {b}"
+    );
+    assert_eq!(
+        e.set_policy(&session, true, "000000").await.0,
+        StatusCode::FORBIDDEN,
+        "wrong code"
+    );
+    let (st, b) = e.send(reqwest::Method::PUT, &session, "/api/v1/user/2fa/token-policy", Some(json!({"password": "nope nope nope", "code": code(&secret, 0), "require_otp_for_tokens": true}))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    let (st, b) = e.set_policy(&session, true, &code(&secret, 0)).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["data"]["unlock_window_minutes"], 720);
+
+    // now the token is locked on REST, git over HTTP (a real client), LFS and the content API,
+    // even for a public repository
+    let (st, b) = e
+        .send(reqwest::Method::GET, &pat, "/api/v1/user", None)
+        .await;
+    assert!(locked(st, &b), "{st} {b}");
+    assert!(
+        b["error"]
+            .as_str()
+            .unwrap()
+            .contains("/api/v1/auth/token/unlock")
+    );
+    let (st, b) = e
+        .send(reqwest::Method::GET, &pat, "/api/v1/repos", None)
+        .await;
+    assert!(locked(st, &b));
+    let (st, b) = e
+        .send(
+            reqwest::Method::GET,
+            &pat,
+            &format!("/api/v1/repos/{repo_id}/readme"),
+            None,
+        )
+        .await;
+    assert!(locked(st, &b), "content API: {st} {b}");
+    let out = git_ls_remote(&e, &pat, "r");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("403"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let host = e.server.base_url.trim_start_matches("http://");
+    let lfs =
+        e.c.post(format!(
+            "http://{host}/git/alice/r.git/info/lfs/objects/batch"
+        ))
+        .basic_auth("x-token", Some(&pat))
+        .header("Content-Type", "application/vnd.git-lfs+json")
+        .body(r#"{"operation":"download","objects":[]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lfs.status(), StatusCode::FORBIDDEN, "LFS");
+
+    // the session that passed the second factor is not affected, nor is anonymous access
+    assert_eq!(
+        e.send(reqwest::Method::GET, &session, "/api/v1/user", None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_ne!(
+        e.c.get(e.url(&format!("/api/v1/repos/{repo_id}/readme")))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN,
+        "anonymous access to a public repository is unaffected"
+    );
+
+    // unlocking: wrong code first (the token stays locked), then a recovery code
+    let (st, _) = e.unlock(&pat, "000000").await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert!(locked_status(&e, &pat).await);
+    let (st, b) = e.unlock(&pat, &recovery[0]).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert!(b["data"]["unlocked_until"].is_string());
+    assert_eq!(
+        e.send(reqwest::Method::GET, &pat, "/api/v1/user", None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert!(
+        git_ls_remote(&e, &pat, "r").status.success(),
+        "git works once unlocked"
+    );
+    // unlocking is per token
+    assert!(
+        locked_status(&e, &other).await,
+        "another token stays locked"
+    );
+    // a spent recovery code cannot unlock a second token
+    assert_eq!(
+        e.unlock(&other, &recovery[0]).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(e.unlock(&other, &code(&secret, 1)).await.0, StatusCode::OK);
+
+    // no unlocking of things that do not need it
+    assert_eq!(
+        e.unlock(&session, &recovery[1]).await.0,
+        StatusCode::CONFLICT,
+        "a session needs no unlock"
+    );
+    assert_eq!(
+        e.post(
+            Some(&e.server.admin_token),
+            "/api/v1/auth/token/unlock",
+            json!({"code": "123456"})
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED,
+        "the bootstrap admin token has no second factor and is refused here"
+    );
+    assert_eq!(
+        e.post(None, "/api/v1/auth/token/unlock", json!({"code": "123456"}))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+async fn locked_status(e: &Env, tok: &str) -> bool {
+    let (st, b) = e
+        .send(reqwest::Method::GET, tok, "/api/v1/user", None)
+        .await;
+    locked(st, &b)
+}
+
+#[tokio::test]
+async fn the_unlock_expires_and_switching_the_policy_off_lifts_the_gate() {
+    let e = Env::with_mail().await;
+    let (secret, recovery, session) = e.enrol("alice").await;
+    let pat = e.api_token(&e.principal_id(&session).await).await;
+    assert_eq!(
+        e.set_policy(&session, true, &code(&secret, 0)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(e.unlock(&pat, &recovery[0]).await.0, StatusCode::OK);
+    assert!(!locked_status(&e, &pat).await);
+
+    // the window passes (the stored time is moved into the past)
+    db(&e)
+        .execute(
+            "UPDATE token_unlocks SET verified_until = '2000-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        locked_status(&e, &pat).await,
+        "an expired unlock no longer counts"
+    );
+    assert_eq!(
+        e.unlock(&pat, &recovery[1]).await.0,
+        StatusCode::OK,
+        "and it can be done again"
+    );
+    assert!(!locked_status(&e, &pat).await);
+
+    // policy off: no unlock needed any more, and unlocking says it is not on
+    assert_eq!(
+        e.set_policy(&session, false, &recovery[2]).await.0,
+        StatusCode::OK
+    );
+    db(&e).execute("DELETE FROM token_unlocks", []).unwrap();
+    assert!(!locked_status(&e, &pat).await);
+    assert_eq!(e.unlock(&pat, &recovery[3]).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn disabling_two_factor_or_never_having_it_means_no_gate() {
+    let e = Env::with_mail().await;
+    // a user without two-factor is never gated, whatever else is going on
+    let bob = e.user("bob").await;
+    let bob_pat = e.api_token(&e.principal_id(&bob).await).await;
+    assert!(!locked_status(&e, &bob_pat).await);
+    assert_eq!(
+        e.set_policy(&bob, true, "123456").await.0,
+        StatusCode::CONFLICT,
+        "no two-factor to protect tokens with"
+    );
+
+    // the policy goes away with two-factor itself
+    let (secret, recovery, session) = e.enrol("alice").await;
+    let pat = e.api_token(&e.principal_id(&session).await).await;
+    assert_eq!(
+        e.set_policy(&session, true, &code(&secret, 0)).await.0,
+        StatusCode::OK
+    );
+    assert!(locked_status(&e, &pat).await);
+    let (st, _) = e
+        .send(
+            reqwest::Method::POST,
+            &session,
+            "/api/v1/user/2fa/disable",
+            Some(json!({"password": PASSWORD, "code": recovery[0]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert!(!locked_status(&e, &pat).await);
+    // an administrator can also lift it by resetting two-factor
+}
+
+#[tokio::test]
+async fn wrong_unlock_codes_count_towards_the_account_lockout() {
+    let outbox = tempfile::tempdir().unwrap();
+    let server = TestServer::start_custom(
+        &[
+            ("GIRUST_LOGIN_FAILURES_PER_WINDOW", "1000"),
+            ("GIRUST_LOGIN_ATTEMPTS_PER_MINUTE", "1000"),
+        ],
+        &[
+            "--mail-outbox-dir",
+            outbox.path().join("o").to_str().unwrap(),
+        ],
+    )
+    .await;
+    let e = Env {
+        server,
+        c: reqwest::Client::new(),
+        outbox,
+    };
+    let (secret, recovery, session) = e.enrol("alice").await;
+    let pat = e.api_token(&e.principal_id(&session).await).await;
+    assert_eq!(
+        e.set_policy(&session, true, &code(&secret, 0)).await.0,
+        StatusCode::OK
+    );
+    for _ in 0..10 {
+        e.unlock(&pat, "000000").await;
+    }
+    // locked out: the right code is refused too, and the token stays locked
+    let (st, b) = e.unlock(&pat, &recovery[0]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{b}");
+    assert!(locked_status(&e, &pat).await);
+}

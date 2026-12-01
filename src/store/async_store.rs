@@ -174,6 +174,13 @@ pub trait Store: Send + Sync {
         now: &DateTime<Utc>,
     ) -> Result<()>;
     async fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>>;
+    async fn set_totp_token_policy(&self, user_id: &str, on: bool) -> Result<bool>;
+    async fn token_gate_state(
+        &self,
+        token_id: &str,
+        principal_id: &str,
+    ) -> Result<Option<TokenGateState>>;
+    async fn unlock_token(&self, token_id: &str, until: &DateTime<Utc>) -> Result<()>;
     async fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()>;
     async fn confirm_totp(
         &self,
@@ -553,6 +560,19 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>> {
         blocking(|| BlockingStore::get_totp(self, user_id))
+    }
+    async fn set_totp_token_policy(&self, user_id: &str, on: bool) -> Result<bool> {
+        blocking(|| BlockingStore::set_totp_token_policy(self, user_id, on))
+    }
+    async fn token_gate_state(
+        &self,
+        token_id: &str,
+        principal_id: &str,
+    ) -> Result<Option<TokenGateState>> {
+        blocking(|| BlockingStore::token_gate_state(self, token_id, principal_id))
+    }
+    async fn unlock_token(&self, token_id: &str, until: &DateTime<Utc>) -> Result<()> {
+        blocking(|| BlockingStore::unlock_token(self, token_id, until))
     }
     async fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()> {
         blocking(|| BlockingStore::update_totp_secret(self, user_id, secret))

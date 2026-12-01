@@ -161,7 +161,7 @@ pub(crate) async fn issue_login_token(
 }
 
 /// Counts a failed login on the account, locking it once the configured number is reached.
-async fn record_login_failure(
+pub(crate) async fn record_login_failure(
     state: &Arc<AppState>,
     user: &mut User,
     now: chrono::DateTime<Utc>,

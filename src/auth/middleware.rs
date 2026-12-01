@@ -12,6 +12,9 @@ use super::helpers::{TokenValidationError, extract_token_from_header, validate_t
 use crate::server::AppState;
 use crate::types::{Principal, Token};
 
+/// Shown (with `code: token_locked`) when a token needs unlocking with a two-factor code.
+pub const TOKEN_LOCKED_MESSAGE: &str = "Two-factor authentication is required for this API token: unlock it with POST /api/v1/auth/token/unlock and a code";
+
 /// An authenticated token (admin or principal)
 pub struct AuthToken(pub Token);
 
@@ -47,6 +50,8 @@ pub enum AuthError {
     NotAdmin,
     NotPrincipal,
     ScopedTokenNotAllowed,
+    /// An API token that the owner protects with two-factor and has not unlocked.
+    TokenLocked,
     InternalError,
 }
 
@@ -66,12 +71,16 @@ impl IntoResponse for AuthError {
                 StatusCode::FORBIDDEN,
                 "Repo-scoped tokens can only be used for git and repository content",
             ),
+            AuthError::TokenLocked => (StatusCode::FORBIDDEN, TOKEN_LOCKED_MESSAGE),
             AuthError::InternalError => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
             }
         };
 
-        let body = json!({ "data": null, "error": message });
+        let mut body = json!({ "data": null, "error": message });
+        if message == TOKEN_LOCKED_MESSAGE {
+            body["code"] = json!("token_locked");
+        }
 
         let mut response = (status, Json(body)).into_response();
 
@@ -183,6 +192,7 @@ async fn extract_and_validate_token(
             TokenValidationError::InvalidToken => AuthError::InvalidToken,
             TokenValidationError::TokenExpired => AuthError::TokenExpired,
             TokenValidationError::AdminTokenNotAllowed => AuthError::NotAdmin, // unreachable since allow_admin=true
+            TokenValidationError::SecondFactorRequired => AuthError::TokenLocked,
             TokenValidationError::InternalError => AuthError::InternalError,
         })?;
 

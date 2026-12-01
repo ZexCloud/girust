@@ -197,6 +197,17 @@ pub trait BlockingStore: Send + Sync {
     /// already on: it has to be disabled first.
     fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &DateTime<Utc>) -> Result<()>;
     fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>>;
+    /// Switches protection of the user's API tokens on or off. False if two-factor is not on.
+    fn set_totp_token_policy(&self, user_id: &str, on: bool) -> Result<bool>;
+    /// The facts needed to decide whether `token_id` (owned by `principal_id`) may be used.
+    /// `None` if the owner has no confirmed two-factor, so nothing applies.
+    fn token_gate_state(
+        &self,
+        token_id: &str,
+        principal_id: &str,
+    ) -> Result<Option<TokenGateState>>;
+    /// Marks the token as unlocked until the given time.
+    fn unlock_token(&self, token_id: &str, until: &DateTime<Utc>) -> Result<()>;
     /// Replaces the stored secret (used to seal one that was stored in the clear).
     fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()>;
     /// Finishes enrolment: marks the credential confirmed with `step` as already used and stores

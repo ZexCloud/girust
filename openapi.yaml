@@ -3922,6 +3922,59 @@ paths:
         '200': {description: Signed in (same body as password login)}
         '401': {description: Passkey sign-in failed}
         '429': {description: Too many failed attempts from this address}
+  /api/v1/user/2fa/token-policy:
+    put:
+      tags: [accounts]
+      summary: Switch two-factor protection of API tokens on or off.
+      description: >
+        Needs a signed-in session, the password and an app or recovery code. While it is on, every
+        API token of the user that is not a login session is refused (403 `token_locked`, over
+        REST, git, LFS and the content API) until unlocked with `POST /auth/token/unlock`, and
+        stays unlocked for `unlock_window_minutes`. Off by default.
+      operationId: setTokenPolicy
+      x-requires-session-when-two-factor-on: true
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, code, require_otp_for_tokens]
+              properties:
+                password: {type: string}
+                code: {type: string}
+                require_otp_for_tokens: {type: boolean}
+      responses:
+        '200': {description: "{token_protection, unlock_window_minutes}"}
+        '403': {description: Wrong password or code, or a session is required}
+        '409': {description: Two-factor is not on}
+  /api/v1/auth/token/unlock:
+    post:
+      tags: [accounts]
+      summary: Unlock the API token making this request.
+      description: >
+        Send the locked token as usual and a code in the body. The token then works for
+        `unlock_window_minutes` (`GIRUST_TOKEN_UNLOCK_MINUTES`, default 720). Wrong codes count
+        against the account lockout. Login sessions need no unlock (409); admin tokens are refused.
+      operationId: unlockToken
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string, description: An app code or a recovery code}
+      responses:
+        '200': {description: "{unlocked_until}"}
+        '401': {description: Invalid token, or a wrong code (or the account is locked)}
+        '409': {description: Two-factor or token protection is not on, or the token is a login session}
+        '429': {description: Too many attempts from this address}
   /api/v1/auth/login:
     post:
       tags: [accounts]
