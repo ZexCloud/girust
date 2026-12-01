@@ -20,6 +20,7 @@ use std::path::PathBuf;
 pub mod smtp;
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mail {
@@ -65,7 +66,8 @@ impl Mailer for FileMailer {
             "To: {}\nSubject: {}\nDate: {}\n\n{}\n",
             header_safe(&mail.to)?,
             header_safe(&mail.subject)?,
-            chrono::Utc::now().to_rfc2822(),
+            jiff::fmt::rfc2822::to_string(&Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC))
+                .unwrap_or_default(),
             mail.body
         );
         // time, then a sequence number, so files sort in the order the mails were sent even
@@ -73,7 +75,7 @@ impl Mailer for FileMailer {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let name = format!(
             "{}-{:08}-{}.eml",
-            chrono::Utc::now().timestamp_millis(),
+            Timestamp::now().as_millisecond(),
             SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             uuid::Uuid::new_v4().simple()
         );

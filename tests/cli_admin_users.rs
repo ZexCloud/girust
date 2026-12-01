@@ -6,6 +6,7 @@ use std::process::{Command, Output};
 use common::mail_env::{Env, PASSWORD};
 use data_encoding::BASE32_NOPAD;
 use girust::auth::totp::{hotp, step_at};
+use jiff::Timestamp;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -146,11 +147,7 @@ async fn reset_two_factor_lets_a_user_who_lost_their_device_back_in() {
         .unwrap();
     let code = format!(
         "{:06}",
-        hotp(
-            &key,
-            (step_at(chrono::Utc::now().timestamp()) - 1) as u64,
-            6
-        )
+        hotp(&key, (step_at(Timestamp::now().as_second()) - 1) as u64, 6)
     );
     let (st, _) = e
         .post(

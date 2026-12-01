@@ -9,9 +9,9 @@ use std::path::Path;
 
 use assert_cmd::Command;
 use assert_fs::TempDir;
-use chrono::Utc;
 use girust::store::{BlockingStore, SqliteStore};
 use girust::types::Repo;
+use jiff::Timestamp;
 use predicates::prelude::*;
 use serde_json::Value;
 use uuid::Uuid;
@@ -252,7 +252,7 @@ fn open_store(ctx: &TestContext) -> SqliteStore {
 }
 
 fn create_repo(ctx: &TestContext, namespace_id: &str, name: &str) -> String {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let repo = Repo {
         id: Uuid::new_v4().to_string(),
         namespace_id: namespace_id.to_string(),

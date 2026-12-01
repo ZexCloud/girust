@@ -18,7 +18,7 @@ use axum::{
     routing::post,
 };
 use base64::Engine;
-use chrono::{Duration, Utc};
+use jiff::Timestamp;
 use rand::RngCore;
 use serde::Deserialize;
 use serde_json::json;
@@ -66,7 +66,7 @@ pub async fn issue_and_mail(
     state: &Arc<AppState>,
     user: &User,
     purpose: &str,
-    ttl: Duration,
+    ttl: jiff::SignedDuration,
     subject: &str,
     body: impl FnOnce(&str) -> String,
 ) -> Result<(), ApiError> {
@@ -76,7 +76,7 @@ pub async fn issue_and_mail(
         ));
     };
     let (raw, hash) = new_secret();
-    let now = Utc::now();
+    let now = Timestamp::now();
     let token = OneTimeToken {
         id: Uuid::new_v4().to_string(),
         user_id: user.id.clone(),
@@ -158,7 +158,7 @@ pub async fn request_verification(
         &state,
         &user,
         PURPOSE_VERIFY_EMAIL,
-        Duration::hours(VERIFY_TTL_HOURS),
+        crate::time::hours(VERIFY_TTL_HOURS),
         "Confirm your email address",
         |token| {
             format!(
@@ -196,7 +196,7 @@ pub async fn confirm_verification(
         .consume_one_time_token(
             &hash_secret(req.token.trim()),
             PURPOSE_VERIFY_EMAIL,
-            &Utc::now(),
+            &Timestamp::now(),
         )
         .await
         .map_err(store_err("Failed to check the token"))?
@@ -214,7 +214,7 @@ pub async fn confirm_verification(
     }
     state
         .store
-        .set_email_verified(&user.id, &user.email, &Utc::now())
+        .set_email_verified(&user.id, &user.email, &Timestamp::now())
         .await
         .map_err(store_err("Failed to record verification"))?;
     Ok(Json(ApiResponse::success(json!({"verified": true}))))
@@ -260,7 +260,7 @@ pub async fn request_password_reset(
             &background,
             &user,
             PURPOSE_PASSWORD_RESET,
-            Duration::minutes(RESET_TTL_MINUTES),
+            crate::time::minutes(RESET_TTL_MINUTES),
             "Reset your password",
             |token| {
                 format!(
@@ -302,7 +302,7 @@ pub async fn reset_password(
         .consume_one_time_token(
             &hash_secret(req.token.trim()),
             PURPOSE_PASSWORD_RESET,
-            &Utc::now(),
+            &Timestamp::now(),
         )
         .await
         .map_err(store_err("Failed to check the token"))?
@@ -340,7 +340,7 @@ pub async fn reset_password(
     // receiving the mail proves the mailbox
     if let Err(e) = state
         .store
-        .set_email_verified(&user.id, &user.email, &Utc::now())
+        .set_email_verified(&user.id, &user.email, &Timestamp::now())
         .await
     {
         tracing::warn!("could not record verification after reset: {e}");

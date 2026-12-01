@@ -2,8 +2,8 @@ use std::fs;
 use std::sync::Arc;
 
 use anyhow::{Context as _, bail};
-use chrono::Utc;
 use clap::{Parser, Subcommand};
+use jiff::Timestamp;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
@@ -38,7 +38,7 @@ fn create_token(
         token_lookup: lookup,
         is_admin,
         principal_id,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         expires_at: None,
         last_used_at: None,
         scope_repo_id: None,
@@ -221,7 +221,7 @@ fn create_default_principal_prompt(
         })
         .prompt()?;
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let namespace_id = Uuid::new_v4().to_string();
     let principal_id = Uuid::new_v4().to_string();
 

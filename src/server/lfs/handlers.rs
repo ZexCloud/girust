@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
+use jiff::Timestamp;
 use tokio_util::io::ReaderStream;
 use tracing::warn;
 
@@ -553,7 +553,7 @@ pub async fn upload(
         repo_id: ctx.repo.id.clone(),
         oid: params.oid.clone(),
         size: expected_size,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
 
     if let Err(e) = state.store.create_lfs_object(&lfs_object).await {

@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::auth::RequirePrincipal;
@@ -132,7 +132,7 @@ pub async fn create_repo(
         return Err(ApiError::conflict("Repository already exists"));
     }
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let repo = Repo {
         id: Uuid::new_v4().to_string(),
         namespace_id: ns_id,

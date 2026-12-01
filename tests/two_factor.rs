@@ -5,13 +5,14 @@ use common::TestServer;
 use common::mail_env::{Env, PASSWORD, token_in};
 use data_encoding::BASE32_NOPAD;
 use girust::auth::totp::{hotp, step_at};
+use jiff::Timestamp;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 /// The app code for `step_offset` steps from now (the server accepts -1..=+1).
 fn code(secret: &str, step_offset: i64) -> String {
     let key = BASE32_NOPAD.decode(secret.as_bytes()).unwrap();
-    let step = step_at(chrono::Utc::now().timestamp()) + step_offset;
+    let step = step_at(Timestamp::now().as_second()) + step_offset;
     format!("{:06}", hotp(&key, step as u64, 6))
 }
 

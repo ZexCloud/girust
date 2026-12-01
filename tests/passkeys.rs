@@ -8,6 +8,7 @@ mod common;
 
 use common::TestServer;
 use common::mail_env::{Env, PASSWORD};
+use jiff::Timestamp;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use webauthn_authenticator_rs::AuthenticatorBackend;
@@ -445,7 +446,7 @@ async fn passkey_sign_in_counts_as_two_factor_and_leaves_password_login_alone() 
     let key = data_encoding::BASE32_NOPAD
         .decode(secret.as_bytes())
         .unwrap();
-    let step = girust::auth::totp::step_at(chrono::Utc::now().timestamp()) - 1;
+    let step = girust::auth::totp::step_at(Timestamp::now().as_second()) - 1;
     let code = format!("{:06}", girust::auth::totp::hotp(&key, step as u64, 6));
     let (st, _) = e
         .post(
@@ -503,7 +504,7 @@ async fn an_api_token_cannot_add_a_passkey_while_two_factor_is_on_and_passkeys_c
     let key = data_encoding::BASE32_NOPAD
         .decode(setup["data"]["secret"].as_str().unwrap().as_bytes())
         .unwrap();
-    let step = girust::auth::totp::step_at(chrono::Utc::now().timestamp()) - 1;
+    let step = girust::auth::totp::step_at(Timestamp::now().as_second()) - 1;
     let code = format!("{:06}", girust::auth::totp::hotp(&key, step as u64, 6));
     e.post(
         Some(&session),

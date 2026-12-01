@@ -13,7 +13,7 @@ pub use async_store::{Store, blocking};
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteStore;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::error::Result;
 use crate::types::*;
@@ -185,17 +185,17 @@ pub trait BlockingStore: Send + Sync {
         &self,
         token_hash: &str,
         purpose: &str,
-        now: &DateTime<Utc>,
+        now: &Timestamp,
     ) -> Result<Option<OneTimeToken>>;
     fn delete_one_time_tokens(&self, user_id: &str, purpose: &str) -> Result<usize>;
-    fn purge_expired_one_time_tokens(&self, now: &DateTime<Utc>) -> Result<usize>;
+    fn purge_expired_one_time_tokens(&self, now: &Timestamp) -> Result<usize>;
     /// Records that `email` belongs to the user. Only counts while it is still their address.
-    fn set_email_verified(&self, user_id: &str, email: &str, at: &DateTime<Utc>) -> Result<()>;
+    fn set_email_verified(&self, user_id: &str, email: &str, at: &Timestamp) -> Result<()>;
 
     // Two-factor authentication
     /// Starts (or restarts) enrolment with a fresh secret. `AlreadyExists` if two-factor is
     /// already on: it has to be disabled first.
-    fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &DateTime<Utc>) -> Result<()>;
+    fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &Timestamp) -> Result<()>;
     fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>>;
     /// Every stored two-factor secret as (user id, stored value), for re-sealing after a key
     /// rotation.
@@ -210,7 +210,7 @@ pub trait BlockingStore: Send + Sync {
         principal_id: &str,
     ) -> Result<Option<TokenGateState>>;
     /// Marks the token as unlocked until the given time.
-    fn unlock_token(&self, token_id: &str, until: &DateTime<Utc>) -> Result<()>;
+    fn unlock_token(&self, token_id: &str, until: &Timestamp) -> Result<()>;
     /// Replaces the stored secret (used to seal one that was stored in the clear).
     fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()>;
     /// Finishes enrolment: marks the credential confirmed with `step` as already used and stores
@@ -219,19 +219,14 @@ pub trait BlockingStore: Send + Sync {
         &self,
         user_id: &str,
         step: i64,
-        now: &DateTime<Utc>,
+        now: &Timestamp,
         recovery_hashes: &[String],
     ) -> Result<bool>;
     /// Records `step` as used if it is newer than the last one. Atomic: of two logins presenting
     /// the same code, only one gets true.
     fn use_totp_step(&self, user_id: &str, step: i64) -> Result<bool>;
     /// Spends a recovery code. Atomic, like `use_totp_step`.
-    fn use_recovery_code(
-        &self,
-        user_id: &str,
-        code_hash: &str,
-        now: &DateTime<Utc>,
-    ) -> Result<bool>;
+    fn use_recovery_code(&self, user_id: &str, code_hash: &str, now: &Timestamp) -> Result<bool>;
     fn count_recovery_codes(&self, user_id: &str) -> Result<i64>;
     fn replace_recovery_codes(&self, user_id: &str, recovery_hashes: &[String]) -> Result<()>;
     /// Removes the credential and the recovery codes. True if there was a credential.
@@ -247,14 +242,14 @@ pub trait BlockingStore: Send + Sync {
         &self,
         id: &str,
         passkey_json: &str,
-        used_at: &DateTime<Utc>,
+        used_at: &Timestamp,
     ) -> Result<()>;
     /// Removes one of the user's passkeys. False if the user has no such passkey.
     fn delete_passkey(&self, user_id: &str, id: &str) -> Result<bool>;
 
     // Admin audit log
     /// Deletes entries older than `before`. Returns how many.
-    fn purge_audit(&self, before: &DateTime<Utc>) -> Result<usize>;
+    fn purge_audit(&self, before: &Timestamp) -> Result<usize>;
     fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
     /// Newest first. `before_id` pages backwards; `actor_name` filters.
     fn list_audit(
@@ -276,7 +271,7 @@ pub trait BlockingStore: Send + Sync {
     fn delete_ssh_key(&self, id: &str) -> Result<bool>;
     fn update_ssh_key_last_used(&self, id: &str) -> Result<()>;
     /// Sets (or, with `None`, clears) a key's expiry. Returns `false` if the key does not exist.
-    fn update_ssh_key_expiry(&self, id: &str, expires_at: Option<DateTime<Utc>>) -> Result<bool>;
+    fn update_ssh_key_expiry(&self, id: &str, expires_at: Option<Timestamp>) -> Result<bool>;
 
     // Admin token check
     fn has_admin_token(&self) -> Result<bool>;

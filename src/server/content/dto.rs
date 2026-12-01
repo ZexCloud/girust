@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_BLOB_SIZE: i64 = 1_048_576;
@@ -33,7 +33,7 @@ pub struct CommitResponse {
 pub struct SignatureResponse {
     pub name: String,
     pub email: String,
-    pub date: DateTime<Utc>,
+    pub date: Timestamp,
 }
 
 #[derive(Debug, Serialize)]

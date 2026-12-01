@@ -115,7 +115,7 @@ pub async fn require_repo_permission(
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     use super::*;
     use crate::store::{SqliteStore, Store};
@@ -135,7 +135,7 @@ mod tests {
         Namespace {
             id: format!("ns-{name}"),
             name: name.to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             repo_limit: None,
             storage_limit_bytes: None,
             external_id: None,
@@ -152,8 +152,8 @@ mod tests {
             size_bytes: 0,
             folder_id: None,
             last_push_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -171,8 +171,8 @@ mod tests {
         let guest = Principal {
             id: "p-guest".into(),
             primary_namespace_id: guest_ns.id.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         store.create_principal(&guest).await.unwrap();
         let repo = repo_in(&owner_ns, "r", false);
@@ -197,8 +197,8 @@ mod tests {
                 repo_id: f.repo.id.clone(),
                 allow_bits: allow,
                 deny_bits: deny,
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
             })
             .await
             .unwrap();
@@ -211,8 +211,8 @@ mod tests {
                 namespace_id: f.org.id.clone(),
                 allow_bits: allow,
                 deny_bits: deny,
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
             })
             .await
             .unwrap();
@@ -270,8 +270,8 @@ mod tests {
                 repo_id: f.org_repo.id.clone(),
                 allow_bits: Permission::REPO_ADMIN,
                 deny_bits: Permission::default(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
             })
             .await
             .unwrap();

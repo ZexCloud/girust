@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use chrono::{TimeZone, Utc};
 use git2::{Commit, DiffOptions, ObjectType, Oid, Repository, Signature, Tree};
+use jiff::Timestamp;
 
 use crate::server::response::ApiError;
 
@@ -167,7 +167,7 @@ pub fn unknown_signature() -> SignatureResponse {
     SignatureResponse {
         name: String::new(),
         email: String::new(),
-        date: Utc.timestamp_opt(0, 0).single().unwrap_or_else(Utc::now),
+        date: Timestamp::from_second(0).unwrap_or_else(|_| Timestamp::now()),
     }
 }
 
@@ -175,7 +175,7 @@ pub fn unknown_signature() -> SignatureResponse {
 pub fn signature_to_response(sig: &Signature<'_>) -> SignatureResponse {
     let timestamp = sig.when();
     let secs = timestamp.seconds();
-    let date = Utc.timestamp_opt(secs, 0).single().unwrap_or_else(Utc::now);
+    let date = Timestamp::from_second(secs).unwrap_or_else(|_| Timestamp::now());
 
     SignatureResponse {
         name: sig.name().unwrap_or("").to_string(),

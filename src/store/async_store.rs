@@ -6,7 +6,7 @@
 //! runtime. A natively async backend implements `Store` directly instead.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use super::BlockingStore;
 use crate::error::Result;
@@ -157,22 +157,12 @@ pub trait Store: Send + Sync {
         &self,
         token_hash: &str,
         purpose: &str,
-        now: &DateTime<Utc>,
+        now: &Timestamp,
     ) -> Result<Option<OneTimeToken>>;
     async fn delete_one_time_tokens(&self, user_id: &str, purpose: &str) -> Result<usize>;
-    async fn purge_expired_one_time_tokens(&self, now: &DateTime<Utc>) -> Result<usize>;
-    async fn set_email_verified(
-        &self,
-        user_id: &str,
-        email: &str,
-        at: &DateTime<Utc>,
-    ) -> Result<()>;
-    async fn begin_totp_setup(
-        &self,
-        user_id: &str,
-        secret: &str,
-        now: &DateTime<Utc>,
-    ) -> Result<()>;
+    async fn purge_expired_one_time_tokens(&self, now: &Timestamp) -> Result<usize>;
+    async fn set_email_verified(&self, user_id: &str, email: &str, at: &Timestamp) -> Result<()>;
+    async fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &Timestamp) -> Result<()>;
     async fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>>;
     async fn list_totp_secrets(&self) -> Result<Vec<(String, String)>>;
     async fn set_totp_token_policy(&self, user_id: &str, on: bool) -> Result<bool>;
@@ -181,13 +171,13 @@ pub trait Store: Send + Sync {
         token_id: &str,
         principal_id: &str,
     ) -> Result<Option<TokenGateState>>;
-    async fn unlock_token(&self, token_id: &str, until: &DateTime<Utc>) -> Result<()>;
+    async fn unlock_token(&self, token_id: &str, until: &Timestamp) -> Result<()>;
     async fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()>;
     async fn confirm_totp(
         &self,
         user_id: &str,
         step: i64,
-        now: &DateTime<Utc>,
+        now: &Timestamp,
         recovery_hashes: &[String],
     ) -> Result<bool>;
     async fn use_totp_step(&self, user_id: &str, step: i64) -> Result<bool>;
@@ -195,7 +185,7 @@ pub trait Store: Send + Sync {
         &self,
         user_id: &str,
         code_hash: &str,
-        now: &DateTime<Utc>,
+        now: &Timestamp,
     ) -> Result<bool>;
     async fn count_recovery_codes(&self, user_id: &str) -> Result<i64>;
     async fn replace_recovery_codes(&self, user_id: &str, recovery_hashes: &[String])
@@ -211,10 +201,10 @@ pub trait Store: Send + Sync {
         &self,
         id: &str,
         passkey_json: &str,
-        used_at: &DateTime<Utc>,
+        used_at: &Timestamp,
     ) -> Result<()>;
     async fn delete_passkey(&self, user_id: &str, id: &str) -> Result<bool>;
-    async fn purge_audit(&self, before: &DateTime<Utc>) -> Result<usize>;
+    async fn purge_audit(&self, before: &Timestamp) -> Result<usize>;
     async fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
     async fn list_audit(
         &self,
@@ -230,11 +220,7 @@ pub trait Store: Send + Sync {
     async fn list_repo_ssh_keys(&self, repo_id: &str) -> Result<Vec<SshKey>>;
     async fn delete_ssh_key(&self, id: &str) -> Result<bool>;
     async fn update_ssh_key_last_used(&self, id: &str) -> Result<()>;
-    async fn update_ssh_key_expiry(
-        &self,
-        id: &str,
-        expires_at: Option<DateTime<Utc>>,
-    ) -> Result<bool>;
+    async fn update_ssh_key_expiry(&self, id: &str, expires_at: Option<Timestamp>) -> Result<bool>;
     async fn has_admin_token(&self) -> Result<bool>;
     async fn close(&self) -> Result<()>;
 }
@@ -534,30 +520,20 @@ impl<T: BlockingStore + Send + Sync> Store for T {
         &self,
         token_hash: &str,
         purpose: &str,
-        now: &DateTime<Utc>,
+        now: &Timestamp,
     ) -> Result<Option<OneTimeToken>> {
         blocking(|| BlockingStore::consume_one_time_token(self, token_hash, purpose, now))
     }
     async fn delete_one_time_tokens(&self, user_id: &str, purpose: &str) -> Result<usize> {
         blocking(|| BlockingStore::delete_one_time_tokens(self, user_id, purpose))
     }
-    async fn purge_expired_one_time_tokens(&self, now: &DateTime<Utc>) -> Result<usize> {
+    async fn purge_expired_one_time_tokens(&self, now: &Timestamp) -> Result<usize> {
         blocking(|| BlockingStore::purge_expired_one_time_tokens(self, now))
     }
-    async fn set_email_verified(
-        &self,
-        user_id: &str,
-        email: &str,
-        at: &DateTime<Utc>,
-    ) -> Result<()> {
+    async fn set_email_verified(&self, user_id: &str, email: &str, at: &Timestamp) -> Result<()> {
         blocking(|| BlockingStore::set_email_verified(self, user_id, email, at))
     }
-    async fn begin_totp_setup(
-        &self,
-        user_id: &str,
-        secret: &str,
-        now: &DateTime<Utc>,
-    ) -> Result<()> {
+    async fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &Timestamp) -> Result<()> {
         blocking(|| BlockingStore::begin_totp_setup(self, user_id, secret, now))
     }
     async fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>> {
@@ -576,7 +552,7 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     ) -> Result<Option<TokenGateState>> {
         blocking(|| BlockingStore::token_gate_state(self, token_id, principal_id))
     }
-    async fn unlock_token(&self, token_id: &str, until: &DateTime<Utc>) -> Result<()> {
+    async fn unlock_token(&self, token_id: &str, until: &Timestamp) -> Result<()> {
         blocking(|| BlockingStore::unlock_token(self, token_id, until))
     }
     async fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()> {
@@ -586,7 +562,7 @@ impl<T: BlockingStore + Send + Sync> Store for T {
         &self,
         user_id: &str,
         step: i64,
-        now: &DateTime<Utc>,
+        now: &Timestamp,
         recovery_hashes: &[String],
     ) -> Result<bool> {
         blocking(|| BlockingStore::confirm_totp(self, user_id, step, now, recovery_hashes))
@@ -598,7 +574,7 @@ impl<T: BlockingStore + Send + Sync> Store for T {
         &self,
         user_id: &str,
         code_hash: &str,
-        now: &DateTime<Utc>,
+        now: &Timestamp,
     ) -> Result<bool> {
         blocking(|| BlockingStore::use_recovery_code(self, user_id, code_hash, now))
     }
@@ -631,14 +607,14 @@ impl<T: BlockingStore + Send + Sync> Store for T {
         &self,
         id: &str,
         passkey_json: &str,
-        used_at: &DateTime<Utc>,
+        used_at: &Timestamp,
     ) -> Result<()> {
         blocking(|| BlockingStore::update_passkey_credential(self, id, passkey_json, used_at))
     }
     async fn delete_passkey(&self, user_id: &str, id: &str) -> Result<bool> {
         blocking(|| BlockingStore::delete_passkey(self, user_id, id))
     }
-    async fn purge_audit(&self, before: &DateTime<Utc>) -> Result<usize> {
+    async fn purge_audit(&self, before: &Timestamp) -> Result<usize> {
         blocking(|| BlockingStore::purge_audit(self, before))
     }
     async fn record_audit(&self, entry: &AuditEntry) -> Result<()> {
@@ -676,11 +652,7 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     async fn update_ssh_key_last_used(&self, id: &str) -> Result<()> {
         blocking(|| BlockingStore::update_ssh_key_last_used(self, id))
     }
-    async fn update_ssh_key_expiry(
-        &self,
-        id: &str,
-        expires_at: Option<DateTime<Utc>>,
-    ) -> Result<bool> {
+    async fn update_ssh_key_expiry(&self, id: &str, expires_at: Option<Timestamp>) -> Result<bool> {
         blocking(|| BlockingStore::update_ssh_key_expiry(self, id, expires_at))
     }
     async fn has_admin_token(&self) -> Result<bool> {

@@ -54,7 +54,7 @@ text = '''//! Async storage interface used by the server.
 //! runtime. A natively async backend implements `Store` directly instead.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use super::BlockingStore;
 use crate::error::Result;

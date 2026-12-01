@@ -41,4 +41,5 @@ pub mod mail;
 pub mod server;
 pub mod ssh;
 pub mod store;
+pub mod time;
 pub mod types;

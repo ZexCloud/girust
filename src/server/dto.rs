@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::types::Namespace;
+use jiff::Timestamp;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateNamespaceRequest {
@@ -64,11 +65,11 @@ pub struct TokenResponse {
     pub is_admin: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub principal_id: Option<String>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_used_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub namespace_grants: Vec<NamespaceGrantResponse>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

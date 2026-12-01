@@ -37,6 +37,7 @@ use crate::server::git::process::{
 };
 use crate::server::ratelimit::{ClientKey, RateLimiter};
 use crate::types::{Principal, SshKey};
+use jiff::Timestamp;
 
 pub use command::{ExecCommand, parse_exec_command};
 pub use hostkey::load_or_create_host_key;
@@ -275,7 +276,7 @@ async fn identify(
         .get_ssh_key_by_fingerprint(&fingerprint)
         .await
         .ok()??;
-    if record.is_expired_at(chrono::Utc::now()) {
+    if record.is_expired_at(Timestamp::now()) {
         return None;
     }
     let account = state.store.get_user(&record.user_id).await.ok()??;

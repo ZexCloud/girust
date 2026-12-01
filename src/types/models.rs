@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::Permission;
@@ -7,7 +7,7 @@ use super::Permission;
 pub struct Namespace {
     pub id: String,
     pub name: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo_limit: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -20,8 +20,8 @@ pub struct Namespace {
 pub struct Principal {
     pub id: String,
     pub primary_namespace_id: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,11 +34,11 @@ pub struct Token {
     pub is_admin: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub principal_id: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_used_at: Option<DateTime<Utc>>,
+    pub last_used_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope_repo_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,9 +75,9 @@ pub struct Repo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_push_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub last_push_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,7 +87,7 @@ pub struct Tag {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,8 +95,8 @@ pub struct Folder {
     pub id: i64,
     pub namespace_id: String,
     pub path: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl Folder {
@@ -120,8 +120,8 @@ pub struct NamespaceGrant {
     pub namespace_id: String,
     pub allow_bits: Permission,
     pub deny_bits: Permission,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,8 +130,8 @@ pub struct RepoGrant {
     pub repo_id: String,
     pub allow_bits: Permission,
     pub deny_bits: Permission,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,7 +139,7 @@ pub struct LfsObject {
     pub repo_id: String,
     pub oid: String,
     pub size: i64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,11 +170,11 @@ pub struct User {
     #[serde(skip)]
     pub failed_login_count: i64,
     #[serde(skip)]
-    pub locked_until: Option<DateTime<Utc>>,
+    pub locked_until: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_login_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub last_login_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 /// Marks an API token as the result of a password login.
@@ -186,7 +186,7 @@ pub struct LoginSession {
     pub ip: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// A single-use, expiring secret sent by email (the database keeps only its hash).
@@ -199,9 +199,9 @@ pub struct OneTimeToken {
     pub token_hash: String,
     /// The address the token was sent to.
     pub email: String,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub used_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub used_at: Option<Timestamp>,
 }
 
 /// A registered passkey (WebAuthn credential).
@@ -214,8 +214,8 @@ pub struct PasskeyRecord {
     pub name: String,
     /// The serialised credential (public key, counter, flags). No secret in it.
     pub passkey_json: String,
-    pub created_at: DateTime<Utc>,
-    pub last_used_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub last_used_at: Option<Timestamp>,
 }
 
 /// A user's TOTP enrolment.
@@ -237,7 +237,7 @@ pub struct TokenGateState {
     pub required: bool,
     /// The token is a login session (which passed the second factor when it was created).
     pub is_login_session: bool,
-    pub unlocked_until: Option<DateTime<Utc>>,
+    pub unlocked_until: Option<Timestamp>,
 }
 
 pub const PURPOSE_VERIFY_EMAIL: &str = "verify_email";
@@ -249,7 +249,7 @@ pub struct AuditEntry {
     /// Assigned by the store; ignored on insert.
     #[serde(default)]
     pub id: i64,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// `None` when the bootstrap admin token was used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor_user_id: Option<String>,
@@ -271,11 +271,11 @@ pub struct SshKey {
     pub key_type: String,
     pub public_key: String,
     pub fingerprint_sha256: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_used_at: Option<DateTime<Utc>>,
+    pub last_used_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<Timestamp>,
     /// Set for deploy keys: the only repository this key may touch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope_repo_id: Option<String>,
@@ -288,7 +288,7 @@ pub struct SshKey {
 impl SshKey {
     /// True if the key has an expiry and it has passed at `now`.
     #[must_use]
-    pub fn is_expired_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_expired_at(&self, now: Timestamp) -> bool {
         self.expires_at.is_some_and(|expiry| expiry <= now)
     }
 
@@ -323,7 +323,7 @@ mod ssh_key_scope_tests {
             key_type: "ssh-ed25519".into(),
             public_key: "ssh-ed25519 AAAA".into(),
             fingerprint_sha256: "SHA256:x".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             last_used_at: None,
             expires_at: None,
             scope_repo_id: scope_repo.map(String::from),
@@ -333,14 +333,14 @@ mod ssh_key_scope_tests {
 
     #[test]
     fn expiry_is_inclusive_and_absent_means_never() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut k = key(None, None);
         assert!(!k.is_expired_at(now), "no expiry never expires");
-        k.expires_at = Some(now + chrono::Duration::seconds(1));
+        k.expires_at = Some(now + crate::time::seconds(1));
         assert!(!k.is_expired_at(now));
         k.expires_at = Some(now);
         assert!(k.is_expired_at(now), "expires AT the instant, not after it");
-        k.expires_at = Some(now - chrono::Duration::days(1));
+        k.expires_at = Some(now - crate::time::days(1));
         assert!(k.is_expired_at(now));
     }
 

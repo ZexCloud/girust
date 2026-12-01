@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::Deserialize;
 use tracing::warn;
 use uuid::Uuid;
@@ -377,7 +377,7 @@ pub(crate) async fn create_repo_record(
     namespace_id: &str,
     repo_name: &str,
 ) -> Result<Repo, crate::error::Error> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let repo = Repo {
         id: Uuid::new_v4().to_string(),
         namespace_id: namespace_id.to_string(),

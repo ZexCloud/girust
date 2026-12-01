@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use super::{TokenGenerator, parse_token};
 use crate::server::AppState;
@@ -86,7 +86,7 @@ async fn validate_token_with(
     }
 
     if let Some(expires_at) = &token.expires_at
-        && expires_at < &Utc::now()
+        && expires_at < &Timestamp::now()
     {
         return Err(TokenValidationError::TokenExpired);
     }
@@ -116,7 +116,8 @@ async fn validate_token_with(
         if let Some(g) = gate
             && g.required
             && !g.is_login_session
-            && g.unlocked_until.is_none_or(|until| until <= Utc::now())
+            && g.unlocked_until
+                .is_none_or(|until| until <= Timestamp::now())
         {
             return Err(TokenValidationError::SecondFactorRequired);
         }

@@ -3,6 +3,7 @@ mod common;
 use std::process::Command;
 
 use base64::Engine;
+use jiff::Timestamp;
 use serde_json::Value;
 
 struct TestData {
@@ -135,7 +136,7 @@ async fn create_test_data(
     let commit_sha = create_test_git_content(data_dir, &principal_ns_id);
     let git_auth =
         base64::engine::general_purpose::STANDARD.encode(format!("x-token:{}", principal_token));
-    let test_suffix = chrono::Utc::now().timestamp().to_string();
+    let test_suffix = Timestamp::now().as_second().to_string();
 
     TestData {
         namespace_id,

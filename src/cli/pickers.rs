@@ -1,7 +1,7 @@
 use std::fmt;
 
-use chrono::{DateTime, Duration, Utc};
 use inquire::{InquireError, MultiSelect, Select};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::auth::TokenGenerator;
@@ -175,20 +175,20 @@ pub fn repos_to_displays(
 
 /// Format a datetime as relative time (e.g., "2 days ago")
 #[must_use]
-pub fn format_relative_time(dt: &DateTime<Utc>) -> String {
-    let now = Utc::now();
-    let diff = now.signed_duration_since(*dt);
+pub fn format_relative_time(dt: &Timestamp) -> String {
+    let now = Timestamp::now();
+    let diff = now.duration_since(*dt);
 
-    if diff.num_seconds() < 0 {
+    if diff.as_secs() < 0 {
         return "in the future".to_string();
     }
 
-    if diff.num_seconds() < 60 {
+    if diff.as_secs() < 60 {
         return "just now".to_string();
     }
 
-    if diff.num_minutes() < 60 {
-        let mins = diff.num_minutes();
+    if diff.as_mins() < 60 {
+        let mins = diff.as_mins();
         return if mins == 1 {
             "1 minute ago".to_string()
         } else {
@@ -196,8 +196,8 @@ pub fn format_relative_time(dt: &DateTime<Utc>) -> String {
         };
     }
 
-    if diff.num_hours() < 24 {
-        let hours = diff.num_hours();
+    if diff.as_hours() < 24 {
+        let hours = diff.as_hours();
         return if hours == 1 {
             "1 hour ago".to_string()
         } else {
@@ -205,8 +205,8 @@ pub fn format_relative_time(dt: &DateTime<Utc>) -> String {
         };
     }
 
-    if diff.num_days() < 30 {
-        let days = diff.num_days();
+    if diff.as_hours() / 24 < 30 {
+        let days = diff.as_hours() / 24;
         return if days == 1 {
             "1 day ago".to_string()
         } else {
@@ -214,8 +214,8 @@ pub fn format_relative_time(dt: &DateTime<Utc>) -> String {
         };
     }
 
-    if diff.num_days() < 365 {
-        let months = diff.num_days() / 30;
+    if (diff.as_hours() / 24) < 365 {
+        let months = (diff.as_hours() / 24) / 30;
         return if months == 1 {
             "1 month ago".to_string()
         } else {
@@ -223,7 +223,7 @@ pub fn format_relative_time(dt: &DateTime<Utc>) -> String {
         };
     }
 
-    let years = diff.num_days() / 365;
+    let years = (diff.as_hours() / 24) / 365;
     if years == 1 {
         "1 year ago".to_string()
     } else {
@@ -467,7 +467,7 @@ pub fn pick_permissions() -> anyhow::Result<Option<Permission>> {
 }
 
 /// Pick token expiration
-pub fn pick_expiration() -> anyhow::Result<Option<Option<Duration>>> {
+pub fn pick_expiration() -> anyhow::Result<Option<Option<jiff::SignedDuration>>> {
     let options = vec![
         ExpirationOption {
             label: "30 days",
@@ -493,7 +493,7 @@ pub fn pick_expiration() -> anyhow::Result<Option<Option<Duration>>> {
         .prompt();
 
     match selection {
-        Ok(opt) => Ok(Some(opt.days.map(Duration::days))),
+        Ok(opt) => Ok(Some(opt.days.map(crate::time::days))),
         Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -595,10 +595,10 @@ pub fn confirm_action(message: &str, yes: bool, non_interactive: bool) -> anyhow
 pub fn create_token_for_principal(
     generator: &TokenGenerator,
     principal_id: Option<String>,
-    expires_in: Option<Duration>,
+    expires_in: Option<jiff::SignedDuration>,
 ) -> anyhow::Result<(Token, String)> {
     let (raw_token, lookup, hash) = generator.generate()?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let token = Token {
         id: Uuid::new_v4().to_string(),
         token_hash: hash,

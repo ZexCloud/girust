@@ -1241,7 +1241,7 @@ impl Env {
 // key expiry
 
 fn in_secs(secs: i64) -> String {
-    (chrono::Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339()
+    (Timestamp::now() + girust::time::seconds(secs)).to_string()
 }
 
 #[tokio::test]
@@ -1327,7 +1327,7 @@ async fn an_expired_key_stops_working_and_extending_it_revives_it() {
         .client
         .patch(format!("{}/api/v1/user/keys/{key_id}", env.base()))
         .bearer_auth(&s.alice.token)
-        .json(&json!({"expires_at": (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339()}))
+        .json(&json!({"expires_at": (Timestamp::now() + girust::time::days(1)).to_string()}))
         .send()
         .await
         .unwrap();
@@ -1348,6 +1348,7 @@ async fn an_expired_key_stops_working_and_extending_it_revives_it() {
 // ---------------------------------------------------------------------------------------------
 // per-address limits
 
+use jiff::Timestamp;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 
@@ -1552,7 +1553,7 @@ async fn connections_that_never_authenticate_are_closed_but_authenticated_ones_a
 fn totp_code(secret: &str, step_offset: i64) -> String {
     use data_encoding::BASE32_NOPAD;
     let key = BASE32_NOPAD.decode(secret.as_bytes()).unwrap();
-    let step = girust::auth::totp::step_at(chrono::Utc::now().timestamp()) + step_offset;
+    let step = girust::auth::totp::step_at(Timestamp::now().as_second()) + step_offset;
     format!("{:06}", girust::auth::totp::hotp(&key, step as u64, 6))
 }
 

@@ -1,5 +1,5 @@
-use chrono::Utc;
 use inquire::{Confirm, Text};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::auth::TokenGenerator;
@@ -39,7 +39,7 @@ pub fn run_principal_add(
         anyhow::bail!("Namespace '{}' already exists", username);
     }
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let namespace_id = Uuid::new_v4().to_string();
     let principal_id = Uuid::new_v4().to_string();
 

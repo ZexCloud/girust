@@ -4,6 +4,7 @@ mod common;
 use std::process::Command;
 
 use common::TestServer;
+use jiff::Timestamp;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
@@ -730,7 +731,7 @@ async fn ssh_key_count_is_capped() {
 }
 
 fn in_days(days: i64) -> String {
-    (chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339()
+    (Timestamp::now() + girust::time::days(days)).to_string()
 }
 
 #[tokio::test]
@@ -753,7 +754,7 @@ async fn ssh_key_expiry_is_validated_shown_and_editable() {
 
     // rejected: in the past, absurdly far away, not a date
     for bad in [
-        json!((chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339()),
+        json!((Timestamp::now() - girust::time::days(1)).to_string()),
         json!(in_days(365 * 11)),
     ] {
         let r = add(alice.clone(), ED_PUB, bad.clone()).await;
@@ -835,7 +836,7 @@ async fn ssh_key_expiry_is_validated_shown_and_editable() {
         patch(
             alice.clone(),
             id.clone(),
-            json!({"expires_at": (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339()})
+            json!({"expires_at": (Timestamp::now() - girust::time::hours(1)).to_string()})
         )
         .await
         .status(),

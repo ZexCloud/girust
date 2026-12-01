@@ -23,7 +23,7 @@ pub struct AppState {
     /// Size/time limits for streamed git push and fetch requests (derived from `limits`).
     pub git_limits: super::git::process::GitLimits,
     /// Lifetime of a login token (derived from `limits.session_days`).
-    pub session_ttl: chrono::Duration,
+    pub session_ttl: jiff::SignedDuration,
     /// Rate limits for password logins (per client address).
     pub login_limits: super::ratelimit::LoginLimits,
     /// Largest Git LFS object accepted, in bytes, 0 = unlimited (derived from `limits`).
@@ -76,7 +76,7 @@ impl AppState {
     #[must_use]
     pub fn with_limits(mut self, limits: crate::config::Limits) -> Self {
         self.git_limits = super::git::process::GitLimits::from_limits(&limits);
-        self.session_ttl = chrono::Duration::days(limits.session_days);
+        self.session_ttl = crate::time::days(limits.session_days);
         self.lfs_max_object_bytes = limits.lfs_max_object_bytes;
         self.login_limits = super::ratelimit::LoginLimits::from_limits(&limits);
         self.limits = limits;
@@ -93,7 +93,7 @@ impl AppState {
             data_dir,
             public_base_url,
             git_limits: super::git::process::GitLimits::from_limits(&limits),
-            session_ttl: chrono::Duration::days(limits.session_days),
+            session_ttl: crate::time::days(limits.session_days),
             lfs_max_object_bytes: limits.lfs_max_object_bytes,
             login_limits: super::ratelimit::LoginLimits::from_limits(&limits),
             limits,

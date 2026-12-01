@@ -9,6 +9,7 @@ use common::mail_env::{Env, PASSWORD};
 use data_encoding::BASE32_NOPAD;
 use girust::auth::secretbox::SecretBox;
 use girust::auth::totp::{hotp, step_at};
+use jiff::Timestamp;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
@@ -18,7 +19,7 @@ fn code(secret: &str, offset: i64) -> String {
         "{:06}",
         hotp(
             &key,
-            (step_at(chrono::Utc::now().timestamp()) + offset) as u64,
+            (step_at(Timestamp::now().as_second()) + offset) as u64,
             6
         )
     )

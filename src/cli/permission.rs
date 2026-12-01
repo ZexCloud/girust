@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::store::BlockingStore;
 use crate::types::{NamespaceGrant, Permission, RepoGrant};
@@ -53,7 +53,7 @@ pub fn run_permission_grant(
         }
     };
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let grant = NamespaceGrant {
         principal_id: principal.id.clone(),
         namespace_id: namespace.id.clone(),
@@ -179,7 +179,7 @@ pub fn run_permission_repo_grant(
         }
     };
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let grant = RepoGrant {
         principal_id: principal.id.clone(),
         repo_id: repo.id.clone(),

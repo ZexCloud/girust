@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use chrono::{Duration, Utc};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::auth::{RequireAdmin, TokenGenerator};
@@ -39,7 +39,7 @@ pub async fn create_principal(
             let ns = Namespace {
                 id: Uuid::new_v4().to_string(),
                 name: req.namespace_name.clone(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 repo_limit: None,
                 storage_limit_bytes: None,
                 external_id: None,
@@ -66,7 +66,7 @@ pub async fn create_principal(
         ));
     }
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let principal = Principal {
         id: Uuid::new_v4().to_string(),
         primary_namespace_id: ns.id.clone(),
@@ -206,7 +206,7 @@ pub async fn create_principal_token(
 
     let expires_at = req
         .expires_in_seconds
-        .map(|s| Utc::now() + Duration::seconds(s));
+        .map(|s| Timestamp::now() + crate::time::seconds(s));
 
     let (scope_repo_id, scope) = resolve_token_scope(&state, &principal, &req).await?;
 
@@ -218,7 +218,7 @@ pub async fn create_principal_token(
             .generate()
             .map_err(|e| ApiError::from_store(e, "Failed to generate token"))?;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let token = Token {
             id: Uuid::new_v4().to_string(),
             token_hash: hash,

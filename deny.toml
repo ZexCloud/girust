@@ -3,15 +3,21 @@
 
 [graph]
 all-features = true
+# The platforms this project is built for. Without a list, cargo-deny also checks targets nobody
+# builds, such as wasm32, where russh's helper crate (`russh-util`) pulls in `chrono`, which is
+# flagged unmaintained. girust itself no longer uses chrono (it moved to jiff).
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
 
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    # "unmaintained", not a vulnerability. chrono is used throughout the code (types, store,
-    # serde); migrating to jiff or time is a separate piece of work. Revisit when it matters.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice only; no known vulnerability" },
-]
+ignore = []
 
 [licenses]
 version = 2

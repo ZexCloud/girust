@@ -20,7 +20,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post, put},
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -146,7 +146,7 @@ pub(crate) async fn verify_second_factor(
 ) -> Result<bool, ApiError> {
     let input = input.trim();
     if is_app_code(input) {
-        let step = totp::step_at(Utc::now().timestamp());
+        let step = totp::step_at(Timestamp::now().as_second());
         let secret = plain_secret(state, user_id, cred).await?;
         match totp::verify(&secret, input, step, cred.last_used_step) {
             Some(matched) => state
@@ -159,7 +159,7 @@ pub(crate) async fn verify_second_factor(
     } else {
         state
             .store
-            .use_recovery_code(user_id, &totp::hash_recovery_code(input), &Utc::now())
+            .use_recovery_code(user_id, &totp::hash_recovery_code(input), &Timestamp::now())
             .await
             .map_err(store_err("Failed to check the code"))
     }
@@ -261,7 +261,7 @@ pub async fn setup(
     let sealed = state.secrets.seal(&secret, &secret_context(&user.id));
     match state
         .store
-        .begin_totp_setup(&user.id, &sealed, &Utc::now())
+        .begin_totp_setup(&user.id, &sealed, &Timestamp::now())
         .await
     {
         Ok(()) => {}
@@ -309,7 +309,7 @@ pub async fn enable(
             ApiError::conflict("No two-factor setup in progress; start with /user/2fa/setup")
         })?;
 
-    let step = totp::step_at(Utc::now().timestamp());
+    let step = totp::step_at(Timestamp::now().as_second());
     let secret = plain_secret(&state, &user.id, &pending).await?;
     let Some(matched) = totp::verify(&secret, &req.code, step, 0) else {
         state.login_limits.failures.record(key, Instant::now());
@@ -319,7 +319,7 @@ pub async fn enable(
     let hashes: Vec<String> = codes.iter().map(|c| totp::hash_recovery_code(c)).collect();
     let confirmed = state
         .store
-        .confirm_totp(&user.id, matched, &Utc::now(), &hashes)
+        .confirm_totp(&user.id, matched, &Timestamp::now(), &hashes)
         .await
         .map_err(store_err("Failed to enable two-factor authentication"))?;
     if !confirmed {
@@ -537,7 +537,7 @@ pub async fn unlock_token(
             "A login session passed two-factor authentication when it was created and needs no unlock",
         ));
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     if user.locked_until.is_some_and(|until| until > now) {
         return Err(ApiError::unauthorized("Invalid credentials"));
     }
@@ -547,7 +547,7 @@ pub async fn unlock_token(
         state.login_limits.failures.record(key, Instant::now());
         return Err(ApiError::unauthorized("Invalid credentials"));
     }
-    let until = now + chrono::Duration::minutes(state.limits.token_unlock_minutes);
+    let until = now + crate::time::minutes(state.limits.token_unlock_minutes);
     state
         .store
         .unlock_token(&token.id, &until)

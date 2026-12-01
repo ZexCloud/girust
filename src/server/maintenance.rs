@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::Timestamp;
+
 use crate::server::AppState;
 
 /// How often maintenance runs.
@@ -33,7 +35,7 @@ pub async fn run_once(state: &Arc<AppState>) -> usize {
     // audit log retention (0 = keep everything)
     let days = state.limits.audit_retention_days;
     if days > 0 {
-        let cutoff = chrono::Utc::now() - chrono::Duration::days(days);
+        let cutoff = Timestamp::now() - crate::time::days(days);
         match state.store.purge_audit(&cutoff).await {
             Ok(0) => {}
             Ok(n) => tracing::info!(
@@ -45,7 +47,7 @@ pub async fn run_once(state: &Arc<AppState>) -> usize {
 
     if let Err(e) = state
         .store
-        .purge_expired_one_time_tokens(&chrono::Utc::now())
+        .purge_expired_one_time_tokens(&Timestamp::now())
         .await
     {
         tracing::warn!("maintenance: failed to purge one-time tokens: {e}");
@@ -81,16 +83,16 @@ mod tests {
     use super::*;
     use crate::store::{BlockingStore, SqliteStore};
     use crate::types::Token;
-    use chrono::{Duration as Dur, Utc};
+    use jiff::Timestamp;
 
-    fn token(id: &str, expires: Option<chrono::DateTime<Utc>>) -> Token {
+    fn token(id: &str, expires: Option<Timestamp>) -> Token {
         Token {
             id: id.into(),
             token_hash: "sha256$x".into(),
             token_lookup: id.into(),
             is_admin: true, // admin tokens need no principal, which keeps the fixture small
             principal_id: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             expires_at: expires,
             last_used_at: None,
             scope_repo_id: None,
@@ -104,10 +106,16 @@ mod tests {
         let store = SqliteStore::new(dir.path().join("t.db")).unwrap();
         store.initialize().unwrap();
         store
-            .create_token(&token("old", Some(Utc::now() - Dur::hours(2))))
+            .create_token(&token(
+                "old",
+                Some(Timestamp::now() - crate::time::hours(2)),
+            ))
             .unwrap();
         store
-            .create_token(&token("live", Some(Utc::now() + Dur::hours(2))))
+            .create_token(&token(
+                "live",
+                Some(Timestamp::now() + crate::time::hours(2)),
+            ))
             .unwrap();
         store.create_token(&token("forever", None)).unwrap();
 
@@ -131,7 +139,7 @@ mod tests {
         );
     }
 
-    fn audit(path: &str, at: chrono::DateTime<Utc>) -> crate::types::AuditEntry {
+    fn audit(path: &str, at: Timestamp) -> crate::types::AuditEntry {
         crate::types::AuditEntry {
             id: 0,
             at,
@@ -151,13 +159,16 @@ mod tests {
         let store = SqliteStore::new(dir.path().join("t.db")).unwrap();
         store.initialize().unwrap();
         store
-            .record_audit(&audit("/ancient", Utc::now() - Dur::days(400)))
+            .record_audit(&audit(
+                "/ancient",
+                Timestamp::now() - crate::time::days(400),
+            ))
             .unwrap();
         store
-            .record_audit(&audit("/old", Utc::now() - Dur::days(40)))
+            .record_audit(&audit("/old", Timestamp::now() - crate::time::days(40)))
             .unwrap();
         store
-            .record_audit(&audit("/recent", Utc::now() - Dur::days(1)))
+            .record_audit(&audit("/recent", Timestamp::now() - crate::time::days(1)))
             .unwrap();
         let store: Arc<dyn crate::store::Store> = Arc::new(store);
 

@@ -14,7 +14,7 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, patch, post, put},
 };
-use chrono::{Duration, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -107,7 +107,7 @@ pub struct LoginRequest {
 #[derive(Serialize)]
 pub(crate) struct LoginResponse {
     pub(crate) token: String,
-    pub(crate) expires_at: chrono::DateTime<Utc>,
+    pub(crate) expires_at: Timestamp,
     pub(crate) user: User,
 }
 
@@ -123,9 +123,9 @@ pub(crate) async fn issue_login_token(
     user: &User,
     user_agent: Option<String>,
     ip: Option<String>,
-) -> Result<(String, chrono::DateTime<Utc>), ApiError> {
+) -> Result<(String, Timestamp), ApiError> {
     let generator = TokenGenerator::new();
-    let now = Utc::now();
+    let now = Timestamp::now();
     let expires_at = now + state.session_ttl;
 
     for _ in 0..3 {
@@ -164,11 +164,11 @@ pub(crate) async fn issue_login_token(
 pub(crate) async fn record_login_failure(
     state: &Arc<AppState>,
     user: &mut User,
-    now: chrono::DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), ApiError> {
     user.failed_login_count += 1;
     if user.failed_login_count >= state.limits.account_lockout_failures {
-        user.locked_until = Some(now + Duration::minutes(state.limits.account_lockout_minutes));
+        user.locked_until = Some(now + crate::time::minutes(state.limits.account_lockout_minutes));
         user.failed_login_count = 0;
     }
     state
@@ -234,7 +234,7 @@ async fn login_inner(
     }
     .map_err(store_err("Failed to look up user"))?;
 
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     // Every failure path below spends the cost of one verification so timing does not reveal
     // whether the account exists, is disabled, or is locked.
@@ -443,9 +443,9 @@ pub async fn change_password(
 struct SessionResponse {
     token_id: String,
     current: bool,
-    created_at: chrono::DateTime<Utc>,
-    expires_at: Option<chrono::DateTime<Utc>>,
-    last_used_at: Option<chrono::DateTime<Utc>>,
+    created_at: Timestamp,
+    expires_at: Option<Timestamp>,
+    last_used_at: Option<Timestamp>,
     user_agent: Option<String>,
     ip: Option<String>,
 }
@@ -526,7 +526,7 @@ pub async fn admin_create_user(
         .await
         .map_err(store_err("Failed to hash password"))?;
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let ns = Namespace {
         id: Uuid::new_v4().to_string(),
         name: req.username.clone(),

@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::auth::RequireAdmin;
 use crate::server::AppState;
@@ -51,7 +51,7 @@ pub async fn create_namespace_grant(
     let allow_bits = parse_permissions(&req.allow)?;
     let deny_bits = parse_permissions(&req.deny)?;
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let grant = NamespaceGrant {
         principal_id: principal.id.clone(),
         namespace_id: ns.id,
@@ -206,7 +206,7 @@ pub async fn create_repo_grant(
     let allow_bits = parse_permissions(&req.allow)?;
     let deny_bits = parse_permissions(&req.deny)?;
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let grant = RepoGrant {
         principal_id: principal.id.clone(),
         repo_id: repo.id,

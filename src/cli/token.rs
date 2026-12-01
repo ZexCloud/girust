@@ -1,5 +1,3 @@
-use chrono::Duration;
-
 use crate::auth::TokenGenerator;
 use crate::store::BlockingStore;
 
@@ -27,7 +25,7 @@ pub fn run_token_create(
         if days <= 0 {
             None
         } else {
-            Some(Duration::days(days))
+            Some(crate::time::days(days))
         }
     } else if non_interactive {
         None

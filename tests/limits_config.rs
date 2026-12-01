@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use common::TestServer;
+use jiff::Timestamp;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
@@ -109,12 +110,12 @@ async fn the_session_lifetime_follows_the_environment() {
     let server = TestServer::start_with_env(&[("GIRUST_SESSION_DAYS", "2")]).await;
     let api = Api::new(&server).await;
     let body: Value = api.login("alice", PASSWORD).await.json().await.unwrap();
-    let expires: chrono::DateTime<chrono::Utc> = body["data"]["expires_at"]
+    let expires: Timestamp = body["data"]["expires_at"]
         .as_str()
         .unwrap()
         .parse()
         .unwrap();
-    let hours = (expires - chrono::Utc::now()).num_hours();
+    let hours = expires.duration_since(Timestamp::now()).as_hours();
     assert!(
         (46..=48).contains(&hours),
         "expected ~2 days, got {hours} hours"
@@ -140,12 +141,12 @@ async fn limits_can_come_from_server_toml_and_the_environment_wins() {
     let api = Api::new(&server).await;
     // the session lifetime comes from the file (checked first, while this client is not yet blocked)
     let body: Value = api.login("alice", PASSWORD).await.json().await.unwrap();
-    let expires: chrono::DateTime<chrono::Utc> = body["data"]["expires_at"]
+    let expires: Timestamp = body["data"]["expires_at"]
         .as_str()
         .unwrap()
         .parse()
         .unwrap();
-    let hours = (expires - chrono::Utc::now()).num_hours();
+    let hours = expires.duration_since(Timestamp::now()).as_hours();
     assert!(
         (70..=72).contains(&hours),
         "session_days = 3 from the file, got {hours} hours"

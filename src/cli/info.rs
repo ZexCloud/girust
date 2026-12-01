@@ -91,7 +91,7 @@ pub fn run_info(data_dir: String, json: bool) -> anyhow::Result<()> {
             principal_outputs.push(PrincipalOutput {
                 id: principal.id.clone(),
                 username,
-                created_at: principal.created_at.to_rfc3339(),
+                created_at: principal.created_at.to_string(),
             });
         }
 
@@ -104,7 +104,7 @@ pub fn run_info(data_dir: String, json: bool) -> anyhow::Result<()> {
                 id: ns.id.clone(),
                 name: ns.name.clone(),
                 is_shared,
-                created_at: ns.created_at.to_rfc3339(),
+                created_at: ns.created_at.to_string(),
             });
         }
 
@@ -127,9 +127,9 @@ pub fn run_info(data_dir: String, json: bool) -> anyhow::Result<()> {
                 principal_id: token.principal_id.clone(),
                 username,
                 is_admin: token.is_admin,
-                created_at: token.created_at.to_rfc3339(),
-                expires_at: token.expires_at.map(|dt| dt.to_rfc3339()),
-                last_used_at: token.last_used_at.map(|dt| dt.to_rfc3339()),
+                created_at: token.created_at.to_string(),
+                expires_at: token.expires_at.map(|dt| dt.to_string()),
+                last_used_at: token.last_used_at.map(|dt| dt.to_string()),
             });
         }
 

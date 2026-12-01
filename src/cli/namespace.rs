@@ -1,5 +1,5 @@
-use chrono::Utc;
 use inquire::Text;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::server::validation::validate_namespace_name;
@@ -38,7 +38,7 @@ pub fn run_namespace_add(
     let namespace = Namespace {
         id: Uuid::new_v4().to_string(),
         name: name.clone(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         repo_limit: None,
         storage_limit_bytes: None,
         external_id: None,

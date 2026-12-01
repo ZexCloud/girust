@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::BlockingStore;
@@ -76,21 +76,15 @@ fn begin_write(conn: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<
     conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
 }
 
-fn parse_datetime(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s)
-        .map(|dt| dt.with_timezone(&Utc))
-        .or_else(|_| {
-            // Handle SQLite's default datetime format: "YYYY-MM-DD HH:MM:SS"
-            chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").map(|ndt| ndt.and_utc())
-        })
-        .unwrap_or_else(|e| {
-            tracing::error!("Invalid datetime in database: '{}' - {}", s, e);
-            Utc::now()
-        })
+fn parse_datetime(s: &str) -> Timestamp {
+    crate::time::from_db(s).unwrap_or_else(|e| {
+        tracing::error!("Invalid datetime in database: '{}' - {}", s, e);
+        Timestamp::now()
+    })
 }
 
-fn format_datetime(dt: &DateTime<Utc>) -> String {
-    dt.to_rfc3339()
+fn format_datetime(dt: &Timestamp) -> String {
+    crate::time::to_db(dt)
 }
 
 const TOKEN_COLUMNS: &str = "id, token_hash, token_lookup, is_admin, principal_id, created_at, expires_at, last_used_at, scope_repo_id, scope_bits";
@@ -495,7 +489,7 @@ impl BlockingStore for SqliteStore {
     fn update_token_last_used(&self, id: &str) -> Result<()> {
         self.conn().execute(
             "UPDATE tokens SET last_used_at = ?1 WHERE id = ?2",
-            params![format_datetime(&Utc::now()), id],
+            params![format_datetime(&Timestamp::now()), id],
         )?;
         Ok(())
     }
@@ -645,7 +639,7 @@ impl BlockingStore for SqliteStore {
                 repo.name,
                 repo.description,
                 repo.public,
-                format_datetime(&Utc::now()),
+                format_datetime(&Timestamp::now()),
                 repo.id
             ],
         )?;
@@ -666,7 +660,7 @@ impl BlockingStore for SqliteStore {
     fn update_repo_last_push(&self, id: &str) -> Result<()> {
         let rows = self.conn().execute(
             "UPDATE repos SET last_push_at = ?1, updated_at = ?1 WHERE id = ?2",
-            params![format_datetime(&Utc::now()), id],
+            params![format_datetime(&Timestamp::now()), id],
         )?;
 
         if rows == 0 {
@@ -678,7 +672,7 @@ impl BlockingStore for SqliteStore {
     fn update_repo_size(&self, id: &str, size_bytes: i64) -> Result<()> {
         let rows = self.conn().execute(
             "UPDATE repos SET size_bytes = ?1, updated_at = ?2 WHERE id = ?3",
-            params![size_bytes, format_datetime(&Utc::now()), id],
+            params![size_bytes, format_datetime(&Timestamp::now()), id],
         )?;
 
         if rows == 0 {
@@ -952,7 +946,11 @@ impl BlockingStore for SqliteStore {
                     tx.execute(
                         "INSERT INTO folders (namespace_id, path, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?3)",
-                        params![namespace_id, current_path, format_datetime(&Utc::now())],
+                        params![
+                            namespace_id,
+                            current_path,
+                            format_datetime(&Timestamp::now())
+                        ],
                     )?;
                     last_id = tx.last_insert_rowid();
                 }
@@ -1012,7 +1010,7 @@ impl BlockingStore for SqliteStore {
 
         let mut conn = self.conn();
         let tx = begin_write(&mut conn)?;
-        let now = format_datetime(&Utc::now());
+        let now = format_datetime(&Timestamp::now());
 
         tx.execute(
             "UPDATE folders SET path = ?1, updated_at = ?2 WHERE id = ?3",
@@ -1053,7 +1051,7 @@ impl BlockingStore for SqliteStore {
                  WHERE namespace_id = ?2 AND (path = ?3 OR path LIKE ?4)
              )",
             params![
-                format_datetime(&Utc::now()),
+                format_datetime(&Timestamp::now()),
                 folder.namespace_id,
                 folder.path,
                 format!("{}%", path_prefix)
@@ -1074,7 +1072,7 @@ impl BlockingStore for SqliteStore {
     fn set_repo_folder(&self, repo_id: &str, folder_id: Option<i64>) -> Result<()> {
         let rows = self.conn().execute(
             "UPDATE repos SET folder_id = ?1, updated_at = ?2 WHERE id = ?3",
-            params![folder_id, format_datetime(&Utc::now()), repo_id],
+            params![folder_id, format_datetime(&Timestamp::now()), repo_id],
         )?;
 
         if rows == 0 {
@@ -1615,7 +1613,7 @@ impl BlockingStore for SqliteStore {
                     user.failed_login_count,
                     user.locked_until.as_ref().map(format_datetime),
                     user.last_login_at.as_ref().map(format_datetime),
-                    format_datetime(&Utc::now()),
+                    format_datetime(&Timestamp::now()),
                 ],
             )
             .map_err(unique_to_exists)?;
@@ -1686,7 +1684,7 @@ impl BlockingStore for SqliteStore {
         let mut conn = self.conn();
         let tx = begin_write(&mut conn)?;
         let now = format_datetime(&t.created_at);
-        let hour_ago = format_datetime(&(t.created_at - chrono::Duration::hours(1)));
+        let hour_ago = format_datetime(&(t.created_at - crate::time::hours(1)));
         // rows are kept for an hour after creation so that they still count towards the limit
         tx.execute(
             "DELETE FROM one_time_tokens
@@ -1731,7 +1729,7 @@ impl BlockingStore for SqliteStore {
         &self,
         token_hash: &str,
         purpose: &str,
-        now: &DateTime<Utc>,
+        now: &Timestamp,
     ) -> Result<Option<OneTimeToken>> {
         // one UPDATE ... RETURNING: the "unused" test and the marking cannot be separated
         let mut conn = self.conn();
@@ -1767,18 +1765,18 @@ impl BlockingStore for SqliteStore {
         )?)
     }
 
-    fn purge_expired_one_time_tokens(&self, now: &DateTime<Utc>) -> Result<usize> {
+    fn purge_expired_one_time_tokens(&self, now: &Timestamp) -> Result<usize> {
         Ok(self.conn().execute(
             "DELETE FROM one_time_tokens
              WHERE created_at <= ?2 AND (used_at IS NOT NULL OR expires_at <= ?1)",
             params![
                 format_datetime(now),
-                format_datetime(&(*now - chrono::Duration::hours(1)))
+                format_datetime(&(*now - crate::time::hours(1)))
             ],
         )?)
     }
 
-    fn set_email_verified(&self, user_id: &str, email: &str, at: &DateTime<Utc>) -> Result<()> {
+    fn set_email_verified(&self, user_id: &str, email: &str, at: &Timestamp) -> Result<()> {
         self.conn().execute(
             "INSERT INTO user_email_verified (user_id, email, verified_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, verified_at = excluded.verified_at",
@@ -1787,7 +1785,7 @@ impl BlockingStore for SqliteStore {
         Ok(())
     }
 
-    fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &DateTime<Utc>) -> Result<()> {
+    fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &Timestamp) -> Result<()> {
         let rows = self.conn().execute(
             "INSERT INTO totp_credentials (user_id, secret, created_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(user_id) DO UPDATE SET secret = excluded.secret,
@@ -1871,7 +1869,7 @@ impl BlockingStore for SqliteStore {
             .optional()?)
     }
 
-    fn unlock_token(&self, token_id: &str, until: &DateTime<Utc>) -> Result<()> {
+    fn unlock_token(&self, token_id: &str, until: &Timestamp) -> Result<()> {
         self.conn().execute(
             "INSERT INTO token_unlocks (token_id, verified_until) VALUES (?1, ?2)
              ON CONFLICT(token_id) DO UPDATE SET verified_until = excluded.verified_until",
@@ -1884,7 +1882,7 @@ impl BlockingStore for SqliteStore {
         &self,
         user_id: &str,
         step: i64,
-        now: &DateTime<Utc>,
+        now: &Timestamp,
         recovery_hashes: &[String],
     ) -> Result<bool> {
         let mut conn = self.conn();
@@ -1920,12 +1918,7 @@ impl BlockingStore for SqliteStore {
         Ok(rows == 1)
     }
 
-    fn use_recovery_code(
-        &self,
-        user_id: &str,
-        code_hash: &str,
-        now: &DateTime<Utc>,
-    ) -> Result<bool> {
+    fn use_recovery_code(&self, user_id: &str, code_hash: &str, now: &Timestamp) -> Result<bool> {
         let rows = self.conn().execute(
             "UPDATE recovery_codes SET used_at = ?3
              WHERE user_id = ?1 AND code_hash = ?2 AND used_at IS NULL",
@@ -2020,7 +2013,7 @@ impl BlockingStore for SqliteStore {
         &self,
         id: &str,
         passkey_json: &str,
-        used_at: &DateTime<Utc>,
+        used_at: &Timestamp,
     ) -> Result<()> {
         self.conn().execute(
             "UPDATE passkeys SET passkey = ?2, last_used_at = ?3 WHERE id = ?1",
@@ -2036,7 +2029,7 @@ impl BlockingStore for SqliteStore {
         )? > 0)
     }
 
-    fn purge_audit(&self, before: &DateTime<Utc>) -> Result<usize> {
+    fn purge_audit(&self, before: &Timestamp) -> Result<usize> {
         // `at` is RFC 3339 UTC text written by this server, which compares correctly as text
         Ok(self.conn().execute(
             "DELETE FROM audit_log WHERE at < ?1",
@@ -2130,7 +2123,7 @@ impl BlockingStore for SqliteStore {
     fn purge_expired_tokens(&self) -> Result<usize> {
         // expires_at is RFC3339 UTC text written by the app; lexical comparison is correct for
         // that format. Tokens without an expiry are never purged.
-        let now = format_datetime(&Utc::now());
+        let now = format_datetime(&Timestamp::now());
         let rows = self.conn().execute(
             "DELETE FROM tokens WHERE expires_at IS NOT NULL AND expires_at < ?1",
             params![now],
@@ -2215,12 +2208,12 @@ impl BlockingStore for SqliteStore {
     fn update_ssh_key_last_used(&self, id: &str) -> Result<()> {
         self.conn().execute(
             "UPDATE ssh_keys SET last_used_at = ?1 WHERE id = ?2",
-            params![format_datetime(&Utc::now()), id],
+            params![format_datetime(&Timestamp::now()), id],
         )?;
         Ok(())
     }
 
-    fn update_ssh_key_expiry(&self, id: &str, expires_at: Option<DateTime<Utc>>) -> Result<bool> {
+    fn update_ssh_key_expiry(&self, id: &str, expires_at: Option<Timestamp>) -> Result<bool> {
         let rows = self.conn().execute(
             "UPDATE ssh_keys SET expires_at = ?1 WHERE id = ?2",
             params![expires_at.as_ref().map(format_datetime), id],
@@ -2284,7 +2277,7 @@ mod tests {
         let ns = Namespace {
             id: "ns-1".to_string(),
             name: "test-namespace".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             repo_limit: Some(10),
             storage_limit_bytes: Some(1024 * 1024),
             external_id: None,
@@ -2318,7 +2311,7 @@ mod tests {
         let ns = Namespace {
             id: "ns-1".to_string(),
             name: "test-ns".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             repo_limit: None,
             storage_limit_bytes: None,
             external_id: None,
@@ -2328,8 +2321,8 @@ mod tests {
         let principal = Principal {
             id: "principal-1".to_string(),
             primary_namespace_id: "ns-1".to_string(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         store.create_principal(&principal).unwrap();
 
@@ -2355,7 +2348,7 @@ mod tests {
             token_lookup: "lookup123".to_string(),
             is_admin: true,
             principal_id: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             expires_at: None,
             last_used_at: None,
             scope_repo_id: None,
@@ -2369,7 +2362,7 @@ mod tests {
             token_lookup: "lookup123".to_string(), // Same lookup
             is_admin: true,
             principal_id: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             expires_at: None,
             last_used_at: None,
             scope_repo_id: None,
@@ -2394,7 +2387,7 @@ mod user_tests {
     }
 
     fn account(name: &str, email: &str) -> (Namespace, Principal, User) {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let ns = Namespace {
             id: format!("ns-{name}"),
             name: name.to_string(),
@@ -2428,14 +2421,14 @@ mod user_tests {
         (ns, principal, user)
     }
 
-    fn token(id: &str, principal_id: &str, expires: Option<DateTime<Utc>>) -> Token {
+    fn token(id: &str, principal_id: &str, expires: Option<Timestamp>) -> Token {
         Token {
             id: id.to_string(),
             token_hash: "sha256$x".to_string(),
             token_lookup: id.to_string(),
             is_admin: false,
             principal_id: Some(principal_id.to_string()),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             expires_at: expires,
             last_used_at: None,
             scope_repo_id: None,
@@ -2511,8 +2504,8 @@ mod user_tests {
 
         let mut user = s.get_user("u-alice").unwrap().unwrap();
         user.failed_login_count = 3;
-        user.locked_until = Some(Utc::now() + chrono::Duration::minutes(15));
-        user.last_login_at = Some(Utc::now());
+        user.locked_until = Some(Timestamp::now() + crate::time::minutes(15));
+        user.last_login_at = Some(Timestamp::now());
         user.is_active = false;
         s.update_user(&user).unwrap();
 
@@ -2536,7 +2529,7 @@ mod user_tests {
             user_id: "u-alice".to_string(),
             ip: Some("127.0.0.1".into()),
             user_agent: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         s.create_login_session(&token("login1", "p-alice", None), &session("login1"))
             .unwrap();
@@ -2571,13 +2564,13 @@ mod user_tests {
         s.create_token(&token(
             "old",
             "p-alice",
-            Some(Utc::now() - chrono::Duration::hours(1)),
+            Some(Timestamp::now() - crate::time::hours(1)),
         ))
         .unwrap();
         s.create_token(&token(
             "new",
             "p-alice",
-            Some(Utc::now() + chrono::Duration::hours(1)),
+            Some(Timestamp::now() + crate::time::hours(1)),
         ))
         .unwrap();
         s.create_token(&token("forever", "p-alice", None)).unwrap();
@@ -2603,7 +2596,7 @@ mod user_tests {
             key_type: "ssh-ed25519".into(),
             public_key: "ssh-ed25519 AAAA".into(),
             fingerprint_sha256: fp.to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             last_used_at: None,
             expires_at: None,
             scope_repo_id: None,
@@ -2648,7 +2641,7 @@ mod user_tests {
         let (_d, s) = store();
         let (ns, p, u) = account("alice", "a@example.org");
         s.create_user_account(&ns, &p, &u).unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let tok = |id: &str, hash: &str, purpose: &str, ttl_min: i64| OneTimeToken {
             id: id.into(),
             user_id: u.id.clone(),
@@ -2656,7 +2649,7 @@ mod user_tests {
             token_hash: hash.into(),
             email: u.email.clone(),
             created_at: now,
-            expires_at: now + chrono::Duration::minutes(ttl_min),
+            expires_at: now + crate::time::minutes(ttl_min),
             used_at: None,
         };
 
@@ -2691,7 +2684,7 @@ mod user_tests {
         // expiry
         s.create_one_time_token(&tok("2", "h2", PURPOSE_VERIFY_EMAIL, 10), 3)
             .unwrap();
-        let later = now + chrono::Duration::minutes(11);
+        let later = now + crate::time::minutes(11);
         assert!(
             s.consume_one_time_token("h2", PURPOSE_VERIFY_EMAIL, &later)
                 .unwrap()
@@ -2732,7 +2725,7 @@ mod user_tests {
         let s = std::sync::Arc::new(s);
         let (ns, p, u) = account("alice", "a@example.org");
         s.create_user_account(&ns, &p, &u).unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         s.create_one_time_token(
             &OneTimeToken {
                 id: "1".into(),
@@ -2741,7 +2734,7 @@ mod user_tests {
                 token_hash: "h".into(),
                 email: u.email.clone(),
                 created_at: now,
-                expires_at: now + chrono::Duration::minutes(60),
+                expires_at: now + crate::time::minutes(60),
                 used_at: None,
             },
             5,
@@ -2751,7 +2744,7 @@ mod user_tests {
             .map(|_| {
                 let s = std::sync::Arc::clone(&s);
                 std::thread::spawn(move || {
-                    s.consume_one_time_token("h", PURPOSE_PASSWORD_RESET, &Utc::now())
+                    s.consume_one_time_token("h", PURPOSE_PASSWORD_RESET, &Timestamp::now())
                         .unwrap()
                         .is_some() as usize
                 })
@@ -2769,7 +2762,7 @@ mod user_tests {
         let (ns, p, mut u) = account("alice", "a@example.org");
         s.create_user_account(&ns, &p, &u).unwrap();
         assert!(!s.get_user(&u.id).unwrap().unwrap().email_verified);
-        s.set_email_verified(&u.id, "a@example.org", &Utc::now())
+        s.set_email_verified(&u.id, "a@example.org", &Timestamp::now())
             .unwrap();
         assert!(s.get_user(&u.id).unwrap().unwrap().email_verified);
         // changing the address makes the account unverified again, without touching anything else
@@ -2777,10 +2770,10 @@ mod user_tests {
         s.update_user(&u).unwrap();
         assert!(!s.get_user(&u.id).unwrap().unwrap().email_verified);
         // verifying a stale address does not count
-        s.set_email_verified(&u.id, "a@example.org", &Utc::now())
+        s.set_email_verified(&u.id, "a@example.org", &Timestamp::now())
             .unwrap();
         assert!(!s.get_user(&u.id).unwrap().unwrap().email_verified);
-        s.set_email_verified(&u.id, "new@example.org", &Utc::now())
+        s.set_email_verified(&u.id, "new@example.org", &Timestamp::now())
             .unwrap();
         assert!(s.get_user(&u.id).unwrap().unwrap().email_verified);
     }
@@ -2790,7 +2783,7 @@ mod user_tests {
         let (_d, s) = store();
         let (ns, p, u) = account("alice", "a@example.org");
         s.create_user_account(&ns, &p, &u).unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         assert!(s.get_totp(&u.id).unwrap().is_none());
 
         // pending enrolment can be restarted with a new secret, and does not count as enabled
@@ -2851,8 +2844,9 @@ mod user_tests {
         let s = std::sync::Arc::new(s);
         let (ns, p, u) = account("alice", "a@example.org");
         s.create_user_account(&ns, &p, &u).unwrap();
-        s.begin_totp_setup(&u.id, "AAAA", &Utc::now()).unwrap();
-        assert!(s.confirm_totp(&u.id, 1, &Utc::now(), &[]).unwrap());
+        s.begin_totp_setup(&u.id, "AAAA", &Timestamp::now())
+            .unwrap();
+        assert!(s.confirm_totp(&u.id, 1, &Timestamp::now(), &[]).unwrap());
         let wins: usize = (0..8)
             .map(|_| {
                 let s = std::sync::Arc::clone(&s);
@@ -2872,7 +2866,7 @@ mod user_tests {
         s.create_user_account(&ns, &p, &u).unwrap();
         let (ns2, p2, u2) = account("bob", "b@example.org");
         s.create_user_account(&ns2, &p2, &u2).unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let rec = |id: &str, user: &str, cred: &str| PasskeyRecord {
             id: id.into(),
             user_id: user.into(),
@@ -2931,7 +2925,7 @@ mod limit_tests {
         Namespace {
             id: id.to_string(),
             name: id.to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             repo_limit,
             storage_limit_bytes: None,
             external_id: None,
@@ -2948,8 +2942,8 @@ mod limit_tests {
             size_bytes: size,
             folder_id: None,
             last_push_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -3045,7 +3039,7 @@ mod pool_tests {
         Namespace {
             id: id.into(),
             name: id.into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             repo_limit: limit,
             storage_limit_bytes: None,
             external_id: None,
@@ -3062,8 +3056,8 @@ mod pool_tests {
             size_bytes: 0,
             folder_id: None,
             last_push_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -3223,7 +3217,7 @@ mod deploy_key_tests {
         let dir = TempDir::new().unwrap();
         let s = SqliteStore::new(dir.path().join("t.db")).unwrap();
         s.initialize().unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let ns = Namespace {
             id: "ns-alice".into(),
             name: "alice".into(),
@@ -3281,7 +3275,7 @@ mod deploy_key_tests {
             key_type: "ssh-ed25519".into(),
             public_key: "ssh-ed25519 AAAA".into(),
             fingerprint_sha256: fp.into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             last_used_at: None,
             expires_at: None,
             scope_repo_id: repo.map(String::from),
@@ -3375,15 +3369,12 @@ mod deploy_key_tests {
         s.create_ssh_key(&key("k", "SHA256:k", None, None)).unwrap();
         assert!(s.get_ssh_key("k").unwrap().unwrap().expires_at.is_none());
 
-        let soon = Utc::now() + chrono::Duration::hours(1);
+        let soon = Timestamp::now() + crate::time::hours(1);
         assert!(s.update_ssh_key_expiry("k", Some(soon)).unwrap());
         let stored = s.get_ssh_key("k").unwrap().unwrap().expires_at.unwrap();
-        assert!(
-            (stored - soon).num_milliseconds().abs() < 5,
-            "{stored} vs {soon}"
-        );
+        assert_eq!(stored, soon, "stored to the nanosecond");
 
-        let later = soon + chrono::Duration::days(30);
+        let later = soon + crate::time::days(30);
         assert!(s.update_ssh_key_expiry("k", Some(later)).unwrap());
         assert!(s.get_ssh_key("k").unwrap().unwrap().expires_at.unwrap() > stored);
 
@@ -3514,7 +3505,7 @@ mod error_tests {
     #[test]
     fn real_constraint_violations_surface_as_the_neutral_kinds() {
         let (_d, s) = store();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let ns = Namespace {
             id: "n".into(),
             name: "n".into(),
@@ -3592,7 +3583,7 @@ mod storage_usage_tests {
         let dir = TempDir::new().unwrap();
         let s = SqliteStore::new(dir.path().join("t.db")).unwrap();
         s.initialize().unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         for ns in ["a", "b"] {
             s.create_namespace(&Namespace {
                 id: ns.into(),
@@ -3650,7 +3641,7 @@ mod admin_flag_tests {
     use tempfile::TempDir;
 
     fn account(name: &str, admin: bool) -> (Namespace, Principal, User) {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let ns = Namespace {
             id: format!("ns-{name}"),
             name: name.into(),

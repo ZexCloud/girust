@@ -14,7 +14,7 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, patch},
 };
-use chrono::{DateTime, Duration, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -69,7 +69,7 @@ impl From<SshKey> for KeyResponse {
             !key.scope
                 .is_some_and(|bits| bits.has(Permission::REPO_WRITE))
         });
-        let expired = key.is_expired_at(Utc::now());
+        let expired = key.is_expired_at(Timestamp::now());
         Self {
             key,
             read_only,
@@ -99,7 +99,7 @@ pub struct AddKeyRequest {
     pub key: String,
     /// Optional expiry (RFC 3339). After it the key can no longer authenticate.
     #[serde(default)]
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<Timestamp>,
 }
 
 /// Validates the key text and title shared by account keys and deploy keys.
@@ -126,15 +126,15 @@ fn prepare_key(
 }
 
 /// An expiry must lie in the future, but not absurdly far (ten years).
-fn validate_expiry(expires_at: Option<DateTime<Utc>>) -> Result<Option<DateTime<Utc>>, ApiError> {
+fn validate_expiry(expires_at: Option<Timestamp>) -> Result<Option<Timestamp>, ApiError> {
     let Some(at) = expires_at else {
         return Ok(None);
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     if at <= now {
         return Err(ApiError::bad_request("expires_at must be in the future"));
     }
-    if at > now + Duration::days(MAX_EXPIRY_DAYS) {
+    if at > now + crate::time::days(MAX_EXPIRY_DAYS) {
         return Err(ApiError::bad_request(
             "expires_at can be at most 10 years from now",
         ));
@@ -207,7 +207,7 @@ pub async fn add_key(
             key_type: parsed.key_type,
             public_key: parsed.public_key,
             fingerprint_sha256: parsed.fingerprint,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             last_used_at: None,
             expires_at,
             scope_repo_id: None,
@@ -261,9 +261,9 @@ pub async fn update_key(
         }
         Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::String(text)) => {
-            let at = DateTime::parse_from_rfc3339(text)
-                .map_err(|_| ApiError::bad_request("expires_at must be an RFC 3339 date-time"))?
-                .with_timezone(&Utc);
+            let at = text
+                .parse::<Timestamp>()
+                .map_err(|_| ApiError::bad_request("expires_at must be an RFC 3339 date-time"))?;
             validate_expiry(Some(at))?
         }
         Some(_) => {
@@ -347,7 +347,7 @@ pub struct AddDeployKeyRequest {
     pub key: String,
     /// Optional expiry (RFC 3339), recommended for CI keys.
     #[serde(default)]
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<Timestamp>,
     /// Read-only unless explicitly set to `false`.
     #[serde(default = "default_true")]
     pub read_only: bool,
@@ -395,7 +395,7 @@ pub async fn add_deploy_key(
             key_type: parsed.key_type,
             public_key: parsed.public_key,
             fingerprint_sha256: parsed.fingerprint,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             last_used_at: None,
             expires_at,
             scope_repo_id: Some(repo.id.clone()),

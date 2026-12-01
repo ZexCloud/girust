@@ -4,7 +4,7 @@
 //! Every change is also written to the admin audit log with the actor `cli`, so what an operator
 //! did on the machine shows up next to what administrators did through the API.
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::store::BlockingStore;
 use crate::types::{AuditEntry, User};
@@ -22,7 +22,7 @@ fn find_user(store: &impl BlockingStore, username: &str) -> anyhow::Result<User>
 fn audit(store: &impl BlockingStore, action: &str, user: &User) {
     let entry = AuditEntry {
         id: 0,
-        at: Utc::now(),
+        at: Timestamp::now(),
         actor_user_id: None,
         actor_name: ACTOR.into(),
         token_id: ACTOR.into(),
@@ -62,7 +62,7 @@ pub fn run_user_list(data_dir: String, json: bool) -> anyhow::Result<()> {
         if !u.is_active {
             flags.push("disabled");
         }
-        if u.locked_until.is_some_and(|t| t > Utc::now()) {
+        if u.locked_until.is_some_and(|t| t > Timestamp::now()) {
             flags.push("locked");
         }
         if store.get_totp(&u.id)?.is_some_and(|c| c.confirmed) {

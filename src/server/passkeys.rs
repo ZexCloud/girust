@@ -27,7 +27,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use base64::Engine;
-use chrono::Utc;
+use jiff::Timestamp;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -183,8 +183,8 @@ fn credential_id_text(passkey: &Passkey) -> String {
 struct PasskeySummary {
     id: String,
     name: String,
-    created_at: chrono::DateTime<Utc>,
-    last_used_at: Option<chrono::DateTime<Utc>>,
+    created_at: Timestamp,
+    last_used_at: Option<Timestamp>,
 }
 
 impl From<&PasskeyRecord> for PasskeySummary {
@@ -333,7 +333,7 @@ pub async fn register_finish(
         name,
         passkey_json: serde_json::to_string(&passkey)
             .map_err(|_| ApiError::internal("Could not store the passkey"))?,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         last_used_at: None,
     };
     match state.store.create_passkey(&record).await {
@@ -475,7 +475,7 @@ async fn finish_sign_in(
 
     // remember the new signature counter / backup state
     let _ = passkey.update_credential(&outcome);
-    let now = Utc::now();
+    let now = Timestamp::now();
     if let Ok(json) = serde_json::to_string(&passkey) {
         state
             .store

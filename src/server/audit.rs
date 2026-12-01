@@ -22,7 +22,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::Deserialize;
 
 use crate::auth::RequireAdmin;
@@ -72,7 +72,7 @@ pub async fn record_admin_action(
     if let Some(admin) = actor {
         let entry = AuditEntry {
             id: 0,
-            at: Utc::now(),
+            at: Timestamp::now(),
             actor_user_id: admin.user_id,
             actor_name: admin.username.unwrap_or_else(|| BOOTSTRAP_ACTOR.into()),
             token_id: admin.token.id,

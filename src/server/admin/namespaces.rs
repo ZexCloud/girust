@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::auth::RequireAdmin;
@@ -39,7 +39,7 @@ pub async fn create_namespace(
     let ns = Namespace {
         id: Uuid::new_v4().to_string(),
         name: req.name,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         repo_limit: req.repo_limit,
         storage_limit_bytes: req.storage_limit_bytes,
         external_id: None,

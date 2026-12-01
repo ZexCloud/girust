@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::auth::RequirePrincipal;
@@ -71,7 +71,7 @@ pub async fn create_tag(
         namespace_id: ns_id,
         name: req.name,
         color: req.color,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
 
     store
