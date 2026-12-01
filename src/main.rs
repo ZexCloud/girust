@@ -11,14 +11,15 @@ use uuid::Uuid;
 use girust::auth::TokenGenerator;
 use girust::cli::{
     AdminCommands, AuthCommands, CredentialCommands, FolderCommands, NamespaceCommands,
-    PermissionCommands, PrincipalCommands, RepoCommands, TagCommands, TokenCommands,
+    PermissionCommands, PrincipalCommands, RepoCommands, TagCommands, TokenCommands, UserCommands,
     print_credential_help, run_auth_login, run_auth_logout, run_credential_erase,
     run_credential_get, run_credential_store, run_folder_create, run_folder_delete,
     run_folder_list, run_folder_move, run_info, run_namespace_add, run_namespace_remove, run_new,
     run_permission_grant, run_permission_repo_grant, run_permission_repo_revoke,
     run_permission_revoke, run_principal_add, run_principal_remove, run_repo_clone,
     run_repo_delete, run_repo_move, run_repo_tag, run_tag_create, run_tag_delete, run_token_create,
-    run_token_revoke,
+    run_token_revoke, run_user_list, run_user_reset_two_factor, run_user_set_admin,
+    run_user_unlock,
 };
 use girust::config::{ServerConfig, ServerConfigOverrides};
 use girust::server::{AppState, create_router};
@@ -273,6 +274,19 @@ fn main() -> anyhow::Result<()> {
             } => {
                 run_init(data_dir, non_interactive)?;
             }
+            AdminCommands::User { command } => match command {
+                UserCommands::List { data_dir, json } => run_user_list(data_dir, json)?,
+                UserCommands::Promote { data_dir, username } => {
+                    run_user_set_admin(data_dir, username, true)?;
+                }
+                UserCommands::Demote { data_dir, username } => {
+                    run_user_set_admin(data_dir, username, false)?;
+                }
+                UserCommands::Unlock { data_dir, username } => run_user_unlock(data_dir, username)?,
+                UserCommands::ResetTwoFactor { data_dir, username } => {
+                    run_user_reset_two_factor(data_dir, username)?;
+                }
+            },
             AdminCommands::Principal { command } => match command {
                 PrincipalCommands::Add {
                     data_dir,

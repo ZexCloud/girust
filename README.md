@@ -24,7 +24,7 @@ Third-party code and ideas used in the project are listed in [NOTICE](NOTICE).
   at namespace and repository level
 - REST API with an [OpenAPI spec](openapi.yaml): repos, content (commits, trees, blobs, blame, diff,
   compare, archive, README, search, uploads)
-- Command line tool and an admin CLI
+- Command line tool and an admin CLI (including `girust admin user` for promoting users, unlocking and resetting two-factor)
 - SQLite storage with a versioned migration system
 
 ## Build and run

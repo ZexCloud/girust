@@ -13,6 +13,12 @@ pub enum AdminCommands {
         non_interactive: bool,
     },
 
+    /// Manage user accounts (list, make or remove an administrator, unlock, reset two-factor)
+    User {
+        #[command(subcommand)]
+        command: UserCommands,
+    },
+
     /// Manage principals
     Principal {
         #[command(subcommand)]
@@ -57,6 +63,52 @@ pub enum AdminCommands {
         /// Output as JSON
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum UserCommands {
+    /// List user accounts
+    List {
+        /// Data directory for database and repositories
+        #[arg(long, default_value = "./data")]
+        data_dir: String,
+
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Make a user an administrator
+    Promote {
+        #[arg(long, default_value = "./data")]
+        data_dir: String,
+        /// The user's name
+        username: String,
+    },
+
+    /// Remove a user's administrator rights
+    Demote {
+        #[arg(long, default_value = "./data")]
+        data_dir: String,
+        /// The user's name
+        username: String,
+    },
+
+    /// Clear a lockout caused by failed logins
+    Unlock {
+        #[arg(long, default_value = "./data")]
+        data_dir: String,
+        /// The user's name
+        username: String,
+    },
+
+    /// Switch off a user's two-factor authentication (lost device and recovery codes)
+    ResetTwoFactor {
+        #[arg(long, default_value = "./data")]
+        data_dir: String,
+        /// The user's name
+        username: String,
     },
 }
 

@@ -527,7 +527,7 @@ ordinary token of an active user whose flag is set. `RequireAdmin` looks the fla
 - **Verified [ran]:** 2 store tests (roundtrip, default false, change, view exposure, migration 4 on a database that already has users), 6 real-server tests (admin vs normal user on three admin endpoints, the profile shows the flag,
   nobody can self-promote incl. a user-less principal, immediate effect of promotion and demotion on an existing token, a disabled admin is out, the self-lock-out guard and its exceptions, a scoped token of an admin is refused
   while git with the admin user's ordinary token works).
-- **Not done:** no CLI command to promote a user (use the API with the bootstrap token); no separate "super admin" tier. (The audit log is 20.8.)
+- **Not done:** no separate "super admin" tier. (Promoting from the command line: 20.20.) (The audit log is 20.8.)
 
 ### 20.8 Admin audit log
 Migration 0005 adds `audit_log`. A middleware on `/api/v1/admin` records every non-GET/HEAD/OPTIONS request made by an authenticated admin (user or bootstrap token): time, actor name (`bootstrap-token` or the username), actor user id, token id, method, **original** path (the middleware sees the nest-stripped path, so `OriginalUri` is used), final status and client address (`client_ip`, so X-Forwarded-For counts only from `--trusted-proxy`). Read with `GET /admin/audit` (admin only; `actor`, `cursor`, `limit` 1-200; newest first).
@@ -634,4 +634,10 @@ A user with two-factor on may switch on **token protection** (`PUT /user/2fa/tok
 `audit_retention_days` (`GIRUST_AUDIT_RETENTION_DAYS`, 0 to 36,500) deletes admin audit entries older than that many days in the hourly maintenance pass, and logs how many it removed. **The default is 0, which keeps everything**: deleting an audit trail should be a decision, not a surprise. The cutoff compares the stored RFC 3339 UTC text, which orders correctly as text.
 - **Verified [ran]:** a maintenance test (three entries at 400, 40 and 1 days: the default keeps all three; with 30 days the older two go and only the recent one stays; a second pass changes nothing) and the config tests (default, environment override, range checks, mentioned in `server.toml.example`).
 - **Not done:** the purge is itself only a log line, not an audit entry; there is no export before deletion.
+
+### 20.20 `girust admin user ...` (operator tools)
+Direct-to-database commands for the operator who is locked out of the API: `list [--json]`, `promote NAME`, `demote NAME`, `unlock NAME` (clears a lockout from failed logins) and `reset-two-factor NAME` (lost device and recovery codes; the token policy and recovery codes go with it). Names are case-insensitive; an unknown name is an error. They work while the server is running (SQLite WAL), and take effect on existing tokens at once because the admin flag is read on every request. Listing shows flags (`admin`, `disabled`, `locked`, `2fa`) and never a password hash.
+- **Audited:** each change that actually changed something is written to the admin audit log with actor `cli`, method `CLI` and path like `promote alice`; no-ops and failures are not. An unreachable audit table prints a warning instead of undoing the change.
+- **Verified [ran]:** 4 tests with a real server and the real CLI on the same data directory: promote and demote take effect on an existing token immediately, "already" and unknown names, the audit entries (newest first, only the real changes); `list` flags and JSON without hashes; unlock after ten wrong logins; reset-two-factor lets a user in who needed a code, and says so when there is nothing to reset.
+- **Not done:** no create-user, set-password or delete-user from the command line (use the API); the CLI cannot be run against a data directory that another user's file permissions protect without the right access (it needs to read and write the database).
 
