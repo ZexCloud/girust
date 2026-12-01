@@ -164,6 +164,13 @@ pub trait BlockingStore: Send + Sync {
         user_id: &str,
         except_token_id: Option<&str>,
     ) -> Result<usize>;
+    /// Deletes the principal's API tokens (everything except login sessions), optionally keeping
+    /// one. Returns how many were deleted.
+    fn delete_principal_api_tokens(
+        &self,
+        principal_id: &str,
+        except_token_id: Option<&str>,
+    ) -> Result<usize>;
     /// Deletes expired tokens of any kind. Returns how many were deleted.
     fn purge_expired_tokens(&self) -> Result<usize>;
 
@@ -227,6 +234,8 @@ pub trait BlockingStore: Send + Sync {
     ) -> Result<Vec<AuditEntry>>;
 
     // SSH key operations
+    /// Deletes every SSH key of the user, account keys and deploy keys alike. Returns how many.
+    fn delete_user_ssh_keys(&self, user_id: &str) -> Result<usize>;
     fn create_ssh_key(&self, key: &SshKey) -> Result<()>;
     fn get_ssh_key(&self, id: &str) -> Result<Option<SshKey>>;
     fn get_ssh_key_by_fingerprint(&self, fingerprint: &str) -> Result<Option<SshKey>>;

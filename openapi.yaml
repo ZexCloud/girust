@@ -3737,7 +3737,10 @@ paths:
     post:
       tags: [accounts]
       summary: Finish enrolment with a code from the app.
-      description: Returns ten recovery codes, shown only this once.
+      description: >
+        Returns ten recovery codes, shown only this once, and what was revoked: other login
+        sessions always, and unless `keep_existing_credentials` the user's API tokens and SSH keys
+        (credentials issued without two-factor).
       operationId: enableTwoFactor
       security:
         - bearerAuth: []
@@ -3750,8 +3753,9 @@ paths:
               required: [code]
               properties:
                 code: {type: string}
+                keep_existing_credentials: {type: boolean, default: false, description: "Keep the user's API tokens and SSH keys. By default switching two-factor on also revokes them (other login sessions always end)."}
       responses:
-        '200': {description: "{enabled: true, recovery_codes: [...]}"}
+        '200': {description: "{enabled: true, recovery_codes: [...], revoked: {sessions, api_tokens, ssh_keys}, kept_existing_credentials}"}
         '400': {description: The code is not valid}
         '409': {description: No setup in progress}
   /api/v1/user/2fa/disable:
@@ -3878,6 +3882,7 @@ paths:
       tags: [accounts]
       summary: Update email and display name.
       operationId: updateCurrentUser
+      x-requires-session-when-two-factor-on: true   # a plain API token gets 403 {code: session_required}
       security:
         - bearerAuth: []
       requestBody:
@@ -3899,6 +3904,7 @@ paths:
       summary: Change the password.
       description: Requires the current password. Revokes every other login session; API tokens are not affected.
       operationId: changePassword
+      x-requires-session-when-two-factor-on: true   # a plain API token gets 403 {code: session_required}
       security:
         - bearerAuth: []
       requestBody:
@@ -3949,6 +3955,7 @@ paths:
         are refused. The fingerprint is OpenSSH-style SHA256. A key can belong to only one account.
         At most 50 keys per user.
       operationId: addSshKey
+      x-requires-session-when-two-factor-on: true   # a plain API token gets 403 {code: session_required}
       security:
         - bearerAuth: []
       requestBody:
@@ -3986,6 +3993,7 @@ paths:
         Works for your account keys and for deploy keys you own. An expired key stays listed (expired: true)
         so it can be extended or deleted.
       operationId: updateSshKey
+      x-requires-session-when-two-factor-on: true   # a plain API token gets 403 {code: session_required}
       security:
         - bearerAuth: []
       parameters:
@@ -4007,6 +4015,7 @@ paths:
       tags: [accounts]
       summary: Delete one of your SSH keys.
       operationId: deleteSshKey
+      x-requires-session-when-two-factor-on: true   # a plain API token gets 403 {code: session_required}
       security:
         - bearerAuth: []
       parameters:
@@ -4037,6 +4046,7 @@ paths:
         the owner is the user who created it, so it stops working if that user loses access or is
         disabled. Needs admin permission on the repository. At most 50 per repository.
       operationId: addDeployKey
+      x-requires-session-when-two-factor-on: true   # a plain API token gets 403 {code: session_required}
       security:
         - bearerAuth: []
       parameters:
@@ -4064,6 +4074,7 @@ paths:
       tags: [accounts]
       summary: Remove a deploy key.
       operationId: deleteDeployKey
+      x-requires-session-when-two-factor-on: true   # a plain API token gets 403 {code: session_required}
       security:
         - bearerAuth: []
       parameters:

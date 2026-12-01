@@ -1973,6 +1973,25 @@ impl BlockingStore for SqliteStore {
         Ok(rows)
     }
 
+    fn delete_principal_api_tokens(
+        &self,
+        principal_id: &str,
+        except_token_id: Option<&str>,
+    ) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM tokens
+             WHERE principal_id = ?1 AND id != COALESCE(?2, '')
+               AND id NOT IN (SELECT token_id FROM login_sessions)",
+            params![principal_id, except_token_id],
+        )?)
+    }
+
+    fn delete_user_ssh_keys(&self, user_id: &str) -> Result<usize> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM ssh_keys WHERE user_id = ?1", params![user_id])?)
+    }
+
     fn purge_expired_tokens(&self) -> Result<usize> {
         // expires_at is RFC3339 UTC text written by the app; lexical comparison is correct for
         // that format. Tokens without an expiry are never purged.

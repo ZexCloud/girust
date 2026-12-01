@@ -182,6 +182,7 @@ pub async fn add_key(
     State(state): State<Arc<AppState>>,
     Json(req): Json<AddKeyRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    crate::server::two_factor::require_session_if_two_factor(&state, &auth).await?;
     let user_id = current_user_id(&state, &auth).await?;
     let (title, parsed) = prepare_key(req.title, &req.key)?;
     let expires_at = validate_expiry(req.expires_at)?;
@@ -249,6 +250,7 @@ pub async fn update_key(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, ApiError> {
+    crate::server::two_factor::require_session_if_two_factor(&state, &auth).await?;
     let key = own_key(&state, &auth, &id).await?;
 
     let new_expiry = match body.get("expires_at") {
@@ -285,6 +287,7 @@ pub async fn delete_key(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
+    crate::server::two_factor::require_session_if_two_factor(&state, &auth).await?;
     let key = own_key(&state, &auth, &id).await?;
     state
         .store
@@ -360,6 +363,7 @@ pub async fn add_deploy_key(
     Path(repo_id): Path<String>,
     Json(req): Json<AddDeployKeyRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    crate::server::two_factor::require_session_if_two_factor(&state, &auth).await?;
     let repo = repo_for_admin(&state, &auth, &repo_id).await?;
     // the key is owned by the creator, so it can never do more than the creator may
     let user_id = current_user_id(&state, &auth).await?;
@@ -406,6 +410,7 @@ pub async fn delete_deploy_key(
     State(state): State<Arc<AppState>>,
     Path((repo_id, key_id)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
+    crate::server::two_factor::require_session_if_two_factor(&state, &auth).await?;
     let repo = repo_for_admin(&state, &auth, &repo_id).await?;
     let key = state
         .store

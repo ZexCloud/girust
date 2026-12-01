@@ -146,6 +146,11 @@ pub trait Store: Send + Sync {
         user_id: &str,
         except_token_id: Option<&str>,
     ) -> Result<usize>;
+    async fn delete_principal_api_tokens(
+        &self,
+        principal_id: &str,
+        except_token_id: Option<&str>,
+    ) -> Result<usize>;
     async fn purge_expired_tokens(&self) -> Result<usize>;
     async fn create_one_time_token(&self, token: &OneTimeToken, max_per_hour: i64) -> Result<()>;
     async fn consume_one_time_token(
@@ -195,6 +200,7 @@ pub trait Store: Send + Sync {
         actor_name: Option<&str>,
         limit: i32,
     ) -> Result<Vec<AuditEntry>>;
+    async fn delete_user_ssh_keys(&self, user_id: &str) -> Result<usize>;
     async fn create_ssh_key(&self, key: &SshKey) -> Result<()>;
     async fn get_ssh_key(&self, id: &str) -> Result<Option<SshKey>>;
     async fn get_ssh_key_by_fingerprint(&self, fingerprint: &str) -> Result<Option<SshKey>>;
@@ -489,6 +495,13 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     ) -> Result<usize> {
         blocking(|| BlockingStore::delete_user_login_tokens(self, user_id, except_token_id))
     }
+    async fn delete_principal_api_tokens(
+        &self,
+        principal_id: &str,
+        except_token_id: Option<&str>,
+    ) -> Result<usize> {
+        blocking(|| BlockingStore::delete_principal_api_tokens(self, principal_id, except_token_id))
+    }
     async fn purge_expired_tokens(&self) -> Result<usize> {
         blocking(|| BlockingStore::purge_expired_tokens(self))
     }
@@ -574,6 +587,9 @@ impl<T: BlockingStore + Send + Sync> Store for T {
         limit: i32,
     ) -> Result<Vec<AuditEntry>> {
         blocking(|| BlockingStore::list_audit(self, before_id, actor_name, limit))
+    }
+    async fn delete_user_ssh_keys(&self, user_id: &str) -> Result<usize> {
+        blocking(|| BlockingStore::delete_user_ssh_keys(self, user_id))
     }
     async fn create_ssh_key(&self, key: &SshKey) -> Result<()> {
         blocking(|| BlockingStore::create_ssh_key(self, key))

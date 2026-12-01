@@ -51,6 +51,46 @@ fn is_app_code(input: &str) -> bool {
     input.len() == totp::DIGITS as usize && input.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// While a user has two-factor authentication on, changes to the things that grant access (SSH
+/// keys, deploy keys, the email address, the password) need a *signed-in session*, which has
+/// necessarily passed the second factor at login, and not a plain API token. Otherwise a stolen
+/// API token could register its own SSH key and keep access for good. Users without two-factor,
+/// and principals without a user account, are not affected.
+pub(crate) async fn require_session_if_two_factor(
+    state: &Arc<AppState>,
+    auth: &RequirePrincipal,
+) -> Result<(), ApiError> {
+    let Some(user) = state
+        .store
+        .get_user_by_principal_id(&auth.principal.id)
+        .await
+        .map_err(store_err("Failed to load user"))?
+    else {
+        return Ok(());
+    };
+    let on = state
+        .store
+        .get_totp(&user.id)
+        .await
+        .map_err(store_err("Failed to load two-factor settings"))?
+        .is_some_and(|c| c.confirmed);
+    if !on {
+        return Ok(());
+    }
+    let sessions = state
+        .store
+        .list_user_login_sessions(&user.id)
+        .await
+        .map_err(store_err("Failed to load sessions"))?;
+    if sessions.iter().any(|s| s.token_id == auth.token.id) {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(
+        "Two-factor authentication is on: this needs a signed-in session (log in with your password and code), not an API token",
+    )
+    .with_code("session_required"))
+}
+
 /// What the secret is bound to when sealed, so it cannot be moved to another user's row.
 fn secret_context(user_id: &str) -> String {
     format!("totp:{user_id}")
@@ -227,8 +267,13 @@ pub async fn setup(
 }
 
 #[derive(Deserialize)]
-pub struct CodeRequest {
+pub struct EnableRequest {
     pub code: String,
+    /// By default, switching two-factor on also revokes the credentials that were issued without
+    /// it: other login sessions, API tokens and SSH keys (including deploy keys) of this user.
+    /// Set this to keep the API tokens and SSH keys (other sessions are always ended).
+    #[serde(default)]
+    pub keep_existing_credentials: bool,
 }
 
 pub async fn enable(
@@ -236,7 +281,7 @@ pub async fn enable(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(req): Json<CodeRequest>,
+    Json(req): Json<EnableRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let user = current_user(&state, &auth).await?;
     let key = client_key(&state, peer, &headers);
@@ -268,9 +313,35 @@ pub async fn enable(
     if !confirmed {
         return Err(ApiError::conflict("No two-factor setup in progress"));
     }
+
+    // Credentials issued before two-factor existed never passed it. Other sessions always end;
+    // API tokens and SSH keys too unless the caller chose to keep them. The token making this
+    // request stays, so the user is not logged out of the call that protects them.
+    let sessions = state
+        .store
+        .delete_user_login_tokens(&user.id, Some(&auth.token.id))
+        .await
+        .map_err(store_err("Failed to end other sessions"))?;
+    let (api_tokens, ssh_keys) = if req.keep_existing_credentials {
+        (0, 0)
+    } else {
+        let t = state
+            .store
+            .delete_principal_api_tokens(&user.principal_id, Some(&auth.token.id))
+            .await
+            .map_err(store_err("Failed to revoke API tokens"))?;
+        let k = state
+            .store
+            .delete_user_ssh_keys(&user.id)
+            .await
+            .map_err(store_err("Failed to revoke SSH keys"))?;
+        (t, k)
+    };
     Ok(Json(ApiResponse::success(json!({
         "enabled": true,
         "recovery_codes": codes,
+        "revoked": {"sessions": sessions, "api_tokens": api_tokens, "ssh_keys": ssh_keys},
+        "kept_existing_credentials": req.keep_existing_credentials,
     }))))
 }
 

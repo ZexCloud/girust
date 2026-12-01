@@ -710,3 +710,346 @@ async fn a_malformed_environment_key_stops_the_server_from_starting() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// API tokens and SSH keys
+
+const KEY_PUB: &str = include_str!("fixtures/ssh/ed.pub");
+const KEY2_PUB: &str = include_str!("fixtures/ssh/ec.pub");
+
+impl Env {
+    async fn principal_id(&self, tok: &str) -> String {
+        self.me(tok).await["principal_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+    /// A plain API token (not a login session), minted by the admin for the user.
+    async fn api_token(&self, principal_id: &str) -> String {
+        let (st, body) = self
+            .post_as(
+                &self.server.admin_token,
+                &format!("/api/v1/admin/principals/{principal_id}/tokens"),
+                json!({"description": "ci"}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{body}");
+        body["data"]["token"].as_str().unwrap().to_string()
+    }
+    async fn post_as(&self, tok: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        self.post(Some(tok), path, body).await
+    }
+    async fn send(
+        &self,
+        m: reqwest::Method,
+        tok: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut r = self.c.request(m, self.url(path)).bearer_auth(tok);
+        if let Some(b) = body {
+            r = r.json(&b);
+        }
+        let r = r.send().await.unwrap();
+        (r.status(), r.json().await.unwrap_or(Value::Null))
+    }
+    /// Turns two-factor on with a session token. Returns (secret, response body).
+    async fn turn_on(&self, tok: &str, keep: Option<bool>) -> (String, Value) {
+        let (st, setup) = self
+            .post(
+                Some(tok),
+                "/api/v1/user/2fa/setup",
+                json!({"password": PASSWORD}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{setup}");
+        let secret = setup["data"]["secret"].as_str().unwrap().to_string();
+        let mut body = json!({"code": code(&secret, -1)});
+        if let Some(k) = keep {
+            body["keep_existing_credentials"] = json!(k);
+        }
+        let (st, en) = self.post(Some(tok), "/api/v1/user/2fa/enable", body).await;
+        assert_eq!(st, StatusCode::OK, "{en}");
+        (secret, en)
+    }
+}
+
+fn session_required(st: StatusCode, body: &Value) -> bool {
+    st == StatusCode::FORBIDDEN && body["code"] == "session_required"
+}
+
+#[tokio::test]
+async fn while_two_factor_is_on_an_api_token_cannot_register_keys_or_change_the_email_or_password()
+{
+    let e = Env::with_mail().await;
+    let (_secret, _, session) = e.enrol("alice").await;
+    let pat = e.api_token(&e.principal_id(&session).await).await;
+
+    // a repository to hang a deploy key on (made with the session)
+    let (st, repo) = e
+        .send(
+            reqwest::Method::POST,
+            &session,
+            "/api/v1/repos",
+            Some(json!({"name": "r"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let repo_id = repo["data"]["id"].as_str().unwrap().to_string();
+
+    // the API token is refused for everything that grants access...
+    let (st, b) = e
+        .send(
+            reqwest::Method::POST,
+            &pat,
+            "/api/v1/user/keys",
+            Some(json!({"key": KEY_PUB})),
+        )
+        .await;
+    assert!(session_required(st, &b), "{st} {b}");
+    let (st, b) = e
+        .send(
+            reqwest::Method::POST,
+            &pat,
+            &format!("/api/v1/repos/{repo_id}/keys"),
+            Some(json!({"key": KEY_PUB})),
+        )
+        .await;
+    assert!(session_required(st, &b), "{st} {b}");
+    let (st, b) = e
+        .send(
+            reqwest::Method::PATCH,
+            &pat,
+            "/api/v1/user",
+            Some(json!({"email": "evil@example.org"})),
+        )
+        .await;
+    assert!(session_required(st, &b), "{st} {b}");
+    let (st, b) = e
+        .send(
+            reqwest::Method::PUT,
+            &pat,
+            "/api/v1/user/password",
+            Some(json!({"current_password": PASSWORD, "new_password": "something else entirely"})),
+        )
+        .await;
+    assert!(session_required(st, &b), "{st} {b}");
+    assert_eq!(
+        e.me(&session).await["email"],
+        "alice@example.org",
+        "the email did not change"
+    );
+
+    // ...but is otherwise an ordinary token: reading, other changes and normal work are untouched
+    assert_eq!(
+        e.send(reqwest::Method::GET, &pat, "/api/v1/user/keys", None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        e.send(reqwest::Method::GET, &pat, "/api/v1/user", None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        e.send(
+            reqwest::Method::PATCH,
+            &pat,
+            "/api/v1/user",
+            Some(json!({"display_name": "Alice"}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        e.send(
+            reqwest::Method::POST,
+            &pat,
+            "/api/v1/repos",
+            Some(json!({"name": "from-token"}))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+
+    // the signed-in session (which passed the second factor) may do all of it
+    let (st, key) = e
+        .send(
+            reqwest::Method::POST,
+            &session,
+            "/api/v1/user/keys",
+            Some(json!({"key": KEY_PUB})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{key}");
+    let key_id = key["data"]["id"].as_str().unwrap();
+    let (st, _) = e
+        .send(
+            reqwest::Method::POST,
+            &session,
+            &format!("/api/v1/repos/{repo_id}/keys"),
+            Some(json!({"key": KEY2_PUB})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    // and the token cannot remove a key either (that would let it swap one for another)
+    let (st, b) = e
+        .send(
+            reqwest::Method::DELETE,
+            &pat,
+            &format!("/api/v1/user/keys/{key_id}"),
+            None,
+        )
+        .await;
+    assert!(session_required(st, &b), "{st} {b}");
+    assert_eq!(
+        e.send(
+            reqwest::Method::PATCH,
+            &session,
+            "/api/v1/user",
+            Some(json!({"email": "alice2@example.org"}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn without_two_factor_nothing_changes_for_api_tokens() {
+    let e = Env::with_mail().await;
+    let session = e.user("bob").await;
+    let pat = e.api_token(&e.principal_id(&session).await).await;
+    let (st, b) = e
+        .send(
+            reqwest::Method::POST,
+            &pat,
+            "/api/v1/user/keys",
+            Some(json!({"key": KEY_PUB})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    assert_eq!(
+        e.send(
+            reqwest::Method::PATCH,
+            &pat,
+            "/api/v1/user",
+            Some(json!({"email": "bob2@example.org"}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn switching_two_factor_on_revokes_what_was_issued_without_it() {
+    let e = Env::with_mail().await;
+    let s1 = e.user("alice").await;
+    let s2 = e.login("alice", PASSWORD).await; // another device
+    let pat = e.api_token(&e.principal_id(&s1).await).await;
+    let (st, _) = e
+        .send(
+            reqwest::Method::POST,
+            &s1,
+            "/api/v1/user/keys",
+            Some(json!({"key": KEY_PUB})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(
+        e.send(reqwest::Method::GET, &pat, "/api/v1/user", None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let (_, en) = e.turn_on(&s1, None).await; // default: revoke
+    assert_eq!(
+        en["data"]["revoked"],
+        json!({"sessions": 1, "api_tokens": 1, "ssh_keys": 1}),
+        "{en}"
+    );
+    assert_eq!(en["data"]["kept_existing_credentials"], false);
+
+    assert_eq!(
+        e.send(reqwest::Method::GET, &s2, "/api/v1/user", None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED,
+        "other session ended"
+    );
+    assert_eq!(
+        e.send(reqwest::Method::GET, &pat, "/api/v1/user", None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED,
+        "old API token revoked"
+    );
+    let (st, keys) = e
+        .send(reqwest::Method::GET, &s1, "/api/v1/user/keys", None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(keys["data"].as_array().unwrap().is_empty(), "{keys}");
+    assert_eq!(
+        e.send(reqwest::Method::GET, &s1, "/api/v1/user", None)
+            .await
+            .0,
+        StatusCode::OK,
+        "the session that turned it on stays"
+    );
+}
+
+#[tokio::test]
+async fn the_user_can_choose_to_keep_tokens_and_keys_but_other_sessions_always_end() {
+    let e = Env::with_mail().await;
+    let s1 = e.user("alice").await;
+    let s2 = e.login("alice", PASSWORD).await;
+    let pat = e.api_token(&e.principal_id(&s1).await).await;
+    e.send(
+        reqwest::Method::POST,
+        &s1,
+        "/api/v1/user/keys",
+        Some(json!({"key": KEY_PUB})),
+    )
+    .await;
+
+    let (_, en) = e.turn_on(&s1, Some(true)).await;
+    assert_eq!(
+        en["data"]["revoked"],
+        json!({"sessions": 1, "api_tokens": 0, "ssh_keys": 0}),
+        "{en}"
+    );
+    assert_eq!(en["data"]["kept_existing_credentials"], true);
+    assert_eq!(
+        e.send(reqwest::Method::GET, &s2, "/api/v1/user", None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        e.send(reqwest::Method::GET, &pat, "/api/v1/user", None)
+            .await
+            .0,
+        StatusCode::OK,
+        "kept on request"
+    );
+    let (_, keys) = e
+        .send(reqwest::Method::GET, &s1, "/api/v1/user/keys", None)
+        .await;
+    assert_eq!(keys["data"].as_array().unwrap().len(), 1);
+    // kept tokens are still barred from managing credentials
+    let (st, b) = e
+        .send(
+            reqwest::Method::POST,
+            &pat,
+            "/api/v1/user/keys",
+            Some(json!({"key": KEY2_PUB})),
+        )
+        .await;
+    assert!(session_required(st, &b));
+}

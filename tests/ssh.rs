@@ -1545,3 +1545,122 @@ async fn connections_that_never_authenticate_are_closed_but_authenticated_ones_a
     );
     assert!(!stderr(&out).contains("timed out"), "{}", stderr(&out));
 }
+
+// ---------------------------------------------------------------------------------------------
+// two-factor authentication gates what grants SSH access
+
+fn totp_code(secret: &str, step_offset: i64) -> String {
+    use data_encoding::BASE32_NOPAD;
+    let key = BASE32_NOPAD.decode(secret.as_bytes()).unwrap();
+    let step = girust::auth::totp::step_at(chrono::Utc::now().timestamp()) + step_offset;
+    format!("{:06}", girust::auth::totp::hotp(&key, step as u64, 6))
+}
+
+impl Env {
+    /// Turns two-factor on with `token` (a login session); returns the response body.
+    async fn enable_two_factor(&self, token: &str, keep: bool) -> Value {
+        let setup: Value = self
+            .client
+            .post(format!("{}/api/v1/user/2fa/setup", self.base()))
+            .bearer_auth(token)
+            .json(&json!({"password": PASSWORD}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let secret = setup["data"]["secret"].as_str().unwrap();
+        let r = self
+            .client
+            .post(format!("{}/api/v1/user/2fa/enable", self.base()))
+            .bearer_auth(token)
+            .json(&json!({"code": totp_code(secret, -1), "keep_existing_credentials": keep}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn two_factor_revokes_ssh_keys_by_default_but_a_session_can_register_them_again() {
+    let s = seeded().await;
+    let env = &s.env;
+    let url = env.url("alice", "r1");
+    let ls = |key: &Path| env.git(key, s.work.path(), &["ls-remote", &url]);
+    assert!(ls(&s.alice.key).status.success(), "the key works before");
+
+    let en = env.enable_two_factor(&s.alice.token, false).await;
+    assert_eq!(en["data"]["revoked"]["ssh_keys"], 1, "{en}");
+    let out = ls(&s.alice.key);
+    assert!(
+        !out.status.success(),
+        "a key registered before two-factor must stop working"
+    );
+    assert!(
+        stderr(&out).contains("Permission denied"),
+        "{}",
+        stderr(&out)
+    );
+
+    // the signed-in session (it passed the second factor) can register a key again
+    let public = std::fs::read_to_string(s.alice.key.with_extension("pub")).unwrap();
+    let r = env
+        .client
+        .post(format!("{}/api/v1/user/keys", env.base()))
+        .bearer_auth(&s.alice.token)
+        .json(&json!({"key": public}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert!(ls(&s.alice.key).status.success(), "and it works again");
+
+    // a plain API token cannot grant SSH access to a key of its own
+    let evil = env.keygen("evil");
+    let pat: Value = env
+        .client
+        .post(format!(
+            "{}/api/v1/admin/principals/{}/tokens",
+            env.base(),
+            s.alice.principal_id
+        ))
+        .bearer_auth(&env.server.admin_token)
+        .json(&json!({"description": "ci"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pat = pat["data"]["token"].as_str().unwrap();
+    let r = env
+        .client
+        .post(format!("{}/api/v1/user/keys", env.base()))
+        .bearer_auth(pat)
+        .json(&json!({"key": std::fs::read_to_string(evil.with_extension("pub")).unwrap()}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert!(
+        !ls(&evil).status.success(),
+        "the unregistered key gets nowhere"
+    );
+}
+
+#[tokio::test]
+async fn keys_can_be_kept_when_two_factor_is_switched_on() {
+    let s = seeded().await;
+    let env = &s.env;
+    let url = env.url("alice", "r1");
+    let en = env.enable_two_factor(&s.alice.token, true).await;
+    assert_eq!(en["data"]["revoked"]["ssh_keys"], 0, "{en}");
+    assert!(
+        env.git(&s.alice.key, s.work.path(), &["ls-remote", &url])
+            .status
+            .success()
+    );
+}

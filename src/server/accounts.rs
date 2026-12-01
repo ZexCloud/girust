@@ -362,6 +362,10 @@ pub async fn update_me(
     State(state): State<Arc<AppState>>,
     Json(req): Json<UpdateMeRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    // the address decides where password-reset mail goes; the display name is just a label
+    if req.email.is_some() {
+        crate::server::two_factor::require_session_if_two_factor(&state, &auth).await?;
+    }
     let mut user = current_user(&state, &auth).await?;
 
     if let Some(email) = req.email {
@@ -397,6 +401,7 @@ pub async fn change_password(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ChangePasswordRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    crate::server::two_factor::require_session_if_two_factor(&state, &auth).await?;
     let mut user = current_user(&state, &auth).await?;
 
     let Some(hash) = user.password_hash.clone() else {
