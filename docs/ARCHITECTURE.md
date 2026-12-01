@@ -534,7 +534,7 @@ Migration 0005 adds `audit_log`. A middleware on `/api/v1/admin` records every n
 - Actor columns are not foreign keys, so entries outlive the user or token they name. Bodies and query strings are **never** stored (they can hold passwords) [ran: test checks the password and email of a create-user call are absent].
 - Failed requests are recorded with their status (404 etc.). Attempts without valid admin credentials are **not** recorded; they are request-log noise.
 - **Caveat:** the row is written after the handler ran, so a crash in between loses it, and a failed insert is logged but does not fail the request. It is a record of what happened, not a gate. Read-only admin requests are not logged.
-- **Not done:** no retention or purge (the table grows without bound); no per-action names (method + path only); only the admin API is covered, not other privileged operations such as the CLI.
+- **Retention:** see 20.19. **Not done:** no per-action names (method + path only); only the admin API is covered, not other privileged operations such as the CLI.
 - **Verified [ran]:** 3 real-server tests (attribution to user vs bootstrap, original path, statuses, reads and rejected attempts absent, no secrets stored; admin-only access, filter, paging in pages of 2 with strictly decreasing ids, bad cursor 400; entries survive deactivating the actor).
 
 ### 20.9 Concurrent writes and storage limits
@@ -629,4 +629,9 @@ A user with two-factor on may switch on **token protection** (`PUT /user/2fa/tok
 - **Side effect worth knowing:** a locked token is refused even for *public* repositories on the content API (a presented credential has to be good), though anonymous access works. For git, a public repository is read anonymously by git itself without ever sending the token, so the gate shows only on private repositories and on pushes.
 - **Verified [ran]:** 4 real-server tests incl. a real `git` client over HTTP (works before; refused with 403 after, on a private repo; works once unlocked), LFS, REST, the content API, a session unaffected, unlocking per token, a recovery code spent once, session and admin-token unlock refused, a wrong code leaves it locked, the window expiring (stored time moved into the past) and re-unlocking, the policy off, two-factor disabled, a user without two-factor never gated (and unable to switch it on), and ten wrong unlock codes locking the account out. **Negative controls:** with the gate disabled the locked token is accepted; with the code check disabled any code unlocks; both tests fail. Two of my own test mistakes were caught on the way (git reads public repos anonymously; the admin token gets 401, not 400).
 - **Not done:** no "lock again now" call (revoke the token instead); no per-request code (the window is the design: git cannot send one); the unlock needs the API, there is no credential-helper integration yet, so with git you unlock first and then push within the window.
+
+### 20.19 Audit log retention
+`audit_retention_days` (`GIRUST_AUDIT_RETENTION_DAYS`, 0 to 36,500) deletes admin audit entries older than that many days in the hourly maintenance pass, and logs how many it removed. **The default is 0, which keeps everything**: deleting an audit trail should be a decision, not a surprise. The cutoff compares the stored RFC 3339 UTC text, which orders correctly as text.
+- **Verified [ran]:** a maintenance test (three entries at 400, 40 and 1 days: the default keeps all three; with 30 days the older two go and only the recent one stays; a second pass changes nothing) and the config tests (default, environment override, range checks, mentioned in `server.toml.example`).
+- **Not done:** the purge is itself only a log line, not an audit entry; there is no export before deletion.
 

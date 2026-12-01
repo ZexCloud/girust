@@ -213,6 +213,7 @@ pub trait Store: Send + Sync {
         used_at: &DateTime<Utc>,
     ) -> Result<()>;
     async fn delete_passkey(&self, user_id: &str, id: &str) -> Result<bool>;
+    async fn purge_audit(&self, before: &DateTime<Utc>) -> Result<usize>;
     async fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
     async fn list_audit(
         &self,
@@ -632,6 +633,9 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn delete_passkey(&self, user_id: &str, id: &str) -> Result<bool> {
         blocking(|| BlockingStore::delete_passkey(self, user_id, id))
+    }
+    async fn purge_audit(&self, before: &DateTime<Utc>) -> Result<usize> {
+        blocking(|| BlockingStore::purge_audit(self, before))
     }
     async fn record_audit(&self, entry: &AuditEntry) -> Result<()> {
         blocking(|| BlockingStore::record_audit(self, entry))

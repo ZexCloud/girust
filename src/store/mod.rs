@@ -250,6 +250,8 @@ pub trait BlockingStore: Send + Sync {
     fn delete_passkey(&self, user_id: &str, id: &str) -> Result<bool>;
 
     // Admin audit log
+    /// Deletes entries older than `before`. Returns how many.
+    fn purge_audit(&self, before: &DateTime<Utc>) -> Result<usize>;
     fn record_audit(&self, entry: &AuditEntry) -> Result<()>;
     /// Newest first. `before_id` pages backwards; `actor_name` filters.
     fn list_audit(

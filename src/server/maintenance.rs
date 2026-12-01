@@ -30,6 +30,19 @@ pub async fn run_once(state: &Arc<AppState>) -> usize {
         tracing::info!("maintenance: removed {stale} stale partial LFS upload(s)");
     }
 
+    // audit log retention (0 = keep everything)
+    let days = state.limits.audit_retention_days;
+    if days > 0 {
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(days);
+        match state.store.purge_audit(&cutoff).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(
+                "maintenance: deleted {n} audit log entries older than {days} day(s)"
+            ),
+            Err(e) => tracing::warn!("maintenance: failed to purge the audit log: {e}"),
+        }
+    }
+
     if let Err(e) = state
         .store
         .purge_expired_one_time_tokens(&chrono::Utc::now())
@@ -116,5 +129,59 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    fn audit(path: &str, at: chrono::DateTime<Utc>) -> crate::types::AuditEntry {
+        crate::types::AuditEntry {
+            id: 0,
+            at,
+            actor_user_id: None,
+            actor_name: "bootstrap-token".into(),
+            token_id: "t".into(),
+            method: "POST".into(),
+            path: path.into(),
+            status: 200,
+            ip: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn audit_entries_are_deleted_only_when_a_retention_is_set_and_only_old_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(dir.path().join("t.db")).unwrap();
+        store.initialize().unwrap();
+        store
+            .record_audit(&audit("/ancient", Utc::now() - Dur::days(400)))
+            .unwrap();
+        store
+            .record_audit(&audit("/old", Utc::now() - Dur::days(40)))
+            .unwrap();
+        store
+            .record_audit(&audit("/recent", Utc::now() - Dur::days(1)))
+            .unwrap();
+        let store: Arc<dyn crate::store::Store> = Arc::new(store);
+
+        // the default keeps everything, however old
+        let state = Arc::new(AppState::new(store.clone(), dir.path().to_path_buf(), None));
+        run_once(&state).await;
+        assert_eq!(store.list_audit(None, None, 100).await.unwrap().len(), 3);
+
+        // 30 days: the two older ones go, the recent one stays
+        let limits = crate::config::Limits {
+            audit_retention_days: 30,
+            ..Default::default()
+        };
+        let state = Arc::new(
+            AppState::new(store.clone(), dir.path().to_path_buf(), None).with_limits(limits),
+        );
+        run_once(&state).await;
+        let left = store.list_audit(None, None, 100).await.unwrap();
+        assert_eq!(
+            left.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            vec!["/recent"]
+        );
+        // a second pass changes nothing
+        run_once(&state).await;
+        assert_eq!(store.list_audit(None, None, 100).await.unwrap().len(), 1);
     }
 }

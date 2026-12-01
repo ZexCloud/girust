@@ -2027,6 +2027,14 @@ impl BlockingStore for SqliteStore {
         )? > 0)
     }
 
+    fn purge_audit(&self, before: &DateTime<Utc>) -> Result<usize> {
+        // `at` is RFC 3339 UTC text written by this server, which compares correctly as text
+        Ok(self.conn().execute(
+            "DELETE FROM audit_log WHERE at < ?1",
+            params![format_datetime(before)],
+        )?)
+    }
+
     fn record_audit(&self, e: &AuditEntry) -> Result<()> {
         self.conn().execute(
             "INSERT INTO audit_log (at, actor_user_id, actor_name, token_id, method, path, status, ip)

@@ -42,6 +42,9 @@ pub struct Limits {
     /// How long an API token stays unlocked after its two-factor code was accepted, for users who
     /// switched on two-factor protection of tokens, in minutes. (`GIRUST_TOKEN_UNLOCK_MINUTES`)
     pub token_unlock_minutes: i64,
+    /// Admin audit log entries older than this many days are deleted by the hourly maintenance.
+    /// 0 keeps them forever. (`GIRUST_AUDIT_RETENTION_DAYS`)
+    pub audit_retention_days: i64,
     /// Number of database connections. Unset = one per core, between 2 and 8. (`GIRUST_DB_POOL_SIZE`)
     pub db_pool_size: Option<usize>,
 }
@@ -63,6 +66,7 @@ impl Default for Limits {
             ssh_auth_failures_per_window: 60,
             ssh_auth_timeout_secs: 60,
             token_unlock_minutes: 720,
+            audit_retention_days: 0,
             db_pool_size: None,
         }
     }
@@ -124,6 +128,7 @@ impl Limits {
         );
         set!("GIRUST_SSH_AUTH_TIMEOUT_SECS", self.ssh_auth_timeout_secs);
         set!("GIRUST_TOKEN_UNLOCK_MINUTES", self.token_unlock_minutes);
+        set!("GIRUST_AUDIT_RETENTION_DAYS", self.audit_retention_days);
         if let Some(v) = get("GIRUST_DB_POOL_SIZE") {
             self.db_pool_size = Some(parse_var("GIRUST_DB_POOL_SIZE", &v)?);
         }
@@ -180,6 +185,7 @@ impl Limits {
             1,
             7 * 24 * 60,
         )?;
+        within("audit_retention_days", self.audit_retention_days, 0, 36_500)?;
         within(
             "ssh_connections_per_minute",
             self.ssh_connections_per_minute,
@@ -250,6 +256,7 @@ mod tests {
         assert_eq!(l.session_days, 30);
         assert_eq!(l.db_pool_size, None);
         assert_eq!(l.token_unlock_minutes, 720);
+        assert_eq!(l.audit_retention_days, 0);
     }
 
     #[test]
@@ -278,6 +285,7 @@ mod tests {
             "GIRUST_SSH_AUTH_FAILURES_PER_WINDOW",
             "GIRUST_SSH_AUTH_TIMEOUT_SECS",
             "GIRUST_TOKEN_UNLOCK_MINUTES",
+            "GIRUST_AUDIT_RETENTION_DAYS",
             "GIRUST_DB_POOL_SIZE",
         ] {
             assert!(
@@ -342,6 +350,7 @@ mod tests {
             ("GIRUST_SSH_AUTH_FAILURES_PER_WINDOW", "13"),
             ("GIRUST_SSH_AUTH_TIMEOUT_SECS", "14"),
             ("GIRUST_TOKEN_UNLOCK_MINUTES", "15"),
+            ("GIRUST_AUDIT_RETENTION_DAYS", "16"),
             ("GIRUST_DB_POOL_SIZE", "10"),
         ]))
         .unwrap();
@@ -362,6 +371,7 @@ mod tests {
                 ssh_auth_failures_per_window: 13,
                 ssh_auth_timeout_secs: 14,
                 token_unlock_minutes: 15,
+                audit_retention_days: 16,
                 db_pool_size: Some(10),
             }
         );
@@ -411,6 +421,8 @@ mod tests {
         );
         assert!(bad(|l| l.ssh_auth_timeout_secs = 0).contains("ssh_auth_timeout_secs"));
         assert!(bad(|l| l.token_unlock_minutes = 0).contains("token_unlock_minutes"));
+        assert!(bad(|l| l.audit_retention_days = -1).contains("audit_retention_days"));
+        assert!(bad(|l| l.audit_retention_days = 36_501).contains("audit_retention_days"));
         assert!(bad(|l| l.token_unlock_minutes = 7 * 24 * 60 + 1).contains("token_unlock_minutes"));
         assert!(bad(|l| l.db_pool_size = Some(0)).contains("db_pool_size"));
         assert!(bad(|l| l.db_pool_size = Some(1000)).contains("db_pool_size"));
