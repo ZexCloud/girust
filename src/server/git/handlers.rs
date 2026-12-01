@@ -186,15 +186,16 @@ pub async fn info_refs(
 
     let path = repo_path(&state.data_dir, &ctx.namespace.id, &ctx.repo_name);
 
-    if is_write && !path.exists() {
-        if let Err(e) = init_bare_repo(&path).await {
-            warn!("Failed to init bare repo: {e}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to initialize repository",
-            )
-                .into_response();
-        }
+    if is_write
+        && !path.exists()
+        && let Err(e) = init_bare_repo(&path).await
+    {
+        warn!("Failed to init bare repo: {e}");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to initialize repository",
+        )
+            .into_response();
     }
 
     if !path.exists() && repo.is_some() {
@@ -325,15 +326,15 @@ pub async fn git_receive_pack(
 
     let path = repo_path(&state.data_dir, &ctx.namespace.id, &ctx.repo_name);
 
-    if !path.exists() {
-        if let Err(e) = init_bare_repo(&path).await {
-            warn!("Failed to init bare repo: {e}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to initialize repository",
-            )
-                .into_response();
-        }
+    if !path.exists()
+        && let Err(e) = init_bare_repo(&path).await
+    {
+        warn!("Failed to init bare repo: {e}");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to initialize repository",
+        )
+            .into_response();
     }
 
     let after_state = Arc::clone(&state);
@@ -355,10 +356,10 @@ pub async fn git_receive_pack(
             if let Err(e) = after_state.store.update_repo_last_push(&repo_id).await {
                 warn!("Failed to update last_push_at: {e}");
             }
-            if let Ok(size) = calculate_repo_size(&after_path).await {
-                if let Err(e) = after_state.store.update_repo_size(&repo_id, size).await {
-                    warn!("Failed to update repo size: {e}");
-                }
+            if let Ok(size) = calculate_repo_size(&after_path).await
+                && let Err(e) = after_state.store.update_repo_size(&repo_id, size).await
+            {
+                warn!("Failed to update repo size: {e}");
             }
         },
     ) {

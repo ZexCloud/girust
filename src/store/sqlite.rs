@@ -985,13 +985,13 @@ impl BlockingStore for SqliteStore {
             ));
         }
 
-        if let Some(existing) = self.get_folder_by_path(&folder.namespace_id, &normalized_new)? {
-            if existing.id != id {
-                return Err(Error::Conflict(format!(
-                    "Folder already exists at path '{}'",
-                    normalized_new
-                )));
-            }
+        if let Some(existing) = self.get_folder_by_path(&folder.namespace_id, &normalized_new)?
+            && existing.id != id
+        {
+            return Err(Error::Conflict(format!(
+                "Folder already exists at path '{}'",
+                normalized_new
+            )));
         }
 
         let old_path = &folder.path;
@@ -1168,10 +1168,10 @@ impl BlockingStore for SqliteStore {
 
     fn upsert_namespace_grant(&self, grant: &NamespaceGrant) -> Result<()> {
         // Check if the namespace belongs to another principal as their primary
-        if let Some(owner) = self.get_principal_by_primary_namespace_id(&grant.namespace_id)? {
-            if owner.id != grant.principal_id {
-                return Err(Error::PrimaryNamespaceGrant);
-            }
+        if let Some(owner) = self.get_principal_by_primary_namespace_id(&grant.namespace_id)?
+            && owner.id != grant.principal_id
+        {
+            return Err(Error::PrimaryNamespaceGrant);
         }
 
         self.conn().execute(

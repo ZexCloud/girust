@@ -65,10 +65,10 @@ pub async fn validate_token(
         return Err(TokenValidationError::InvalidToken);
     }
 
-    if let Some(expires_at) = &token.expires_at {
-        if expires_at < &Utc::now() {
-            return Err(TokenValidationError::TokenExpired);
-        }
+    if let Some(expires_at) = &token.expires_at
+        && expires_at < &Utc::now()
+    {
+        return Err(TokenValidationError::TokenExpired);
     }
 
     if !allow_admin && token.is_admin {

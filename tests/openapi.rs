@@ -13,10 +13,10 @@ fn collect_refs(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::Object(m) => {
             for (k, val) in m {
-                if k == "$ref" {
-                    if let Some(s) = val.as_str() {
-                        out.push(s.to_string());
-                    }
+                if k == "$ref"
+                    && let Some(s) = val.as_str()
+                {
+                    out.push(s.to_string());
                 }
                 collect_refs(val, out);
             }

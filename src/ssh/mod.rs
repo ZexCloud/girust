@@ -385,10 +385,11 @@ impl russh::server::Handler for Connection {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         // git sends GIT_PROTOCOL=version=2; every other variable is ignored
-        if variable_name == "GIT_PROTOCOL" && is_safe_git_protocol(variable_value) {
-            if let Some(ch) = self.channels.get_mut(&channel) {
-                ch.git_protocol = Some(variable_value.to_string());
-            }
+        if variable_name == "GIT_PROTOCOL"
+            && is_safe_git_protocol(variable_value)
+            && let Some(ch) = self.channels.get_mut(&channel)
+        {
+            ch.git_protocol = Some(variable_value.to_string());
         }
         Ok(())
     }
@@ -715,10 +716,10 @@ async fn run_exec(
         if let Err(e) = state.store.update_repo_last_push(&repo.id).await {
             tracing::warn!("failed to update last_push_at: {e}");
         }
-        if let Ok(size) = calculate_repo_size(&path).await {
-            if let Err(e) = state.store.update_repo_size(&repo.id, size).await {
-                tracing::warn!("failed to update repo size: {e}");
-            }
+        if let Ok(size) = calculate_repo_size(&path).await
+            && let Err(e) = state.store.update_repo_size(&repo.id, size).await
+        {
+            tracing::warn!("failed to update repo size: {e}");
         }
     }
     Ok(code)

@@ -86,15 +86,15 @@ pub async fn list_refs(
 
     if let Ok(branches) = git_repo.branches(None) {
         for (branch, _branch_type) in branches.flatten() {
-            if let Some(name) = branch.name().ok().flatten() {
-                if let Some(reference) = branch.get().target() {
-                    refs.push(RefResponse {
-                        name: name.to_string(),
-                        ref_type: "branch".to_string(),
-                        commit_sha: reference.to_string(),
-                        is_default: default_branch.as_deref() == Some(name),
-                    });
-                }
+            if let Some(name) = branch.name().ok().flatten()
+                && let Some(reference) = branch.get().target()
+            {
+                refs.push(RefResponse {
+                    name: name.to_string(),
+                    ref_type: "branch".to_string(),
+                    commit_sha: reference.to_string(),
+                    is_default: default_branch.as_deref() == Some(name),
+                });
             }
         }
     }
@@ -103,21 +103,21 @@ pub async fn list_refs(
         // `iter()` yields Result<Option<&str>>; entries that are not valid UTF-8 are skipped
         for tag_name in tag_names.iter().flatten().flatten() {
             let tag_ref = format!("refs/tags/{tag_name}");
-            if let Ok(reference) = git_repo.find_reference(&tag_ref) {
-                if let Some(oid) = reference.target() {
-                    let commit_sha = if let Ok(tag) = git_repo.find_tag(oid) {
-                        tag.target_id().to_string()
-                    } else {
-                        oid.to_string()
-                    };
+            if let Ok(reference) = git_repo.find_reference(&tag_ref)
+                && let Some(oid) = reference.target()
+            {
+                let commit_sha = if let Ok(tag) = git_repo.find_tag(oid) {
+                    tag.target_id().to_string()
+                } else {
+                    oid.to_string()
+                };
 
-                    refs.push(RefResponse {
-                        name: tag_name.to_string(),
-                        ref_type: "tag".to_string(),
-                        commit_sha,
-                        is_default: false,
-                    });
-                }
+                refs.push(RefResponse {
+                    name: tag_name.to_string(),
+                    ref_type: "tag".to_string(),
+                    commit_sha,
+                    is_default: false,
+                });
             }
         }
     }
@@ -184,10 +184,10 @@ pub async fn list_commits(
             oid_result.map_err(|e| ApiError::internal(format!("Revwalk error: {e}")))?;
         let commit = get_commit(&git_repo, commit_oid)?;
 
-        if let Some(filter_path) = path_filter {
-            if !commit_touches_path(&commit, filter_path) {
-                continue;
-            }
+        if let Some(filter_path) = path_filter
+            && !commit_touches_path(&commit, filter_path)
+        {
+            continue;
         }
 
         let stats = compute_commit_stats(&git_repo, &commit);
@@ -734,12 +734,12 @@ pub async fn get_readme(
     let mut readme_filename = String::new();
 
     for name in README_FILENAMES {
-        if let Ok(entry) = tree.get_path(std::path::Path::new(name)) {
-            if entry.kind() == Some(ObjectType::Blob) {
-                readme_filename = name.to_string();
-                readme_file = Some(entry);
-                break;
-            }
+        if let Ok(entry) = tree.get_path(std::path::Path::new(name))
+            && entry.kind() == Some(ObjectType::Blob)
+        {
+            readme_filename = name.to_string();
+            readme_file = Some(entry);
+            break;
         }
     }
 
@@ -1307,11 +1307,12 @@ pub async fn get_blob_enhanced(
     let mut frontmatter = None;
     let mut body = None;
 
-    if params.parsed.unwrap_or(false) && !binary_content {
-        if let Some((fm, bd)) = parse_frontmatter(&encoded_content) {
-            frontmatter = Some(fm);
-            body = Some(bd);
-        }
+    if params.parsed.unwrap_or(false)
+        && !binary_content
+        && let Some((fm, bd)) = parse_frontmatter(&encoded_content)
+    {
+        frontmatter = Some(fm);
+        body = Some(bd);
     }
 
     let (history, history_cursor, history_has_more) = if params.history.unwrap_or(false) {

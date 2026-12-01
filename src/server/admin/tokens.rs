@@ -109,38 +109,38 @@ pub async fn token_to_response(
         },
     };
 
-    if !token.is_admin {
-        if let Some(principal_id) = &token.principal_id {
-            let ns_grants = state
-                .store
-                .list_principal_namespace_grants(principal_id)
-                .await
-                .map_err(|e| ApiError::from_store(e, "Failed to list namespace grants"))?;
+    if !token.is_admin
+        && let Some(principal_id) = &token.principal_id
+    {
+        let ns_grants = state
+            .store
+            .list_principal_namespace_grants(principal_id)
+            .await
+            .map_err(|e| ApiError::from_store(e, "Failed to list namespace grants"))?;
 
-            response.namespace_grants = ns_grants
-                .into_iter()
-                .map(|g| NamespaceGrantResponse {
-                    namespace_id: g.namespace_id,
-                    allow: g.allow_bits.to_strings(),
-                    deny: g.deny_bits.to_strings(),
-                })
-                .collect();
+        response.namespace_grants = ns_grants
+            .into_iter()
+            .map(|g| NamespaceGrantResponse {
+                namespace_id: g.namespace_id,
+                allow: g.allow_bits.to_strings(),
+                deny: g.deny_bits.to_strings(),
+            })
+            .collect();
 
-            let repo_grants = state
-                .store
-                .list_principal_repo_grants(principal_id)
-                .await
-                .map_err(|e| ApiError::from_store(e, "Failed to list repo grants"))?;
+        let repo_grants = state
+            .store
+            .list_principal_repo_grants(principal_id)
+            .await
+            .map_err(|e| ApiError::from_store(e, "Failed to list repo grants"))?;
 
-            response.repo_grants = repo_grants
-                .into_iter()
-                .map(|g| RepoGrantResponse {
-                    repo_id: g.repo_id,
-                    allow: g.allow_bits.to_strings(),
-                    deny: g.deny_bits.to_strings(),
-                })
-                .collect();
-        }
+        response.repo_grants = repo_grants
+            .into_iter()
+            .map(|g| RepoGrantResponse {
+                repo_id: g.repo_id,
+                allow: g.allow_bits.to_strings(),
+                deny: g.deny_bits.to_strings(),
+            })
+            .collect();
     }
 
     Ok(response)

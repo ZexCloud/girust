@@ -121,10 +121,10 @@ impl ServerConfig {
     pub fn load_from_search_paths() -> Option<Self> {
         for path_str in Self::SEARCH_PATHS {
             let path = Path::new(path_str);
-            if path.exists() {
-                if let Ok(config) = Self::load(path) {
-                    return Some(config);
-                }
+            if path.exists()
+                && let Ok(config) = Self::load(path)
+            {
+                return Some(config);
             }
         }
         None

@@ -93,10 +93,9 @@ pub async fn list_repos(
                 .get_repo_by_id(&grant.repo_id)
                 .await
                 .api_err("Failed to get repo")?
+                && !all_repos.iter().any(|r| r.id == repo.id)
             {
-                if !all_repos.iter().any(|r| r.id == repo.id) {
-                    all_repos.push(repo);
-                }
+                all_repos.push(repo);
             }
         }
 

@@ -118,10 +118,10 @@ pub async fn check_content_access(
         .as_ref()
         .ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
 
-    if let Some(token) = &auth.token {
-        if !token.scope_allows(&repo.id, Permission::REPO_READ) {
-            return Err(ApiError::forbidden("Access denied"));
-        }
+    if let Some(token) = &auth.token
+        && !token.scope_allows(&repo.id, Permission::REPO_READ)
+    {
+        return Err(ApiError::forbidden("Access denied"));
     }
 
     let has_read =

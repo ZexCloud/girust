@@ -155,10 +155,10 @@ pub async fn run_git_command(
 
     let mut child = cmd.spawn().map_err(Error::Io)?;
 
-    if let Some(data) = input {
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(data).await.map_err(Error::Io)?;
-        }
+    if let Some(data) = input
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        stdin.write_all(data).await.map_err(Error::Io)?;
     }
 
     let output = tokio::time::timeout(GIT_COMMAND_TIMEOUT, child.wait_with_output())
@@ -259,10 +259,10 @@ where
             Ok((fed, pumped, err_text, status)) => {
                 // A broken pipe on stdin just means git stopped reading (e.g. it rejected the
                 // push); the exit status is what matters.
-                if let Err(e) = &fed {
-                    if e.kind() != std::io::ErrorKind::BrokenPipe {
-                        tracing::warn!("git {} input failed: {e}", service.subcommand());
-                    }
+                if let Err(e) = &fed
+                    && e.kind() != std::io::ErrorKind::BrokenPipe
+                {
+                    tracing::warn!("git {} input failed: {e}", service.subcommand());
                 }
                 if let Err(e) = &pumped {
                     tracing::debug!("git {} output closed early: {e}", service.subcommand());

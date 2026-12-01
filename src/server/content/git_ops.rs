@@ -63,29 +63,28 @@ pub fn resolve_ref(repo: &Repository, ref_spec: &str) -> Result<Oid, GitError> {
         ref_spec
     };
 
-    if ref_spec.len() == 40 {
-        if let Ok(oid) = Oid::from_str(ref_spec) {
-            if repo.find_commit(oid).is_ok() {
-                return Ok(oid);
-            }
-        }
+    if ref_spec.len() == 40
+        && let Ok(oid) = Oid::from_str(ref_spec)
+        && repo.find_commit(oid).is_ok()
+    {
+        return Ok(oid);
     }
 
     let branch_ref = format!("refs/heads/{ref_spec}");
-    if let Ok(reference) = repo.find_reference(&branch_ref) {
-        if let Some(oid) = reference.target() {
-            return Ok(oid);
-        }
+    if let Ok(reference) = repo.find_reference(&branch_ref)
+        && let Some(oid) = reference.target()
+    {
+        return Ok(oid);
     }
 
     let tag_ref = format!("refs/tags/{ref_spec}");
-    if let Ok(reference) = repo.find_reference(&tag_ref) {
-        if let Some(oid) = reference.target() {
-            if let Ok(tag) = repo.find_tag(oid) {
-                return Ok(tag.target_id());
-            }
-            return Ok(oid);
+    if let Ok(reference) = repo.find_reference(&tag_ref)
+        && let Some(oid) = reference.target()
+    {
+        if let Ok(tag) = repo.find_tag(oid) {
+            return Ok(tag.target_id());
         }
+        return Ok(oid);
     }
 
     if ref_spec == "HEAD" {
@@ -683,20 +682,20 @@ fn apply_single_action(
 ) -> Result<Oid, GitError> {
     match action {
         CommitActionOp::Create { path, content } => {
-            if let Some(tree) = base_tree {
-                if file_exists(tree, path) {
-                    return Err(GitError::Conflict(format!(
-                        "File already exists: {path}. Provide 'sha' to update."
-                    )));
-                }
+            if let Some(tree) = base_tree
+                && file_exists(tree, path)
+            {
+                return Err(GitError::Conflict(format!(
+                    "File already exists: {path}. Provide 'sha' to update."
+                )));
             }
             tree_with_blob(repo, base_tree, path, content)
         }
         CommitActionOp::Update { path, content, sha } => {
-            if let Some(expected_sha) = sha {
-                if let Some(tree) = base_tree {
-                    verify_blob_sha(tree, path, expected_sha)?;
-                }
+            if let Some(expected_sha) = sha
+                && let Some(tree) = base_tree
+            {
+                verify_blob_sha(tree, path, expected_sha)?;
             }
             tree_with_blob(repo, base_tree, path, content)
         }
@@ -768,10 +767,10 @@ fn collect_matching_paths(
             matches.push(path.clone());
         }
 
-        if let Some(ObjectType::Tree) = entry.kind() {
-            if let Ok(subtree) = repo.find_tree(entry.id()) {
-                collect_matching_paths(repo, &subtree, &path, pattern, matches, limit);
-            }
+        if let Some(ObjectType::Tree) = entry.kind()
+            && let Ok(subtree) = repo.find_tree(entry.id())
+        {
+            collect_matching_paths(repo, &subtree, &path, pattern, matches, limit);
         }
     }
 }

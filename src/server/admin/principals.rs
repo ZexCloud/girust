@@ -196,12 +196,12 @@ pub async fn create_principal_token(
         .map_err(|e| ApiError::from_store(e, "Failed to get principal"))?
         .ok_or_else(|| ApiError::not_found("Principal not found"))?;
 
-    if let Some(seconds) = req.expires_in_seconds {
-        if seconds < 0 {
-            return Err(ApiError::bad_request(
-                "expires_in_seconds cannot be negative",
-            ));
-        }
+    if let Some(seconds) = req.expires_in_seconds
+        && seconds < 0
+    {
+        return Err(ApiError::bad_request(
+            "expires_in_seconds cannot be negative",
+        ));
     }
 
     let expires_at = req

@@ -312,15 +312,15 @@ async fn build_object_response(
             if obj.size < 0 {
                 return ObjectResponse::with_error(obj.oid.clone(), obj.size, 422, "Invalid size");
             }
-            if let Some(b) = budget {
-                if !b.charge(&obj.oid, obj.size) {
-                    return ObjectResponse::with_error(
-                        obj.oid.clone(),
-                        obj.size,
-                        507,
-                        STORAGE_LIMIT_MESSAGE,
-                    );
-                }
+            if let Some(b) = budget
+                && !b.charge(&obj.oid, obj.size)
+            {
+                return ObjectResponse::with_error(
+                    obj.oid.clone(),
+                    obj.size,
+                    507,
+                    STORAGE_LIMIT_MESSAGE,
+                );
             }
         }
         build_upload_response(

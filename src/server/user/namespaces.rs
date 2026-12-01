@@ -58,16 +58,13 @@ pub async fn list_namespaces(
             .get_repo_by_id(&grant.repo_id)
             .await
             .api_err("Failed to get repo")?
+            && !namespaces.iter().any(|ns| ns.id == repo.namespace_id)
+            && let Some(ns) = store
+                .get_namespace(&repo.namespace_id)
+                .await
+                .api_err("Failed to get namespace")?
         {
-            if !namespaces.iter().any(|ns| ns.id == repo.namespace_id) {
-                if let Some(ns) = store
-                    .get_namespace(&repo.namespace_id)
-                    .await
-                    .api_err("Failed to get namespace")?
-                {
-                    namespaces.push(ns);
-                }
-            }
+            namespaces.push(ns);
         }
     }
 

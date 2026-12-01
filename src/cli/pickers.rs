@@ -568,12 +568,12 @@ pub fn resolve_token_username(
     store: &impl BlockingStore,
     token: &Token,
 ) -> anyhow::Result<Option<String>> {
-    if let Some(ref pid) = token.principal_id {
-        if let Some(principal) = store.get_principal(pid)? {
-            return Ok(store
-                .get_namespace(&principal.primary_namespace_id)?
-                .map(|n| n.name));
-        }
+    if let Some(ref pid) = token.principal_id
+        && let Some(principal) = store.get_principal(pid)?
+    {
+        return Ok(store
+            .get_namespace(&principal.primary_namespace_id)?
+            .map(|n| n.name));
     }
     Ok(None)
 }
