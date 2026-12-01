@@ -11,6 +11,26 @@ pub struct TestServer {
     /// Port of the SSH git server, if it was started with one.
     pub ssh_port: Option<u16>,
     server_process: Option<Child>,
+    /// What to run again for [`TestServer::start_again`].
+    launch: Launch,
+}
+
+struct Launch {
+    binary: std::path::PathBuf,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+impl Launch {
+    fn spawn(&self) -> Child {
+        Command::new(&self.binary)
+            .args(&self.args)
+            .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start server")
+    }
 }
 
 static BUILD_RELEASE: LazyLock<()> = LazyLock::new(|| {
@@ -93,22 +113,30 @@ impl TestServer {
             .iter()
             .map(|a| a.replace("{PORT}", &port.to_string()))
             .collect();
-        let server_process = Command::new(&binary)
-            .args(["serve", "--data-dir"])
-            .arg(data_dir)
-            .args(["--host", "127.0.0.1", "--port"])
-            .arg(port.to_string())
-            .args(
-                ssh_port
-                    .iter()
-                    .flat_map(|p| ["--ssh-port".to_string(), p.to_string()]),
-            )
-            .args(extra_args)
-            .envs(env.iter().copied())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start server");
+        let mut args: Vec<String> = vec![
+            "serve".into(),
+            "--data-dir".into(),
+            data_dir.display().to_string(),
+        ];
+        args.extend([
+            "--host".into(),
+            "127.0.0.1".into(),
+            "--port".into(),
+            port.to_string(),
+        ]);
+        if let Some(p) = ssh_port {
+            args.extend(["--ssh-port".into(), p.to_string()]);
+        }
+        args.extend(extra_args);
+        let launch = Launch {
+            binary,
+            args,
+            env: env
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+        };
+        let server_process = launch.spawn();
 
         Self::wait_for_ready(&base_url).await;
         if let Some(p) = ssh_port {
@@ -121,6 +149,7 @@ impl TestServer {
             admin_token,
             ssh_port,
             server_process: Some(server_process),
+            launch,
         }
     }
 
@@ -180,6 +209,27 @@ impl TestServer {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+    }
+
+    /// Stops the server process and waits for it to be gone (its data stays).
+    pub fn stop(&mut self) {
+        if let Some(mut p) = self.server_process.take() {
+            let _ = p.kill();
+            let _ = p.wait();
+        }
+    }
+
+    /// Changes an environment variable for the next [`start_again`](Self::start_again).
+    pub fn set_env(&mut self, key: &str, value: &str) {
+        self.launch.env.retain(|(k, _)| k != key);
+        self.launch.env.push((key.to_string(), value.to_string()));
+    }
+
+    /// Starts the server again on the same data directory and port, after [`stop`](Self::stop).
+    pub async fn start_again(&mut self) {
+        assert!(self.server_process.is_none(), "still running");
+        self.server_process = Some(self.launch.spawn());
+        Self::wait_for_ready(&self.base_url).await;
     }
 
     pub fn data_dir(&self) -> &Path {

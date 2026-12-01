@@ -54,6 +54,21 @@ pub enum AdminCommands {
         config: Option<String>,
     },
 
+    /// Replace the key that protects stored secrets, keeping the old one until it is not needed.
+    /// Run with the server stopped (or restart it afterwards).
+    RotateSecretKey {
+        /// Data directory for database and repositories
+        #[arg(long, default_value = "./data")]
+        data_dir: String,
+    },
+
+    /// Seal every stored secret with the current key, then remove the previous key
+    ResealSecrets {
+        /// Data directory for database and repositories
+        #[arg(long, default_value = "./data")]
+        data_dir: String,
+    },
+
     /// Show server status information
     Info {
         /// Data directory for database and repositories

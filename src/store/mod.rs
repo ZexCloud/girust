@@ -197,6 +197,9 @@ pub trait BlockingStore: Send + Sync {
     /// already on: it has to be disabled first.
     fn begin_totp_setup(&self, user_id: &str, secret: &str, now: &DateTime<Utc>) -> Result<()>;
     fn get_totp(&self, user_id: &str) -> Result<Option<TotpCredential>>;
+    /// Every stored two-factor secret as (user id, stored value), for re-sealing after a key
+    /// rotation.
+    fn list_totp_secrets(&self) -> Result<Vec<(String, String)>>;
     /// Switches protection of the user's API tokens on or off. False if two-factor is not on.
     fn set_totp_token_policy(&self, user_id: &str, on: bool) -> Result<bool>;
     /// The facts needed to decide whether `token_id` (owned by `principal_id`) may be used.

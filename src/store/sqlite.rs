@@ -1828,6 +1828,15 @@ impl BlockingStore for SqliteStore {
             .optional()?)
     }
 
+    fn list_totp_secrets(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT user_id, secret FROM totp_credentials ORDER BY user_id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
     fn set_totp_token_policy(&self, user_id: &str, on: bool) -> Result<bool> {
         Ok(self.conn().execute(
             "UPDATE totp_credentials SET gate_tokens = ?2

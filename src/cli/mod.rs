@@ -11,6 +11,7 @@ mod permission;
 pub mod pickers;
 mod principal;
 pub mod repo;
+pub mod secret;
 mod tag;
 mod token;
 mod user;
@@ -33,6 +34,7 @@ pub use permission::{
 };
 pub use principal::{run_principal_add, run_principal_remove};
 pub use repo::{run_repo_clone, run_repo_delete, run_repo_move, run_repo_tag};
+pub use secret::{run_reseal_secrets, run_rotate_secret_key};
 pub use tag::{run_tag_create, run_tag_delete};
 pub use token::{run_token_create, run_token_revoke};
 pub use user::{run_user_list, run_user_reset_two_factor, run_user_set_admin, run_user_unlock};

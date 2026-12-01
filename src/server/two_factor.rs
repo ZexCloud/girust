@@ -95,7 +95,7 @@ pub(crate) async fn require_session_if_two_factor(
 }
 
 /// What the secret is bound to when sealed, so it cannot be moved to another user's row.
-fn secret_context(user_id: &str) -> String {
+pub fn secret_context(user_id: &str) -> String {
     format!("totp:{user_id}")
 }
 
@@ -116,15 +116,23 @@ async fn plain_secret(
         }
         return Ok(cred.secret.clone());
     }
-    state
+    let (plain, used_previous) = state
         .secrets
-        .open(&cred.secret, &secret_context(user_id))
+        .open_tracked(&cred.secret, &secret_context(user_id))
         .map_err(|e| {
             tracing::error!(
                 "two-factor secret of user {user_id} cannot be opened ({e}); was the secret key changed or lost?"
             );
             ApiError::internal("Two-factor settings could not be read; ask an administrator to reset them")
-        })
+        })?;
+    if used_previous {
+        // sealed with the key from before a rotation: seal it again with the current one
+        let sealed = state.secrets.seal(&plain, &secret_context(user_id));
+        if let Err(e) = state.store.update_totp_secret(user_id, &sealed).await {
+            tracing::warn!("could not re-seal a two-factor secret with the current key: {e}");
+        }
+    }
+    Ok(plain)
 }
 
 /// Checks an app code or a recovery code for a user with two-factor enabled, spending it.

@@ -20,6 +20,9 @@ data_dir = "./data"
 # Stored secrets (two-factor) are encrypted with a key kept in <data_dir>/secret.key, created on first
 # start. Back it up with the database; without it those secrets cannot be recovered. To keep the key
 # elsewhere, set GIRUST_SECRET_KEY to 64 hex characters (for example `openssl rand -hex 32`).
+# To replace the key: `girust admin rotate-secret-key` (file key), or for an environment key set
+# GIRUST_SECRET_KEY_PREVIOUS to the old value and GIRUST_SECRET_KEY to the new one, then run
+# `girust admin reseal-secrets`. Do it with the server stopped, or restart it afterwards.
 
 # Passkeys (WebAuthn) need public_base_url to be the server's https address (http://localhost
 # works for development). The relying-party id is its host; to share passkeys across subdomains

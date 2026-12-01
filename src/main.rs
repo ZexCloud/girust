@@ -17,9 +17,9 @@ use girust::cli::{
     run_folder_list, run_folder_move, run_info, run_namespace_add, run_namespace_remove, run_new,
     run_permission_grant, run_permission_repo_grant, run_permission_repo_revoke,
     run_permission_revoke, run_principal_add, run_principal_remove, run_repo_clone,
-    run_repo_delete, run_repo_move, run_repo_tag, run_tag_create, run_tag_delete, run_token_create,
-    run_token_revoke, run_user_list, run_user_reset_two_factor, run_user_set_admin,
-    run_user_unlock,
+    run_repo_delete, run_repo_move, run_repo_tag, run_reseal_secrets, run_rotate_secret_key,
+    run_tag_create, run_tag_delete, run_token_create, run_token_revoke, run_user_list,
+    run_user_reset_two_factor, run_user_set_admin, run_user_unlock,
 };
 use girust::config::{ServerConfig, ServerConfigOverrides};
 use girust::server::{AppState, create_router};
@@ -402,6 +402,8 @@ fn main() -> anyhow::Result<()> {
                     )?;
                 }
             },
+            AdminCommands::RotateSecretKey { data_dir } => run_rotate_secret_key(data_dir)?,
+            AdminCommands::ResealSecrets { data_dir } => run_reseal_secrets(data_dir)?,
             AdminCommands::TestMail { to, config } => {
                 run_test_mail(config, to)?;
             }
@@ -618,8 +620,13 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
     {
         use girust::auth::secretbox::{KEY_ENV, KeySource, SecretBox};
         let env_key = std::env::var(KEY_ENV).ok();
-        let (secrets, source) = SecretBox::resolve(&config.data_dir, env_key.as_deref())
-            .with_context(|| "cannot load the key that protects stored secrets")?;
+        let env_previous = std::env::var(girust::auth::secretbox::PREVIOUS_KEY_ENV).ok();
+        let (secrets, source) = SecretBox::resolve(
+            &config.data_dir,
+            env_key.as_deref(),
+            env_previous.as_deref(),
+        )
+        .with_context(|| "cannot load the key that protects stored secrets")?;
         match source {
             KeySource::Env => info!("Stored secrets are sealed with the key from {KEY_ENV}"),
             KeySource::File(p) => {
@@ -629,6 +636,11 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
                 "Created {} (the key that seals stored secrets). Back it up with the database: without it, two-factor secrets cannot be recovered.",
                 p.display()
             ),
+        }
+        if secrets.has_previous() {
+            info!(
+                "A previous secret key is configured: secrets sealed with it are re-sealed when used. Run `girust admin reseal-secrets` to finish the rotation."
+            );
         }
         state = state.with_secret_box(Arc::new(secrets));
     }
