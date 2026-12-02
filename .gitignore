@@ -10,5 +10,4 @@ tests/api/vars.env
 
 # web app: dependencies and build output (built in CI / the Dockerfile, embedded into the binary)
 /web/node_modules
-/web/dist/*
-!/web/dist/.gitkeep
+/web/dist
