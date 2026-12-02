@@ -17,6 +17,7 @@ pub mod storage_ledger;
 pub mod two_factor;
 pub mod user;
 pub mod validation;
+pub mod web;
 
 pub use admin::admin_router;
 pub use content::content_router;

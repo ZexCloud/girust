@@ -41,6 +41,8 @@ pub struct AppState {
     pub webauthn: Option<Arc<webauthn_rs::prelude::Webauthn>>,
     /// Passkey challenges that were sent and not yet answered.
     pub ceremonies: Arc<super::passkeys::Ceremonies>,
+    /// Where the web app's files come from (embedded in the binary, or a directory).
+    pub web: super::web::WebAssets,
 }
 
 impl AppState {
@@ -48,6 +50,13 @@ impl AppState {
     #[must_use]
     pub fn with_webauthn(mut self, webauthn: webauthn_rs::prelude::Webauthn) -> Self {
         self.webauthn = Some(Arc::new(webauthn));
+        self
+    }
+
+    /// Serves the web app from a directory instead of the copy embedded in the binary.
+    #[must_use]
+    pub fn with_web_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.web = super::web::WebAssets::Dir(dir);
         self
     }
 
@@ -103,6 +112,7 @@ impl AppState {
             secrets: Arc::new(crate::auth::secretbox::SecretBox::ephemeral()),
             webauthn: None,
             ceremonies: Arc::default(),
+            web: super::web::WebAssets::Embedded,
         }
     }
 }
@@ -156,6 +166,12 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         )
         .nest("/api/v1", content_router())
         .nest("/git", git_router())
+        // anything else is the web app (or its "not built" page); API and git addresses never are
+        .fallback(super::web::fallback)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            super::web::security_headers,
+        ))
         .layer(middleware::from_fn(log_request))
         .with_state(state)
 }

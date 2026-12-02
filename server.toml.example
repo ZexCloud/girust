@@ -24,6 +24,9 @@ data_dir = "./data"
 # GIRUST_SECRET_KEY_PREVIOUS to the old value and GIRUST_SECRET_KEY to the new one, then run
 # `girust admin reseal-secrets`. Do it with the server stopped, or restart it afterwards.
 
+# Serve the web app from a directory instead of the copy built into the binary.
+# web_dir = "/srv/girust-web"
+
 # Passkeys (WebAuthn) need public_base_url to be the server's https address (http://localhost
 # works for development). The relying-party id is its host; to share passkeys across subdomains
 # set it to the parent domain.

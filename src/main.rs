@@ -107,6 +107,10 @@ enum Commands {
         #[arg(long = "trusted-proxy")]
         trusted_proxies: Vec<String>,
 
+        /// Serve the web app from this directory instead of the copy embedded in the binary
+        #[arg(long)]
+        web_dir: Option<String>,
+
         /// Directory that receives every outgoing email as a file (verification and password
         /// reset need it; there is no SMTP delivery yet)
         #[arg(long)]
@@ -421,6 +425,7 @@ fn main() -> anyhow::Result<()> {
             ssh_host,
             trusted_proxies,
             mail_outbox_dir,
+            web_dir,
         } => {
             let overrides = ServerConfigOverrides {
                 host,
@@ -431,6 +436,7 @@ fn main() -> anyhow::Result<()> {
                 ssh_host,
                 trusted_proxies,
                 mail_outbox_dir: mail_outbox_dir.map(Into::into),
+                web_dir: web_dir.map(Into::into),
             };
             let config_path = config.as_ref().map(std::path::Path::new);
             let server_config = ServerConfig::load_with_overrides(config_path, overrides)?;
@@ -643,6 +649,10 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
             );
         }
         state = state.with_secret_box(Arc::new(secrets));
+    }
+    if let Some(dir) = &config.web_dir {
+        info!("Serving the web app from {}", dir.display());
+        state = state.with_web_dir(dir.clone());
     }
     match &config.public_base_url {
         Some(url) => {

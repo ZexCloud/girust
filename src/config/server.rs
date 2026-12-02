@@ -43,6 +43,9 @@ pub struct ServerConfig {
     /// email (verification, password reset) answer 503. There is no SMTP delivery yet.
     #[serde(default)]
     pub mail_outbox_dir: Option<PathBuf>,
+    /// Serve the web app from this directory instead of the copy embedded in the binary.
+    #[serde(default)]
+    pub web_dir: Option<PathBuf>,
     /// Relying-party id for passkeys when it should be a parent domain of `public_base_url`
     /// (default: the host of `public_base_url`).
     #[serde(default)]
@@ -67,6 +70,7 @@ pub struct ServerConfigOverrides {
     pub ssh_host: Option<String>,
     pub trusted_proxies: Vec<String>,
     pub mail_outbox_dir: Option<PathBuf>,
+    pub web_dir: Option<PathBuf>,
 }
 
 impl ServerConfig {
@@ -165,6 +169,9 @@ impl ServerConfig {
         if overrides.ssh_host.is_some() {
             config.ssh_host = overrides.ssh_host;
         }
+        if let Some(dir) = overrides.web_dir {
+            config.web_dir = Some(dir);
+        }
         if let Some(dir) = overrides.mail_outbox_dir {
             config.mail_outbox_dir = Some(dir);
         }
@@ -201,6 +208,7 @@ impl Default for ServerConfig {
             trusted_proxies: Vec::new(),
             mail_outbox_dir: None,
             smtp: None,
+            web_dir: None,
             webauthn_rp_id: None,
             limits: super::Limits::default(),
         }
