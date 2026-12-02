@@ -657,3 +657,32 @@ The server accepts a **previous key** next to the current one (`secret.key.previ
 - **Verified [ran]:** 3 unit tests (every format earlier versions wrote parses to the same instant, incl. other offsets and fewer digits, and junk and bare dates are refused; fixed width, exact round trip and text order equals time order; the duration helpers) and the full suite unchanged. **Upgrade test with the real previous binary [ran, 15/15]:** `scripts/upgrade_check.py` builds data with the last `chrono` binary (accounts, a login session, an API token and an SSH key with expiries, two-factor, a lockout, audit entries, a repository: timestamps stored as `...+00:00`), then opens the same data directory with the `jiff` binary. The old session and API token are still valid, expiries and `created_at` read correctly, a TOTP login works, a lockout recorded by the old binary is still honoured, the old audit entries list newest first, new rows sort correctly next to old ones, and rows the new binary writes use the fixed-width `Z` format. The script is kept for any later change to what is stored (`OLD_GIRUST=/path/to/old/girust python3 scripts/upgrade_check.py`). **A first version accepted `2026-12-01` as midnight; the unit test caught it and the parser now requires a time.**
 - **`cargo deny`:** passes with `ignore = []`. `chrono` is still in the lockfile only for `wasm32` through `russh-util`; the project builds for Linux (x86_64 and arm64), Windows and macOS, so `deny.toml` now lists those platforms in `[graph] targets` (with the reason beside it). The unmaintained notice still applies to that wasm-only dependency of a library we use; it is not part of anything we build or ship.
 
+## 21. Web GUI
+
+**Decision (2026-12-02, the user's):** a **client-side single-page app in Svelte**, built to static files and **embedded in the server binary** (Node is needed to *build* it, never to run girust), with hand-written CSS (light and dark themes). It talks to the existing JSON API. Issues and pull requests come after it.
+
+**Why not reuse an existing GUI:** none can sit on top of this API. Gitea and Forgejo's UIs are Go templates welded to their own backend (and Forgejo is GPL-3, which would dictate the licence); the Rust forges (rgit, bile) are read-only viewers with their own backends. Borrowed ideas and any third-party asset go in `NOTICE`.
+
+**Security design (decided before any UI code, because the app and the API share one origin):**
+1. **Raw repository files are sandboxed** (21.1), because a served `evil.html` is otherwise script running beside the user's session. This is done first, on its own.
+2. **Session by HttpOnly cookie, not a token in JavaScript.** Login (password + code, or passkey) sets `girust_session` (`HttpOnly; SameSite=Strict; Secure` when the public URL is https) and a `girust_csrf` double-submit cookie; unsafe methods must echo it in a header and, when the browser sends one, an `Origin` that matches. The cookie is accepted on the REST API only, **never on git/LFS**, and the existing bearer tokens keep working unchanged.
+3. **Strict CSP and security headers** on everything (`default-src 'self'`, no inline script, `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy`).
+4. **User-controlled content is never injected as HTML.** README and file views render text; Markdown goes through a sanitiser or is shown as text until one is chosen and tested (XSS here would act as the user).
+5. The app is **not** a second API: it uses the public one, so everything it can do is covered by the existing permission checks and tests.
+
+**Phases (each a separate, tested commit):**
+- **0 Groundwork (server):** raw-file sandboxing; security headers; embedded static serving with SPA fallback; cookie session + CSRF (web login, logout, passkey); tests including negative controls.
+- **1 App shell:** Vite + Svelte + TypeScript scaffold in `web/`, router, API client, themes, login (password, code, passkey), account pages (profile, password, sessions, two-factor, passkeys, SSH keys, token protection).
+- **2 Repositories:** list, create, settings; file tree and viewer, README, commits, diff, blame, branches and tags, archive download, deploy keys, grants.
+- **3 Admin:** users, namespaces, grants, audit log, limits overview.
+- **4 Polish:** accessibility, responsive layout, error pages, empty states, keyboard use.
+- Later: issues, then pull requests.
+
+**Build and release:** `web/dist` is built by `npm ci && npm run build` in CI and the Dockerfile before `cargo build`; a binary built without it still compiles and serves a small page saying the interface was not built in. The built assets are not committed.
+
+### 21.1 Raw files are sandboxed (stored XSS closed)
+Found while designing the cookie session: `GET /repos/{id}/blob/{ref}/{path}?raw=true` served files with a type guessed from the extension, so a repository could contain `evil.html` (also `.js`, `.xml`, `.css`) that was returned as `text/html` from the same origin as the API, without `nosniff` or any sandbox. With bearer tokens that was a smaller problem (browsers do not attach them on their own); with a cookie session it would have been account takeover for anyone who opened the link.
+- **Now:** anything a browser would execute or render as a page (html, htm, xhtml, js, mjs, css, xml, typescript, and every unknown text type) is served as `text/plain; charset=utf-8` (the source is shown); images stay images (png, jpeg, gif, webp, svg); json, markdown and yaml keep their types (a browser neither runs nor renders them); binaries are `application/octet-stream` with `Content-Disposition: attachment`. **Every** raw response carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'`: if anything is ever displayed as a document it has an opaque origin, with no scripts and no access to cookies or the API (this is what makes an SVG with script harmless).
+- **Verified [ran]:** 3 real-server tests with hostile files in a pushed repository (html, htm, xhtml, js, mjs, css, xml, an extensionless file and `EVIL.HTML`): all served as plain text with the content unchanged, `nosniff` and the sandbox on every raw response incl. images, sensible types for images, json, markdown, yaml and binaries. **Run against the old handler all three tests fail** (so they guard the hole); the existing hurl blob test still passes.
+- **Not covered here, by design:** the JSON blob and README responses carry the text as data; what the app does with that text is up to the app (point 4 above).
+

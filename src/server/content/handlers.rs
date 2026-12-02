@@ -497,6 +497,18 @@ fn sort_tree_entries(entries: &mut [TreeEntryResponse]) {
     }
 }
 
+/// Serves a file from a repository as it is.
+///
+/// Repository files are written by whoever may push, and this server's web app and API live on the
+/// same origin, so a file must never be served in a way a browser would *run* or render as a
+/// page. Three layers, so that a mistake in one is not enough:
+///
+/// * what a browser would execute or render as a document (HTML, scripts, stylesheets, XML) is
+///   served as `text/plain`, which shows the source;
+/// * every response says `nosniff` (no guessing a more dangerous type) and carries a CSP
+///   `sandbox`, which gives anything that is displayed an opaque origin: no scripts, no access to
+///   cookies or to the API;
+/// * binary data is a download, not something shown in the page.
 fn serve_raw_blob(blob: &git2::Blob<'_>, filename: &str) -> Result<Response, ApiError> {
     let size = blob.size() as i64;
     if size > MAX_RAW_BLOB_SIZE {
@@ -510,20 +522,31 @@ fn serve_raw_blob(blob: &git2::Blob<'_>, filename: &str) -> Result<Response, Api
     let content = blob.content().to_vec();
 
     let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_str(&content_type)
-            .unwrap_or(HeaderValue::from_static("application/octet-stream")),
-    );
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(
         header::CONTENT_LENGTH,
         HeaderValue::from_str(&blob.size().to_string()).unwrap(),
     );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
+    if content_type == "application/octet-stream" {
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment"),
+        );
+    }
 
     Ok((StatusCode::OK, headers, content).into_response())
 }
 
-fn detect_content_type(filename: &str, content: &[u8]) -> String {
+/// The type a raw file is served as. Never one a browser would execute or render as a page.
+fn detect_content_type(filename: &str, content: &[u8]) -> &'static str {
     let ext = std::path::Path::new(filename)
         .extension()
         .and_then(|e| e.to_str())
@@ -531,23 +554,22 @@ fn detect_content_type(filename: &str, content: &[u8]) -> String {
         .to_lowercase();
 
     match ext.as_str() {
-        "go" | "rs" | "py" | "rb" | "java" | "c" | "cpp" | "h" | "hpp" | "sh" | "sql" => {
-            "text/plain; charset=utf-8".to_string()
-        }
-        "js" => "text/javascript; charset=utf-8".to_string(),
-        "ts" => "text/typescript; charset=utf-8".to_string(),
-        "md" => "text/markdown; charset=utf-8".to_string(),
-        "json" => "application/json".to_string(),
-        "yaml" | "yml" => "text/yaml; charset=utf-8".to_string(),
-        "xml" => "application/xml".to_string(),
-        "html" | "htm" => "text/html; charset=utf-8".to_string(),
-        "css" => "text/css; charset=utf-8".to_string(),
-        "txt" => "text/plain; charset=utf-8".to_string(),
+        // images a page may want to show; SVG can contain script, which the CSP sandbox blocks
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        // data and documents a browser neither runs nor renders as a page
+        "json" => "application/json",
+        "md" => "text/markdown; charset=utf-8",
+        "yaml" | "yml" => "text/yaml; charset=utf-8",
+        // html, htm, xhtml, js, mjs, css, xml, ... and every other text file: show the source
         _ => {
             if is_binary(content) {
-                "application/octet-stream".to_string()
+                "application/octet-stream"
             } else {
-                "text/plain; charset=utf-8".to_string()
+                "text/plain; charset=utf-8"
             }
         }
     }
