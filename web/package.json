@@ -1,0 +1,24 @@
+{
+  "name": "girust-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The girust web app (Svelte). Built to static files that the server embeds.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "vitest run",
+    "e2e": "node --test --test-concurrency=1 \"e2e/*.test.mjs\""
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@tsconfig/svelte": "^5.0.9",
+    "playwright-core": "1.64.1",
+    "svelte": "^5.59.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

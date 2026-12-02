@@ -1,0 +1,62 @@
+<script lang="ts">
+  import Alert from '../components/Alert.svelte';
+  import { ApiError } from '../lib/api';
+  import { signIn } from '../lib/session.svelte';
+
+  let login = $state('');
+  let password = $state('');
+  let otp = $state('');
+  let needCode = $state(false);
+  let error = $state('');
+  let busy = $state(false);
+
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
+    error = '';
+    busy = true;
+    try {
+      // no navigation here: once the session is set, App.svelte sends the user on (to `next`)
+      await signIn(login.trim(), password, needCode ? otp.trim() : undefined);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'two_factor_required') {
+        needCode = true; // right password: the account asks for a code
+      } else if (err instanceof ApiError && err.status === 429) {
+        error = 'Too many attempts. Wait a little and try again.';
+      } else if (err instanceof ApiError && err.status === 401) {
+        error = needCode ? 'That code was not accepted.' : 'The username or password is not right.';
+      } else {
+        error = 'Signing in failed. Try again.';
+      }
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<section class="card narrow">
+  <h1>Sign in</h1>
+  {#if error}<Alert message={error} />{/if}
+  <form onsubmit={submit}>
+    {#if !needCode}
+      <div class="field">
+        <label for="login">Username or email</label>
+        <input id="login" type="text" bind:value={login} autocomplete="username" required autocapitalize="none" spellcheck="false" />
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" type="password" bind:value={password} autocomplete="current-password" required />
+      </div>
+    {:else}
+      <p>This account uses two-factor authentication.</p>
+      <div class="field">
+        <label for="otp">Code from your authenticator app</label>
+        <input id="otp" type="text" bind:value={otp} autocomplete="one-time-code" inputmode="numeric" required spellcheck="false" />
+        <div class="hint">You can also use one of your recovery codes.</div>
+      </div>
+    {/if}
+    <button class="primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : needCode ? 'Verify' : 'Sign in'}</button>
+    {#if needCode}
+      <button class="link" type="button" onclick={() => { needCode = false; otp = ''; error = ''; }}>Back</button>
+    {/if}
+  </form>
+</section>

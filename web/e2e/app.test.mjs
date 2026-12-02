@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import { PASSWORD, adminApi, apiLogin, createUser, enableTwoFactor, launchBrowser, newPage, startServer, totp } from './harness.mjs';
+
+let server;
+let browser;
+
+before(async () => {
+  server = await startServer();
+  browser = await launchBrowser();
+  await createUser(server, 'alice');
+});
+
+after(async () => {
+  await browser?.close();
+  await server?.stop();
+});
+
+async function signIn(page, name = 'alice', password = PASSWORD) {
+  await page.getByLabel('Username or email').fill(name);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+}
+
+describe('the web app', () => {
+  it('sends a signed-out visitor to the sign-in page, which loads cleanly under the CSP', async () => {
+    const { context, page, problems } = await newPage(browser, server);
+    const res = await page.goto('/');
+    await page.waitForURL(/\/login$/);
+    await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__csp ?? []), [], 'no CSP violation');
+    assert.deepEqual(problems, [], 'no console errors');
+    const csp = res.headers()['content-security-policy'];
+    assert.match(csp, /script-src 'self'/);
+    assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
+    assert.equal(res.headers()['x-frame-options'], 'DENY');
+    await context.close();
+  });
+
+  it('refuses a wrong password and sets no session', async () => {
+    const { context, page } = await newPage(browser, server);
+    await page.goto('/login');
+    await signIn(page, 'alice', 'not the password');
+    await page.getByRole('alert').getByText('The username or password is not right.').waitFor();
+    assert.match(page.url(), /\/login$/);
+    assert.equal((await context.cookies()).filter((c) => c.name.includes('session')).length, 0);
+    await context.close();
+  });
+
+  it('signs in; the session cookie is HttpOnly and invisible to the page, the CSRF cookie is readable', async () => {
+    const { context, page, problems } = await newPage(browser, server);
+    await page.goto('/login');
+    await signIn(page);
+    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/');
+    assert.equal(await page.getByTestId('whoami').textContent(), 'alice');
+
+    const visible = await page.evaluate(() => document.cookie);
+    assert.match(visible, /girust_csrf=/);
+    assert.doesNotMatch(visible, /girust_session/, 'script must not see the session');
+    const session = (await context.cookies()).find((c) => c.name === 'girust_session');
+    assert.ok(session, 'a session cookie was set');
+    assert.equal(session.httpOnly, true);
+    assert.equal(session.sameSite, 'Strict');
+    assert.equal(session.path, '/');
+    assert.deepEqual(await page.evaluate(() => window.__csp ?? []), []);
+    assert.deepEqual(problems, []);
+    // nothing in the page's storage holds the token
+    const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
+    assert.ok(!stored.includes(session.value), 'the token is not in web storage');
+    await context.close();
+  });
+
+  it('creates a repository, rejects a duplicate, and shows what a user typed as text, never as markup', async () => {
+    const { context, page } = await newPage(browser, server);
+    await page.goto('/login');
+    await signIn(page);
+    await page.getByTestId('no-repos').waitFor();
+
+    const evil = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=2</script>';
+    await page.getByLabel('Name', { exact: true }).fill('first');
+    await page.getByLabel('Description').fill(evil);
+    await page.getByLabel('Public (anyone can read it)').check();
+    await page.getByRole('button', { name: 'Create repository' }).click();
+    const list = page.getByTestId('repo-list');
+    await list.getByText('alice/first').waitFor();
+    await list.getByText('Public').waitFor();
+    await list.getByText(evil).waitFor(); // the very text, shown as text
+    assert.equal(await page.evaluate(() => window.__pwned), undefined, 'nothing ran');
+    assert.equal(await page.locator('img[src="x"]').count(), 0, 'no element was made from it');
+
+    await page.getByLabel('Name', { exact: true }).fill('first');
+    await page.getByRole('button', { name: 'Create repository' }).click();
+    await page.getByRole('alert').getByText(/already exists/i).waitFor();
+    assert.equal(await list.locator('li').count(), 1);
+
+    // survives a reload (the session is the cookie)
+    await page.reload();
+    await page.getByTestId('repo-list').getByText('alice/first').waitFor();
+    await context.close();
+  });
+
+  it('keeps the address through sign-in, ignores a next= that points elsewhere, and shows a not-found page', async () => {
+    const { context, page } = await newPage(browser, server);
+    await page.goto('/alice/nothing-here');
+    await page.waitForURL(/\/login\?next=%2Falice%2Fnothing-here$/);
+    await signIn(page);
+    await page.getByRole('heading', { name: 'Page not found' }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/alice/nothing-here');
+    await page.getByRole('link', { name: 'Back to your repositories' }).click();
+    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    // a signed-in visitor has no business on the sign-in page
+    await page.goto('/login');
+    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await context.close();
+
+    const other = await newPage(browser, server);
+    await other.page.goto('/login?next=https://evil.example/phish');
+    await signIn(other.page);
+    await other.page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    assert.equal(new URL(other.page.url()).origin, server.base, 'never sent to another site');
+    await other.context.close();
+  });
+
+  it('signs out: the cookies go, the server forgets the session, and the old cookie is dead', async () => {
+    const { context, page } = await newPage(browser, server);
+    await page.goto('/login');
+    await signIn(page);
+    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    const old = (await context.cookies()).find((c) => c.name === 'girust_session').value;
+
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+    assert.equal((await context.cookies()).filter((c) => c.name.includes('girust')).length, 0, 'both cookies cleared');
+    await page.goto('/');
+    await page.waitForURL(/\/login$/);
+    const replay = await fetch(`${server.base}/api/v1/user`, { headers: { Cookie: `girust_session=${old}` } });
+    assert.equal(replay.status, 401, 'the token is revoked server-side');
+    await context.close();
+  });
+
+  it('asks an account with two-factor for a code, and refuses a wrong one', async () => {
+    await createUser(server, 'bob');
+    const secret = await enableTwoFactor(server, 'bob');
+    const { context, page } = await newPage(browser, server);
+    await page.goto('/login');
+    await signIn(page, 'bob');
+    await page.getByLabel('Code from your authenticator app').waitFor();
+    assert.equal(await page.getByLabel('Password').count(), 0, 'the password step is done');
+    await page.getByLabel('Code from your authenticator app').fill('000000');
+    await page.getByRole('button', { name: 'Verify' }).click();
+    await page.getByRole('alert').getByText('That code was not accepted.').waitFor();
+    assert.equal((await context.cookies()).filter((c) => c.name.includes('session')).length, 0);
+
+    await page.getByLabel('Code from your authenticator app').fill(totp(secret, 0));
+    await page.getByRole('button', { name: 'Verify' }).click();
+    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    assert.equal(await page.getByTestId('whoami').textContent(), 'bob');
+    await context.close();
+  });
+
+  it('remembers the chosen theme', async () => {
+    const { context, page } = await newPage(browser, server);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.goto('/login');
+    await signIn(page);
+    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), null, 'follows the system');
+    await page.getByRole('button', { name: 'Switch between light and dark theme' }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
+    await page.reload();
+    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark', 'kept after a reload');
+    await context.close();
+  });
+
+  it('is usable at a phone width without sideways scrolling', async () => {
+    const { context, page } = await newPage(browser, server);
+    await page.setViewportSize({ width: 360, height: 720 });
+    await page.goto('/login');
+    await signIn(page);
+    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 0, `the page is ${overflow}px wider than the screen`);
+    await context.close();
+  });
+});

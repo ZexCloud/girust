@@ -1,0 +1,39 @@
+<script lang="ts">
+  import Layout from './components/Layout.svelte';
+  import Home from './pages/Home.svelte';
+  import Login from './pages/Login.svelte';
+  import NotFound from './pages/NotFound.svelte';
+  import { navigate, router } from './lib/router.svelte';
+  import { matchRoute, safeNext } from './lib/routes';
+  import { loadSession, session } from './lib/session.svelte';
+
+  const route = $derived(matchRoute(router.path));
+
+  loadSession();
+
+  // keep signed-out visitors on the sign-in page, and signed-in ones off it
+  $effect(() => {
+    if (!session.ready) return;
+    if (!session.user && route.name !== 'login') {
+      const here = router.path + router.search;
+      navigate(here === '/' ? '/login' : `/login?next=${encodeURIComponent(here)}`, true);
+    } else if (session.user && route.name === 'login') {
+      // signed in (just now, or already): go where they were headed, if that is inside the app
+      navigate(safeNext(new URLSearchParams(router.search).get('next')), true);
+    }
+  });
+</script>
+
+{#if !session.ready}
+  <p class="loading">Loading…</p>
+{:else if route.name === 'login'}
+  <main><div class="container"><Login /></div></main>
+{:else if session.user}
+  <Layout>
+    {#if route.name === 'home'}
+      <Home />
+    {:else}
+      <NotFound />
+    {/if}
+  </Layout>
+{/if}

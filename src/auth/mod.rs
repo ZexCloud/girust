@@ -12,7 +12,7 @@ pub use helpers::{
     validate_token, validate_token_ungated,
 };
 pub use middleware::{
-    AdminToken, AuthToken, CSRF_MESSAGE, RequireAdmin, RequireAuth, RequirePrincipal,
+    AdminToken, AuthError, AuthToken, CSRF_MESSAGE, RequireAdmin, RequireAuth, RequirePrincipal,
     TOKEN_LOCKED_MESSAGE,
 };
 pub use token::{TokenGenerator, parse_token};

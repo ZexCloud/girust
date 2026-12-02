@@ -4033,6 +4033,21 @@ paths:
       responses:
         '200': {description: "Logged out; both cookies cleared"}
         '403': {description: "CSRF check failed (code csrf_failed)"}
+  /api/v1/web/session:
+    get:
+      tags: [accounts]
+      summary: Who is signed in (for the web app's first request).
+      description: >
+        Always answers 200: `{user}` for a signed-in cookie session or bearer token, `{user: null}`
+        for a visitor with no session. A cookie that no longer works (expired, revoked) is cleared
+        in the response. Never cached.
+      operationId: webSession
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+        - {}
+      responses:
+        '200': {description: "{user} or {user: null}"}
   /api/v1/web/csrf:
     get:
       tags: [accounts]

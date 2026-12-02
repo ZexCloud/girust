@@ -53,6 +53,23 @@ Limits (push size, LFS object size, session lifetime, login rate limits, account
 [server.toml.example](server.toml.example) for every setting and its default. Invalid values stop the server at start-up
 with a message naming the setting. Docker: see the [Dockerfile](Dockerfile).
 
+## Web interface
+
+The web app is a Svelte single-page app in `web/`, built to static files that the server embeds in
+its binary (Node is needed to *build* it, never to run girust). It signs in with an HttpOnly cookie
+session and talks to the same JSON API as everything else.
+
+```
+cd web && npm ci && npm run build    # produces web/dist
+cd .. && cargo build --release       # embeds it (rebuild after changing the app)
+./target/release/girust serve        # the app is at /, the API at /api/v1
+```
+
+- A binary built without `web/dist` still works and says so at `/`; `--web-dir DIR` serves a built copy from a directory instead.
+- Development: `cd web && npm run dev` serves the app on :5173 and proxies `/api` to a girust on :8080.
+- Checks: `npm run check` (types), `npm test` (unit), `npm run e2e` (a real Chromium against a real server;
+  needs `npx playwright-core install chromium` once).
+
 ## Cargo features
 
 `sqlite` (default) enables the SQLite storage backend; `cli` (default) builds the command-line tool and implies `sqlite`. The library

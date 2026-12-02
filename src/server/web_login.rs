@@ -20,11 +20,11 @@ use axum::{
 use jiff::Timestamp;
 use serde_json::json;
 
-use crate::auth::RequirePrincipal;
 use crate::auth::web_session;
+use crate::auth::{AuthError, RequirePrincipal};
 use crate::server::AppState;
 use crate::server::account_mail::new_secret;
-use crate::server::accounts::{LoginRequest, LoginResponse, login_core, store_err};
+use crate::server::accounts::{LoginRequest, LoginResponse, current_user, login_core, store_err};
 use crate::server::passkeys::{LoginFinish, passkey_login_core};
 use crate::server::response::ApiError;
 
@@ -34,6 +34,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/web/passkey/finish", post(web_passkey_finish))
         .route("/web/logout", post(web_logout))
         .route("/web/csrf", get(web_csrf))
+        .route("/web/session", get(web_session))
 }
 
 fn with_cookies(mut resp: Response, cookies: &[String]) -> Response {
@@ -120,4 +121,30 @@ pub async fn web_csrf(_auth: RequirePrincipal, State(state): State<Arc<AppState>
         body.into_response(),
         &[web_session::csrf_cookie(&csrf, 30 * 24 * 3600, secure)],
     )
+}
+
+/// Who is signed in, for the app's first request. Always 200: `{user: null}` for a visitor with
+/// no session (or with a dead one, whose cookies are then cleared), so a signed-out page load does
+/// not show up as an error in the browser's console.
+pub async fn web_session(
+    auth: Result<RequirePrincipal, AuthError>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let secure = web_session::is_secure(&state);
+    let user = match &auth {
+        Ok(a) => current_user(&state, a).await.ok(),
+        Err(_) => None,
+    };
+    let body = Json(json!({"data": {"user": user}, "error": null}));
+    let mut resp = body.into_response();
+    // a cookie that no longer works is removed rather than sent again and again
+    let had_cookie =
+        web_session::cookie_value(&headers, web_session::session_cookie_name(secure)).is_some();
+    if user.is_none() && had_cookie {
+        return with_cookies(resp, &web_session::clear_cookies(secure));
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
 }

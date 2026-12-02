@@ -671,3 +671,104 @@ async fn an_https_site_gets_secure_host_prefixed_cookies() {
             .unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn the_session_endpoint_always_answers_200_and_clears_a_dead_cookie() {
+    let e = Env::with_mail().await;
+    let bearer = e.user("alice").await;
+
+    // nobody signed in: 200 and no user, not an error (a page load must not look like a failure)
+    let r = req(
+        &e,
+        Method::GET,
+        "/api/v1/web/session",
+        None,
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(set_cookies(&r).is_empty());
+    let (_, b) = json_of(r).await;
+    assert!(b["data"]["user"].is_null(), "{b}");
+
+    // a live session: the user, nothing secret, never cached
+    let s = web_login(&e, "alice").await;
+    let r = req(
+        &e,
+        Method::GET,
+        "/api/v1/web/session",
+        Some(&s),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.headers().get("cache-control").unwrap(), "no-store");
+    let text = r.text().await.unwrap();
+    let b: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(b["data"]["user"]["username"], "alice");
+    assert!(
+        !text.contains("password") && !text.contains(&s.token),
+        "{text}"
+    );
+
+    // a bearer token works too
+    let r =
+        e.c.get(e.url("/api/v1/web/session"))
+            .bearer_auth(&bearer)
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(json_of(r).await.1["data"]["user"]["username"], "alice");
+
+    // a dead cookie: still 200 and no user, and the browser is told to drop it
+    let junk = Session {
+        token: "girust_junk".into(),
+        csrf: "x".repeat(40),
+    };
+    let r = req(
+        &e,
+        Method::GET,
+        "/api/v1/web/session",
+        Some(&junk),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let cookies = set_cookies(&r);
+    assert!(
+        cookies.len() == 2 && cookies.iter().all(|c| c.contains("Max-Age=0")),
+        "{cookies:?}"
+    );
+    assert!(json_of(r).await.1["data"]["user"].is_null());
+
+    // and one whose session was revoked by logging out
+    let r = req(
+        &e,
+        Method::POST,
+        "/api/v1/web/logout",
+        Some(&s),
+        Some(&s.csrf),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = req(
+        &e,
+        Method::GET,
+        "/api/v1/web/session",
+        Some(&s),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(set_cookies(&r).len(), 2);
+    assert!(json_of(r).await.1["data"]["user"].is_null());
+}

@@ -33,3 +33,11 @@ Rules
 - Dependency licences are checked in CI with `cargo deny` (milestone M0).
 - Verified licences (read from each repo's LICENSE/Cargo.toml on 2026-11-28): rgit WTFPL, bile AGPL-3.0-or-later,
   gitenator MIT, furrow GPL-3.0, josh MIT (LICENSE file text), rivetr MIT, cutman MIT.
+
+Web app (web/, added 2026-12-02)
+- The built app bundles the Svelte runtime (MIT, copyright the Svelte contributors). Nothing else from npm is shipped:
+  Vite, TypeScript, Vitest, svelte-check and Playwright are build and test tools only.
+- Checked on 2026-12-02: every npm package in the lockfile is MIT, Apache-2.0, BSD-3-Clause or ISC, apart from
+  lightningcss (MPL-2.0, a build-time CSS tool, not distributed). `npm audit` reports no known vulnerabilities.
+- No third-party CSS, fonts or icons: the stylesheet and the favicon are written for this project.
+
