@@ -189,7 +189,19 @@ pub async fn login(
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let ip = client_ip(peer, &headers, &state.trusted_proxies);
+    let login = login_core(&state, peer, &headers, req).await?;
+    Ok(Json(ApiResponse::success(login)))
+}
+
+/// A password login, with every check (rate limits, lockout, two-factor), returning the session
+/// it created. The token login and the cookie login (`web_login`) both go through here.
+pub(crate) async fn login_core(
+    state: &Arc<AppState>,
+    peer: std::net::SocketAddr,
+    headers: &HeaderMap,
+    req: LoginRequest,
+) -> Result<LoginResponse, ApiError> {
+    let ip = client_ip(peer, headers, &state.trusted_proxies);
     let key = ClientKey::from_ip(ip);
     let now = std::time::Instant::now();
 
@@ -206,7 +218,7 @@ pub async fn login(
         .check_and_record(key, now)
         .map_err(too_many_logins)?;
 
-    let result = login_inner(&state, &headers, req, ip).await;
+    let result = login_inner(state, headers, req, ip).await;
     if let Err(e) = &result {
         // asking for the second factor is not a failed attempt
         if e.status == StatusCode::UNAUTHORIZED && e.code != Some("two_factor_required") {
@@ -222,7 +234,7 @@ async fn login_inner(
     headers: &HeaderMap,
     req: LoginRequest,
     ip: std::net::IpAddr,
-) -> Result<impl IntoResponse + use<>, ApiError> {
+) -> Result<LoginResponse, ApiError> {
     let login = req.login.trim();
     let user = if login.contains('@') {
         state.store.get_user_by_email(login).await
@@ -308,11 +320,11 @@ async fn login_inner(
     let (token, expires_at) =
         issue_login_token(state, &user, user_agent, Some(ip.to_string())).await?;
 
-    Ok(Json(ApiResponse::success(LoginResponse {
+    Ok(LoginResponse {
         token,
         expires_at,
         user,
-    })))
+    })
 }
 
 pub async fn logout(

@@ -162,7 +162,8 @@ pub fn create_router(state: Arc<AppState>) -> Router {
                 .merge(super::ssh_keys::router())
                 .merge(super::account_mail::router())
                 .merge(super::two_factor::router())
-                .merge(super::passkeys::router()),
+                .merge(super::passkeys::router())
+                .merge(super::web_login::router()),
         )
         .nest("/api/v1", content_router())
         .nest("/git", git_router())

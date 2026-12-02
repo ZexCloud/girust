@@ -9,11 +9,15 @@ use axum::{
 use serde_json::json;
 
 use super::helpers::{TokenValidationError, extract_token_from_header, validate_token};
+use super::web_session;
 use crate::server::AppState;
 use crate::types::{Principal, Token};
 
 /// Shown (with `code: token_locked`) when a token needs unlocking with a two-factor code.
 pub const TOKEN_LOCKED_MESSAGE: &str = "Two-factor authentication is required for this API token: unlock it with POST /api/v1/auth/token/unlock and a code";
+
+/// Shown (with `code: csrf_failed`) when a cookie-authenticated change lacks the CSRF proof.
+pub const CSRF_MESSAGE: &str = "CSRF check failed: a change made with the session cookie must come from the app, from this origin, with the X-CSRF-Token header";
 
 /// An authenticated token (admin or principal)
 pub struct AuthToken(pub Token);
@@ -52,6 +56,8 @@ pub enum AuthError {
     ScopedTokenNotAllowed,
     /// An API token that the owner protects with two-factor and has not unlocked.
     TokenLocked,
+    /// A state-changing request authenticated by cookie without the proof that the app made it.
+    CsrfFailed,
     InternalError,
 }
 
@@ -72,6 +78,7 @@ impl IntoResponse for AuthError {
                 "Repo-scoped tokens can only be used for git and repository content",
             ),
             AuthError::TokenLocked => (StatusCode::FORBIDDEN, TOKEN_LOCKED_MESSAGE),
+            AuthError::CsrfFailed => (StatusCode::FORBIDDEN, CSRF_MESSAGE),
             AuthError::InternalError => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
             }
@@ -80,6 +87,8 @@ impl IntoResponse for AuthError {
         let mut body = json!({ "data": null, "error": message });
         if message == TOKEN_LOCKED_MESSAGE {
             body["code"] = json!("token_locked");
+        } else if message == CSRF_MESSAGE {
+            body["code"] = json!("csrf_failed");
         }
 
         let mut response = (status, Json(body)).into_response();
@@ -177,13 +186,34 @@ async fn extract_and_validate_token(
         .get(AUTHORIZATION)
         .and_then(|h| h.to_str().ok());
 
-    let raw_token = extract_token_from_header(auth_header)
-        .map_err(|e| match e {
+    let (raw_token, via_cookie) =
+        match extract_token_from_header(auth_header).map_err(|e| match e {
             TokenValidationError::InvalidScheme => AuthError::InvalidScheme,
             TokenValidationError::InvalidToken => AuthError::InvalidToken,
             _ => AuthError::InternalError,
-        })?
-        .ok_or(AuthError::MissingAuth)?;
+        })? {
+            Some(t) => (t, false),
+            // no Authorization header: the web app's session cookie, if there is one
+            None => {
+                let secure = web_session::is_secure(state);
+                match web_session::cookie_value(
+                    &parts.headers,
+                    web_session::session_cookie_name(secure),
+                ) {
+                    Some(t) => (t, true),
+                    None => return Err(AuthError::MissingAuth),
+                }
+            }
+        };
+
+    // A browser attaches cookies by itself, so a change made that way has to prove it came from
+    // the app. (An Authorization header is never attached by a browser on its own.)
+    if via_cookie
+        && !web_session::is_safe_method(&parts.method)
+        && web_session::check_csrf(&parts.headers, state).is_err()
+    {
+        return Err(AuthError::CsrfFailed);
+    }
 
     let validated = validate_token(state, &raw_token, true)
         .await
@@ -195,6 +225,11 @@ async fn extract_and_validate_token(
             TokenValidationError::SecondFactorRequired => AuthError::TokenLocked,
             TokenValidationError::InternalError => AuthError::InternalError,
         })?;
+
+    // the bootstrap admin token is never a cookie session
+    if via_cookie && validated.token.is_admin {
+        return Err(AuthError::InvalidToken);
+    }
 
     if validated.token.is_scoped() {
         return Err(AuthError::ScopedTokenNotAllowed);

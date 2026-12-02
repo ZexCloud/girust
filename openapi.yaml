@@ -3975,6 +3975,76 @@ paths:
         '401': {description: Invalid token, or a wrong code (or the account is locked)}
         '409': {description: Two-factor or token protection is not on, or the token is a login session}
         '429': {description: Too many attempts from this address}
+  /api/v1/web/login:
+    post:
+      tags: [accounts]
+      summary: Sign in from the web app (cookies instead of a token).
+      description: >
+        Takes exactly what `/auth/login` takes, `otp` included, and goes through the same checks
+        (rate limits, lockout, two-factor). On success sets the session cookie (HttpOnly) and the
+        CSRF cookie, and returns `{user, expires_at, csrf_token}`. **The session token is not in
+        the body.** Errors are those of `/auth/login`, and no cookie is set for any of them.
+      operationId: webLogin
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [login, password]
+              properties:
+                login: {type: string}
+                password: {type: string}
+                otp: {type: string}
+      responses:
+        '200': {description: "Signed in: Set-Cookie for the session and CSRF cookies; {user, expires_at, csrf_token}"}
+        '401': {description: "Invalid credentials, or a two-factor code is needed (code two_factor_required)"}
+        '429': {description: Too many attempts}
+  /api/v1/web/passkey/finish:
+    post:
+      tags: [accounts]
+      summary: Finish a passkey sign-in from the web app (cookies instead of a token).
+      description: Like `/auth/passkey/finish`, delivered as cookies, with no token in the body.
+      operationId: webPasskeyFinish
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [authentication_id, credential]
+              properties:
+                authentication_id: {type: string}
+                credential: {type: object}
+      responses:
+        '200': {description: "Signed in: Set-Cookie for the session and CSRF cookies; {user, expires_at, csrf_token}"}
+        '401': {description: Passkey sign-in failed}
+  /api/v1/web/logout:
+    post:
+      tags: [accounts]
+      summary: End the web session.
+      description: Deletes the session token on the server and clears both cookies. Needs the CSRF proof when called by cookie.
+      operationId: webLogout
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      responses:
+        '200': {description: "Logged out; both cookies cleared"}
+        '403': {description: "CSRF check failed (code csrf_failed)"}
+  /api/v1/web/csrf:
+    get:
+      tags: [accounts]
+      summary: Get a fresh CSRF token.
+      description: For an app whose CSRF cookie was lost while the session still lives. Sets the cookie and returns `{csrf_token}`.
+      operationId: webCsrf
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      responses:
+        '200': {description: "{csrf_token}, and the CSRF cookie is replaced"}
+        '401': {description: No session}
   /api/v1/auth/login:
     post:
       tags: [accounts]
@@ -4724,6 +4794,18 @@ components:
       type: http
       scheme: bearer
       description: Bearer token authentication for API endpoints
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: girust_session
+      description: >
+        The web app's session: an HttpOnly, SameSite=Strict cookie set by `/web/login` or
+        `/web/passkey/finish` (named `__Host-girust_session` and Secure when the public URL is
+        https). Accepted on the REST API only, never for git or LFS, and never for the bootstrap
+        admin token. A request that changes something must also send the `X-CSRF-Token` header
+        (the value of the readable `girust_csrf` cookie), must not come from another origin, and
+        must not be marked cross-site by the browser (403 `csrf_failed` otherwise). Requests with
+        an `Authorization` header need none of this.
     basicAuth:
       type: http
       scheme: basic

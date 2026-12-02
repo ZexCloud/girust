@@ -605,3 +605,79 @@ async fn nobody_can_remove_someone_elses_passkey_and_the_number_is_capped() {
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn a_passkey_sign_in_can_be_delivered_as_cookies_for_the_web_app() {
+    let (e, origin) = env().await;
+    let tok = e.user("alice").await;
+    let mut a = Authn::new(&origin);
+    let (st, _) = e.register_passkey(&tok, &mut a, "key").await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let start = e.passkey_start().await;
+    let cred = a.assert(&start["data"]["options"]);
+    let r = e
+        .c
+        .post(e.url("/api/v1/web/passkey/finish"))
+        .json(&json!({"authentication_id": start["data"]["authentication_id"], "credential": cred}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let cookies: Vec<String> = r
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
+    let session = cookies
+        .iter()
+        .find(|c| c.starts_with("girust_session="))
+        .expect("a session cookie");
+    assert!(
+        session.contains("HttpOnly") && session.contains("SameSite=Strict"),
+        "{session}"
+    );
+    assert!(
+        cookies
+            .iter()
+            .any(|c| c.starts_with("girust_csrf=") && !c.contains("HttpOnly"))
+    );
+    let text = r.text().await.unwrap();
+    let token = session
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1;
+    assert!(
+        !text.contains(token),
+        "the session token must not be in the body"
+    );
+    assert!(text.contains("\"username\":\"alice\""));
+
+    // and the cookie is a working session
+    let me =
+        e.c.get(e.url("/api/v1/user"))
+            .header("Cookie", format!("girust_session={token}"))
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(me.status(), StatusCode::OK);
+
+    // a failed assertion gives no cookie, on this endpoint as on the other
+    let start = e.passkey_start().await;
+    let mut cred = a.assert(&start["data"]["options"]);
+    let n = cred.response.signature.len();
+    cred.response.signature[n - 1] ^= 0xff;
+    let r = e
+        .c
+        .post(e.url("/api/v1/web/passkey/finish"))
+        .json(&json!({"authentication_id": start["data"]["authentication_id"], "credential": cred}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    assert!(r.headers().get("set-cookie").is_none());
+}

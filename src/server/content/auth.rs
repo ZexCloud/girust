@@ -8,6 +8,7 @@ use axum::{
 };
 use serde_json::json;
 
+use crate::auth::web_session;
 use crate::auth::{TokenValidationError, extract_token_from_header, validate_token};
 use crate::server::AppState;
 use crate::server::response::ApiError;
@@ -26,6 +27,7 @@ pub enum OptionalAuthError {
     TokenExpired,
     AdminTokenNotAllowed,
     TokenLocked,
+    CsrfFailed,
     InternalError,
 }
 
@@ -40,12 +42,15 @@ impl IntoResponse for OptionalAuthError {
                 "Admin token cannot be used for this operation",
             ),
             Self::TokenLocked => (StatusCode::FORBIDDEN, crate::auth::TOKEN_LOCKED_MESSAGE),
+            Self::CsrfFailed => (StatusCode::FORBIDDEN, crate::auth::CSRF_MESSAGE),
             Self::InternalError => (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
         };
 
         let mut body = json!({ "data": null, "error": message });
         if message == crate::auth::TOKEN_LOCKED_MESSAGE {
             body["code"] = json!("token_locked");
+        } else if message == crate::auth::CSRF_MESSAGE {
+            body["code"] = json!("csrf_failed");
         }
 
         let mut response = (status, Json(body)).into_response();
@@ -73,13 +78,23 @@ impl FromRequestParts<Arc<AppState>> for OptionalAuth {
             .get(AUTHORIZATION)
             .and_then(|h| h.to_str().ok());
 
-        let raw_token = match extract_token_from_header(auth_header) {
-            Ok(Some(token)) => token,
+        let secure = web_session::is_secure(state);
+        let (raw_token, via_cookie) = match extract_token_from_header(auth_header) {
+            Ok(Some(token)) => (token, false),
             Ok(None) => {
-                return Ok(OptionalAuth {
-                    principal: None,
-                    token: None,
-                });
+                // no Authorization header: the web app's session cookie, if there is one
+                match web_session::cookie_value(
+                    &parts.headers,
+                    web_session::session_cookie_name(secure),
+                ) {
+                    Some(token) => (token, true),
+                    None => {
+                        return Ok(OptionalAuth {
+                            principal: None,
+                            token: None,
+                        });
+                    }
+                }
             }
             Err(e) => {
                 return Err(match e {
@@ -89,6 +104,14 @@ impl FromRequestParts<Arc<AppState>> for OptionalAuth {
                 });
             }
         };
+
+        // a change made by cookie has to prove it came from the app (see auth::web_session)
+        if via_cookie
+            && !web_session::is_safe_method(&parts.method)
+            && web_session::check_csrf(&parts.headers, state).is_err()
+        {
+            return Err(OptionalAuthError::CsrfFailed);
+        }
 
         let validated = validate_token(state, &raw_token, false)
             .await

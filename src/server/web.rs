@@ -228,6 +228,7 @@ pub async fn security_headers(
     req: Request,
     next: Next,
 ) -> Response {
+    let path_is_api = req.uri().path().starts_with("/api/");
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
     let defaults: [(HeaderName, &'static str); 5] = [
@@ -242,6 +243,10 @@ pub async fn security_headers(
     ];
     for (name, value) in defaults {
         h.entry(name).or_insert(HeaderValue::from_static(value));
+    }
+    // what the API says about people and repositories is not for any cache to keep
+    if path_is_api && !h.contains_key(header::CACHE_CONTROL) {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     // only worth saying when the public address is https (this server itself speaks plain http)
     if state

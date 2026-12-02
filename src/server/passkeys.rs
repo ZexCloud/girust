@@ -409,8 +409,20 @@ pub async fn login_finish(
     headers: HeaderMap,
     Json(req): Json<LoginFinish>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let wa = webauthn(&state)?;
-    let key = client_key(&state, peer, &headers);
+    let login = passkey_login_core(&state, peer, &headers, req).await?;
+    Ok(Json(ApiResponse::success(login)))
+}
+
+/// A passkey sign-in with every check, returning the session it created. The token sign-in and the
+/// cookie sign-in (`web_passkey_finish`) both go through here.
+pub(crate) async fn passkey_login_core(
+    state: &Arc<AppState>,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    req: LoginFinish,
+) -> Result<LoginResponse, ApiError> {
+    let wa = webauthn(state)?;
+    let key = client_key(state, peer, headers);
     let now = Instant::now();
     state
         .login_limits
@@ -419,13 +431,13 @@ pub async fn login_finish(
         .map_err(|wait| {
             ApiError::too_many_requests("Too many failed attempts, try again later", wait)
         })?;
-    limit_public_attempt(&state, peer, &headers)?;
+    limit_public_attempt(state, peer, headers)?;
 
-    let result = finish_sign_in(&state, &wa, &headers, peer, req).await;
+    let result = finish_sign_in(state, &wa, headers, peer, req).await;
     if matches!(&result, Err(e) if e.status == StatusCode::UNAUTHORIZED) {
         state.login_limits.failures.record(key, now);
     }
-    result.map(Json)
+    result
 }
 
 async fn finish_sign_in(
@@ -434,7 +446,7 @@ async fn finish_sign_in(
     headers: &HeaderMap,
     peer: SocketAddr,
     req: LoginFinish,
-) -> Result<ApiResponse<LoginResponse>, ApiError> {
+) -> Result<LoginResponse, ApiError> {
     let Some(Pending::Login { state: auth_state }) = state.ceremonies.take(&req.authentication_id)
     else {
         return Err(sign_in_failed());
@@ -497,11 +509,11 @@ async fn finish_sign_in(
     let ip = crate::server::ratelimit::client_ip(peer, headers, &state.trusted_proxies);
     let (token, expires_at) =
         issue_login_token(state, &user, user_agent, Some(ip.to_string())).await?;
-    Ok(ApiResponse::success(LoginResponse {
+    Ok(LoginResponse {
         token,
         expires_at,
         user,
-    }))
+    })
 }
 
 #[cfg(test)]
