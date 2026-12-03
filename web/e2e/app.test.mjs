@@ -102,11 +102,11 @@ describe('the web app', () => {
 
   it('keeps the address through sign-in, ignores a next= that points elsewhere, and shows a not-found page', async () => {
     const { context, page } = await newPage(browser, server);
-    await page.goto('/alice/nothing-here');
-    await page.waitForURL(/\/login\?next=%2Falice%2Fnothing-here$/);
+    await page.goto('/alice/nothing/here');
+    await page.waitForURL(/\/login\?next=%2Falice%2Fnothing%2Fhere$/);
     await signIn(page);
     await page.getByRole('heading', { name: 'Page not found' }).waitFor();
-    assert.equal(new URL(page.url()).pathname, '/alice/nothing-here');
+    assert.equal(new URL(page.url()).pathname, '/alice/nothing/here');
     await page.getByRole('link', { name: 'Back to your repositories' }).click();
     await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
     // a signed-in visitor has no business on the sign-in page
