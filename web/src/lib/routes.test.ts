@@ -8,6 +8,11 @@ describe('matchRoute', () => {
     expect(matchRoute('/login/').name).toBe('login');
     expect(matchRoute('/nowhere').name).toBe('not-found');
     expect(matchRoute('/alice/r/tree/main').name).toBe('not-found');
+    expect(matchRoute('/alice/r').params).toEqual({ owner: 'alice', repo: 'r' });
+    expect(matchRoute('/alice/r/commits').name).toBe('commits');
+    expect(matchRoute('/alice/r/commit/ABCDEF1').params.sha).toBe('ABCDEF1');
+    expect(matchRoute('/alice/r/commit/not-a-sha').name).toBe('not-found');
+    expect(matchRoute('/alice/r%2Fx').params.repo).toBe('r/x');
     expect(matchRoute('').name).toBe('not-found');
   });
 });

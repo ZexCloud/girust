@@ -8,6 +8,9 @@ export interface Route {
 const TABLE: { name: string; pattern: RegExp; keys: string[] }[] = [
   { name: 'home', pattern: /^\/$/, keys: [] },
   { name: 'settings', pattern: /^\/settings\/?$/, keys: [] },
+  { name: 'commit', pattern: /^\/([^/]+)\/([^/]+)\/commit\/([0-9a-fA-F]{4,64})\/?$/, keys: ['owner', 'repo', 'sha'] },
+  { name: 'commits', pattern: /^\/([^/]+)\/([^/]+)\/commits\/?$/, keys: ['owner', 'repo'] },
+  { name: 'repo', pattern: /^\/([^/]+)\/([^/]+)\/?$/, keys: ['owner', 'repo'] },
   { name: 'login', pattern: /^\/login\/?$/, keys: [] },
 ];
 

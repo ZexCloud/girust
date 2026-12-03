@@ -1,6 +1,8 @@
 <script lang="ts">
   import Alert from '../components/Alert.svelte';
   import { ApiError, api } from '../lib/api';
+  import { repoUrl } from '../lib/repo';
+  import { link } from '../lib/router.svelte';
   import type { Namespace, Repo } from '../lib/types';
 
   let repos = $state<Repo[]>([]);
@@ -69,7 +71,7 @@
       {#each repos as repo (repo.id)}
         <li>
           <div class="row">
-            <span class="repo-name">{nsName(repo.namespace_id)}/{repo.name}</span>
+            <a class="repo-name" href={repoUrl(nsName(repo.namespace_id), repo.name)} use:link>{nsName(repo.namespace_id)}/{repo.name}</a>
             <span class="badge">{repo.public ? 'Public' : 'Private'}</span>
           </div>
           {#if repo.description}<p class="repo-desc">{repo.description}</p>{/if}

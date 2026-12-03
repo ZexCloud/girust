@@ -40,3 +40,50 @@ export interface LoginSession {
   user_agent?: string;
   ip?: string;
 }
+
+export interface Ref {
+  name: string;
+  type: 'branch' | 'tag';
+  commit_sha: string;
+  is_default: boolean;
+}
+
+export interface TreeEntry {
+  name: string;
+  path: string;
+  type: 'dir' | 'file' | 'commit';
+  size?: number;
+}
+
+export interface Blob {
+  size: number;
+  content: string;
+  is_binary: boolean;
+  is_truncated: boolean;
+}
+
+export interface Readme {
+  filename: string;
+  content: string;
+  is_binary: boolean;
+  is_truncated: boolean;
+}
+
+export interface Signature {
+  name: string;
+  email: string;
+  date: string;
+}
+
+export interface Commit {
+  sha: string;
+  message: string;
+  author: Signature;
+  parent_shas: string[];
+  stats?: { files_changed: number; additions: number; deletions: number };
+}
+
+export interface Diff {
+  stats?: { files_changed: number; additions: number; deletions: number };
+  patch: string;
+}
