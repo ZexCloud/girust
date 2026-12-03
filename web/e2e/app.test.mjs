@@ -185,3 +185,36 @@ describe('the web app', () => {
     await context.close();
   });
 });
+
+describe('account settings', () => {
+  it('edits the profile, changes the password (other sessions end) and lists sessions', async () => {
+    await createUser(server, 'sam');
+    const other = await apiLogin(server, 'sam'); // a second login session
+    const { context, page } = await newPage(browser, server);
+    await page.goto('/login');
+    await signIn(page, 'sam');
+    await page.getByTestId('whoami').click();
+    await page.getByRole('heading', { name: 'Account settings' }).waitFor();
+
+    await page.getByLabel('Display name').fill('Sam <b>Q</b>');
+    await page.getByRole('button', { name: 'Save profile' }).click();
+    await page.getByText('Profile saved.').waitFor();
+    await page.reload();
+    assert.equal(await page.getByLabel('Display name').inputValue(), 'Sam <b>Q</b>');
+
+    await page.getByLabel('Current password', { exact: true }).fill('wrong password');
+    await page.getByLabel('New password', { exact: true }).fill('another long passphrase');
+    await page.getByLabel('New password again').fill('another long passphrase');
+    await page.getByRole('button', { name: 'Change password' }).click();
+    await page.getByRole('alert').waitFor();
+
+    await page.getByLabel('Current password', { exact: true }).fill(PASSWORD);
+    await page.getByRole('button', { name: 'Change password' }).click();
+    await page.getByText(/Password changed/).waitFor();
+    // the other login's token is dead, this browser's session lives on
+    const res = await fetch(`${server.base}/api/v1/user`, { headers: { Authorization: `Bearer ${other}` } });
+    assert.equal(res.status, 401);
+    await page.getByText('This session').waitFor();
+    await context.close();
+  });
+});

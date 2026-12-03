@@ -33,7 +33,7 @@
         Theme
       </button>
       {#if session.user}
-        <span class="meta" data-testid="whoami">{session.user.username}</span>
+        <a href="/settings" use:link data-testid="whoami">{session.user.username}</a>
         <button type="button" onclick={logout}>Sign out</button>
       {/if}
     </div>

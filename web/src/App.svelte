@@ -1,6 +1,7 @@
 <script lang="ts">
   import Layout from './components/Layout.svelte';
   import Home from './pages/Home.svelte';
+  import Settings from './pages/Settings.svelte';
   import Login from './pages/Login.svelte';
   import NotFound from './pages/NotFound.svelte';
   import { navigate, router } from './lib/router.svelte';
@@ -32,6 +33,8 @@
   <Layout>
     {#if route.name === 'home'}
       <Home />
+    {:else if route.name === 'settings'}
+      <Settings />
     {:else}
       <NotFound />
     {/if}

@@ -30,3 +30,13 @@ export interface Page<T> {
   nextCursor?: string;
   hasMore: boolean;
 }
+
+export interface LoginSession {
+  token_id: string;
+  current: boolean;
+  created_at: string;
+  expires_at?: string;
+  last_used_at?: string;
+  user_agent?: string;
+  ip?: string;
+}
