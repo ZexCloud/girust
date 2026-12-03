@@ -102,6 +102,9 @@ pub struct CompareResponse {
 
 #[derive(Debug, Serialize)]
 pub struct ReadmeResponse {
+    /// Safe HTML of the README, only with `render=html` and only for Markdown files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
     pub filename: String,
     pub content: String,
     pub size: i64,
@@ -134,6 +137,9 @@ pub struct ArchiveParams {
 pub struct ReadmeParams {
     #[serde(rename = "ref")]
     pub ref_name: Option<String>,
+    /// `html`: also return the README rendered to sanitised HTML.
+    #[serde(default)]
+    pub render: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -247,6 +253,9 @@ pub struct FileInfo {
 pub struct EnhancedBlobParams {
     #[serde(default)]
     pub raw: Option<bool>,
+    /// `html`: for a Markdown file, also return it rendered to sanitised HTML.
+    #[serde(default)]
+    pub render: Option<String>,
     #[serde(default)]
     pub history: Option<bool>,
     #[serde(default)]
@@ -262,6 +271,8 @@ pub struct EnhancedBlobParams {
 /// Enhanced blob response with optional history and frontmatter
 #[derive(Debug, Serialize)]
 pub struct EnhancedBlobResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
     pub sha: String,
     pub size: i64,
     #[serde(skip_serializing_if = "Option::is_none")]

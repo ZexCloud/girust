@@ -739,13 +739,79 @@ const README_FILENAMES: &[&str] = &[
     "readme.rst",
 ];
 
+/// True for file names the app renders as Markdown.
+fn is_markdown_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".md", ".markdown", ".mdown", ".mkd"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+}
+
+/// The owner's name for link rewriting; only looked up when rendering was asked for (and before
+/// any git object is held, which cannot be kept across an await).
+async fn render_owner(
+    state: &Arc<AppState>,
+    repo: &crate::types::Repo,
+    want: &Option<String>,
+) -> Option<String> {
+    if want.as_deref() != Some("html") {
+        return None;
+    }
+    state
+        .store
+        .get_namespace(&repo.namespace_id)
+        .await
+        .ok()?
+        .map(|n| n.name)
+}
+
+/// The sanitised HTML of a Markdown document, or None when it is not Markdown, is binary,
+/// is cut short or is too large (the caller then shows the text).
+fn render_markdown(
+    owner: Option<&str>,
+    repo: &crate::types::Repo,
+    reference: &str,
+    file_path: &str,
+    text: &str,
+    complete: bool,
+) -> Option<String> {
+    let owner = owner?;
+    if !complete || !is_markdown_name(file_path) || text.len() > crate::markdown::MAX_RENDER_BYTES {
+        return None;
+    }
+    let page_base = format!("/{}/{}", enc_seg(owner), enc_seg(&repo.name));
+    let raw_base = format!("/api/v1/repos/{}/blob", enc_seg(&repo.id));
+    let dir = file_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    Some(crate::markdown::render(
+        text,
+        &crate::markdown::Links {
+            page_base: &page_base,
+            raw_base: &raw_base,
+            reference,
+            dir,
+        },
+    ))
+}
+
+fn enc_seg(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 pub async fn get_readme(
     auth: OptionalAuth,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Query(params): Query<ReadmeParams>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (_repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
+    let (repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
+    let owner = render_owner(&state, &repo, &params.render).await;
 
     let ref_name = params.ref_name.as_deref().unwrap_or("");
     let oid = resolve_ref(&git_repo, ref_name)?;
@@ -784,7 +850,26 @@ pub async fn get_readme(
         String::from_utf8_lossy(content).to_string()
     };
 
+    let html = if params.render.as_deref() == Some("html") && !is_bin {
+        let shown_ref = if ref_name.is_empty() {
+            get_default_branch(&git_repo).unwrap_or_else(|| "HEAD".to_string())
+        } else {
+            ref_name.to_string()
+        };
+        render_markdown(
+            owner.as_deref(),
+            &repo,
+            &shown_ref,
+            &readme_filename,
+            &content_str,
+            !is_truncated,
+        )
+    } else {
+        None
+    };
+
     Ok(Json(ApiResponse::success(ReadmeResponse {
+        html,
         filename: readme_filename,
         content: content_str,
         size,
@@ -1293,7 +1378,8 @@ pub async fn get_blob_enhanced(
     Path((id, ref_name, path)): Path<(String, String, String)>,
     Query(params): Query<EnhancedBlobParams>,
 ) -> Result<Response, ApiError> {
-    let (_repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
+    let (repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
+    let owner = render_owner(&state, &repo, &params.render).await;
 
     let path = path.trim_start_matches('/');
     if path.is_empty() {
@@ -1346,7 +1432,21 @@ pub async fn get_blob_enhanced(
         (None, None, None)
     };
 
+    let html = if params.render.as_deref() == Some("html") && !binary_content {
+        render_markdown(
+            owner.as_deref(),
+            &repo,
+            ref_to_use,
+            path,
+            &encoded_content,
+            !is_truncated,
+        )
+    } else {
+        None
+    };
+
     Ok(Json(ApiResponse::success(EnhancedBlobResponse {
+        html,
         sha: blob.id().to_string(),
         size,
         content: Some(encoded_content),

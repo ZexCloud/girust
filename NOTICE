@@ -41,3 +41,7 @@ Web app (web/, added 2026-12-02)
   lightningcss (MPL-2.0, a build-time CSS tool, not distributed). `npm audit` reports no known vulnerabilities.
 - No third-party CSS, fonts or icons: the stylesheet and the favicon are written for this project.
 
+
+Markdown rendering (src/markdown.rs, added 2026-12-03)
+- Uses the crates `pulldown-cmark` (MIT) to parse and `ammonia` (MIT OR Apache-2.0, built on html5ever, MIT OR
+  Apache-2.0) to sanitise. Both are ordinary Cargo dependencies, checked by `cargo deny`; no code was copied.

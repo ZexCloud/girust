@@ -38,6 +38,7 @@ pub mod config;
 pub mod error;
 pub mod lfs;
 pub mod mail;
+pub mod markdown;
 pub mod server;
 pub mod ssh;
 pub mod store;

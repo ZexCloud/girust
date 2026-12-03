@@ -70,6 +70,8 @@ webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
 webauthn-rs-proto = "0.6"
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 rust-embed = "8"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+ammonia = "4"
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["stream"] }
