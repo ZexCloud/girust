@@ -4,6 +4,7 @@
   import Repo from './pages/Repo.svelte';
   import Commits from './pages/Commits.svelte';
   import CommitPage from './pages/CommitPage.svelte';
+  import Admin from './pages/Admin.svelte';
   import Settings from './pages/Settings.svelte';
   import Login from './pages/Login.svelte';
   import NotFound from './pages/NotFound.svelte';
@@ -42,6 +43,8 @@
       {#key (route.params.owner ?? '') + '/' + (route.params.repo ?? '')}<Commits owner={(route.params.owner ?? '')} name={(route.params.repo ?? '')} />{/key}
     {:else if route.name === 'commit'}
       {#key (route.params.owner ?? '') + '/' + (route.params.repo ?? '') + (route.params.sha ?? '')}<CommitPage owner={(route.params.owner ?? '')} name={(route.params.repo ?? '')} sha={(route.params.sha ?? '')} />{/key}
+    {:else if route.name === 'admin'}
+      <Admin />
     {:else if route.name === 'settings'}
       <Settings />
     {:else}

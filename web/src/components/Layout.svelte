@@ -27,6 +27,9 @@
     <a class="brand" href="/" use:link><img src="/favicon.svg" alt="" />girust</a>
     <nav class="main" aria-label="Main">
       <a href="/" use:link aria-current={router.path === '/' ? 'page' : undefined}>Repositories</a>
+      {#if session.user?.is_admin}
+        <a href="/admin" use:link aria-current={router.path === '/admin' ? 'page' : undefined}>Admin</a>
+      {/if}
     </nav>
     <div class="row">
       <button class="link" type="button" onclick={toggleTheme} aria-label="Switch between light and dark theme">

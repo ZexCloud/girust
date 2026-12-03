@@ -5,6 +5,7 @@ describe('matchRoute', () => {
   it('knows the pages and falls back to not-found', () => {
     expect(matchRoute('/').name).toBe('home');
     expect(matchRoute('/login').name).toBe('login');
+    expect(matchRoute('/admin').name).toBe('admin');
     expect(matchRoute('/login/').name).toBe('login');
     expect(matchRoute('/nowhere').name).toBe('not-found');
     expect(matchRoute('/alice/r/tree/main').name).toBe('not-found');
