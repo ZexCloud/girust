@@ -218,3 +218,40 @@ describe('account settings', () => {
     await context.close();
   });
 });
+
+describe('two-factor settings', () => {
+  it('turns two-factor on with a code, shows recovery codes once, and turns it off', async () => {
+    await createUser(server, 'tess');
+    const { context, page } = await newPage(browser, server);
+    await page.goto('/login');
+    await signIn(page, 'tess');
+    await page.getByTestId('whoami').waitFor();
+    await page.goto('/settings');
+    await page.locator('#tf-pw').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Set up two-factor' }).click();
+    const secret = await page.getByTestId('tf-secret').innerText();
+
+    await page.locator('#tf-code').fill('000000');
+    await page.getByRole('button', { name: 'Turn on two-factor' }).click();
+    await page.getByRole('alert').waitFor(); // wrong code refused
+
+    await page.locator('#tf-code').fill(totp(secret, -1));
+    await page.getByRole('button', { name: 'Turn on two-factor' }).click();
+    const shown = (await page.getByTestId('recovery-codes').innerText()).trim().split('\n');
+    assert.equal(shown.length, 10);
+    await page.getByRole('button', { name: 'I have saved them' }).click();
+    await page.getByText(/Two-factor is on\. 10 recovery/).waitFor();
+    assert.equal(await page.getByTestId('recovery-codes').count(), 0);
+
+    // the password alone no longer gets an API login
+    assert.equal(await apiLogin(server, 'tess'), undefined);
+
+    await page.getByRole('button', { name: 'Turn off', exact: true }).click();
+    await page.locator('#tf-pw2').fill(PASSWORD);
+    await page.locator('#tf-code2').fill(shown[0]);
+    await page.getByRole('button', { name: 'Turn off two-factor' }).click();
+    await page.getByText('Two-factor is off.', { exact: true }).first().waitFor();
+    assert.ok(await apiLogin(server, 'tess'));
+    await context.close();
+  });
+});
