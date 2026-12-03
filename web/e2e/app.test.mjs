@@ -19,7 +19,7 @@ after(async () => {
 async function signIn(page, name = 'alice', password = PASSWORD) {
   await page.getByLabel('Username or email').fill(name);
   await page.getByLabel('Password').fill(password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
 
 describe('the web app', () => {
@@ -27,7 +27,7 @@ describe('the web app', () => {
     const { context, page, problems } = await newPage(browser, server);
     const res = await page.goto('/');
     await page.waitForURL(/\/login$/);
-    await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__csp ?? []), [], 'no CSP violation');
     assert.deepEqual(problems, [], 'no console errors');
     const csp = res.headers()['content-security-policy'];
@@ -130,7 +130,7 @@ describe('the web app', () => {
     const old = (await context.cookies()).find((c) => c.name === 'girust_session').value;
 
     await page.getByRole('button', { name: 'Sign out' }).click();
-    await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
     assert.equal((await context.cookies()).filter((c) => c.name.includes('girust')).length, 0, 'both cookies cleared');
     await page.goto('/');
     await page.waitForURL(/\/login$/);

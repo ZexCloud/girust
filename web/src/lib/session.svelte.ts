@@ -1,4 +1,5 @@
 import { api } from './api';
+import { getPasskey } from './passkey';
 import type { User } from './types';
 
 export const session = $state<{ user: User | null; ready: boolean }>({ user: null, ready: false });
@@ -31,4 +32,15 @@ export async function signOut(): Promise<void> {
   } finally {
     session.user = null;
   }
+}
+
+/** Signs in with a passkey (no username or password; the passkey is multi-factor by itself). */
+export async function signInWithPasskey(): Promise<void> {
+  const start = await api.request<{ authentication_id: string; options: unknown }>('POST', '/auth/passkey/start');
+  const credential = await getPasskey(start.options);
+  const res = await api.request<{ user: User }>('POST', '/web/passkey/finish', {
+    authentication_id: start.authentication_id,
+    credential,
+  });
+  session.user = res.user;
 }

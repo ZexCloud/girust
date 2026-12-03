@@ -43,7 +43,7 @@ describe('the app embedded in the binary', () => {
     await page.waitForURL(/\/login$/);
     await page.getByLabel('Username or email').fill('alice');
     await page.getByLabel('Password').fill(PASSWORD);
-    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__csp ?? []), []);
     assert.deepEqual(problems, []);

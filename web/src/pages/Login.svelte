@@ -1,7 +1,8 @@
 <script lang="ts">
   import Alert from '../components/Alert.svelte';
   import { ApiError } from '../lib/api';
-  import { signIn } from '../lib/session.svelte';
+  import { passkeysSupported } from '../lib/passkey';
+  import { signIn, signInWithPasskey } from '../lib/session.svelte';
 
   let login = $state('');
   let password = $state('');
@@ -27,6 +28,23 @@
       } else {
         error = 'Signing in failed. Try again.';
       }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function usePasskey() {
+    error = '';
+    busy = true;
+    try {
+      await signInWithPasskey();
+    } catch (err) {
+      error =
+        err instanceof ApiError && err.status === 501
+          ? 'This server has no passkeys set up.'
+          : err instanceof ApiError && err.status === 429
+            ? 'Too many attempts. Wait a little and try again.'
+            : 'Passkey sign-in did not work.';
     } finally {
       busy = false;
     }
@@ -59,4 +77,8 @@
       <button class="link" type="button" onclick={() => { needCode = false; otp = ''; error = ''; }}>Back</button>
     {/if}
   </form>
+  {#if !needCode && passkeysSupported()}
+    <hr />
+    <button type="button" onclick={usePasskey} disabled={busy}>Sign in with a passkey</button>
+  {/if}
 </section>

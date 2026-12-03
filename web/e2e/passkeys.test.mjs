@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import { PASSWORD, createUser, launchBrowser, newPage, startServer } from './harness.mjs';
+
+let server;
+let browser;
+
+before(async () => {
+  // passkeys need a public address; http is allowed for localhost only
+  server = await startServer(['--public-base-url', 'http://localhost:{PORT}']);
+  browser = await launchBrowser();
+  await createUser(server, 'pat');
+});
+after(async () => {
+  await browser?.close();
+  await server?.stop();
+});
+
+async function virtualAuthenticator(context, page) {
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+}
+
+describe('passkeys in a real browser (virtual authenticator)', () => {
+  it('registers a passkey, signs in with it, and removes it', async () => {
+    const { context, page, problems } = await newPage(browser, server, server.localBase);
+    await virtualAuthenticator(context, page);
+    await page.goto('/login');
+    await page.getByLabel('Username or email').fill('pat');
+    await page.getByLabel('Password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByTestId('whoami').waitFor();
+
+    await page.goto('/settings');
+    await page.locator('#pk-name').fill('Laptop');
+    await page.locator('#pk-pw').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Add a passkey' }).click();
+    await page.getByText('Passkey added.').waitFor();
+    await page.getByTestId('passkey-list').getByText('Laptop').waitFor();
+
+    // sign out, then sign in with the passkey alone
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.waitForURL(/\/login$/);
+    await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
+    await page.getByTestId('whoami').waitFor();
+    assert.equal(await page.getByTestId('whoami').innerText(), 'pat');
+    const cookies = await context.cookies();
+    assert.ok(cookies.find((c) => c.name.includes('session') && c.httpOnly));
+
+    await page.goto('/settings');
+    await page.getByRole('button', { name: 'Remove passkey Laptop' }).click();
+    await page.getByText('Passkey removed.').waitFor();
+    assert.equal(await page.getByTestId('passkey-list').count(), 0);
+
+    // the removed passkey no longer signs in
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.waitForURL(/\/login$/);
+    await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
+    await page.getByRole('alert').getByText('Passkey sign-in did not work.').waitFor();
+    assert.deepEqual(problems.filter((p) => !/401|NotAllowed/.test(p)), []);
+    await context.close();
+  });
+});

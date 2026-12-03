@@ -41,7 +41,7 @@ export async function startServer(extraArgs = [], { embedded = false } = {}) {
   const base = `http://127.0.0.1:${port}`;
   // `embedded`: no --web-dir, so the server answers from the copy compiled into the binary
   const webArgs = embedded ? [] : ['--web-dir', DIST];
-  const proc = spawn(BIN, ['serve', '--data-dir', dir, '--host', '127.0.0.1', '--port', String(port), ...webArgs, ...extraArgs], {
+  const proc = spawn(BIN, ['serve', '--data-dir', dir, '--host', '127.0.0.1', '--port', String(port), ...webArgs, ...extraArgs.map((a) => a.replaceAll('{PORT}', String(port)))], {
     stdio: 'ignore',
   });
   for (let i = 0; i < 100; i++) {
@@ -55,6 +55,7 @@ export async function startServer(extraArgs = [], { embedded = false } = {}) {
   }
   return {
     base,
+    localBase: `http://localhost:${port}`,
     adminToken,
     async stop() {
       proc.kill();
@@ -136,8 +137,8 @@ export async function launchBrowser() {
 }
 
 /** A fresh browser context whose CSP violations and console errors are recorded. */
-export async function newPage(browser, server) {
-  const context = await browser.newContext({ baseURL: server.base });
+export async function newPage(browser, server, baseURL = server.base) {
+  const context = await browser.newContext({ baseURL });
   const page = await context.newPage();
   const problems = [];
   page.on('console', (m) => m.type() === 'error' && problems.push(`console: ${m.text()}`));

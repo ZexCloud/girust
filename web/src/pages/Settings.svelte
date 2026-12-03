@@ -1,5 +1,6 @@
 <script lang="ts">
   import TwoFactor from '../components/TwoFactor.svelte';
+  import Passkeys from '../components/Passkeys.svelte';
   import Alert from '../components/Alert.svelte';
   import { ApiError, api } from '../lib/api';
   import { session } from '../lib/session.svelte';
@@ -123,6 +124,8 @@
 </section>
 
 <TwoFactor />
+
+<Passkeys />
 
 <section class="card" aria-labelledby="sessions">
   <h2 id="sessions">Sessions</h2>
