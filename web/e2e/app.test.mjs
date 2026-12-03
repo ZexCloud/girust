@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { PASSWORD, adminApi, apiLogin, createUser, enableTwoFactor, launchBrowser, newPage, startServer, totp } from './harness.mjs';
+import { PASSWORD, adminApi, apiLogin, createUser, enableTwoFactor, enableTwoFactorFull, launchBrowser, newPage, startServer, totp } from './harness.mjs';
 
 let server;
 let browser;
@@ -252,6 +252,91 @@ describe('two-factor settings', () => {
     await page.getByRole('button', { name: 'Turn off two-factor' }).click();
     await page.getByText('Two-factor is off.', { exact: true }).first().waitFor();
     assert.ok(await apiLogin(server, 'tess'));
+    await context.close();
+  });
+});
+
+describe('ssh keys and token protection', () => {
+  it('adds, lists and removes an SSH key; refuses junk and a private key', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'girust-key-'));
+    const keyFile = path.join(dir, 'k');
+    assert.equal(spawnSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-C', 'me@laptop', '-q', '-f', keyFile]).status, 0);
+    const pub = fs.readFileSync(`${keyFile}.pub`, 'utf8').trim();
+    const priv = fs.readFileSync(keyFile, 'utf8');
+
+    await createUser(server, 'kim');
+    const { context, page } = await newPage(browser, server);
+    await page.goto('/login');
+    await signIn(page, 'kim');
+    await page.getByTestId('whoami').waitFor();
+    await page.goto('/settings');
+
+    await page.locator('#key-pub').fill('not a key');
+    await page.getByRole('button', { name: 'Add SSH key' }).click();
+    await page.getByRole('alert').waitFor();
+    await page.locator('#key-pub').fill(priv);
+    await page.getByRole('button', { name: 'Add SSH key' }).click();
+    await page.getByRole('alert').waitFor();
+    assert.equal(await page.getByTestId('key-list').count(), 0);
+
+    await page.locator('#key-pub').fill(pub);
+    await page.getByRole('button', { name: 'Add SSH key' }).click();
+    await page.getByText('SSH key added.').waitFor();
+    const item = page.getByTestId('key-list');
+    await item.getByText('me@laptop').waitFor();
+    await item.getByText(/SHA256:/).waitFor();
+
+    await page.getByRole('button', { name: 'Remove SSH key me@laptop' }).click();
+    await page.getByText('SSH key removed.').waitFor();
+    assert.equal(await page.getByTestId('key-list').count(), 0);
+    fs.rmSync(dir, { recursive: true, force: true });
+    await context.close();
+  });
+
+  it('turns API token protection on and off; a plain API token is locked meanwhile', async () => {
+    const tom = await createUser(server, 'tom');
+    const { secret, codes } = await enableTwoFactorFull(server, 'tom'); // used step -1
+    const minted = await adminApi(server, 'POST', `/admin/principals/${tom.principal_id ?? tom.id}/tokens`, { description: 'ci' });
+    assert.equal(minted.status, 201, JSON.stringify(minted.json));
+    const apiToken = minted.json.data.token;
+    const get = async () =>
+      (await fetch(`${server.base}/api/v1/repos`, { headers: { Authorization: `Bearer ${apiToken}` } })).status;
+    assert.equal(await get(), 200);
+
+    const { context, page } = await newPage(browser, server);
+    await page.goto('/login');
+    await page.getByLabel('Username or email').fill('tom');
+    await page.getByLabel('Password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByLabel('Code from your authenticator app').fill(totp(secret, 0));
+    await page.getByRole('button', { name: 'Verify' }).click();
+    await page.getByTestId('whoami').waitFor();
+    await page.goto('/settings');
+    await page.getByTestId('token-protection').getByText(/is off/).waitFor();
+
+    await page.getByRole('button', { name: 'Protect API tokens' }).click();
+    await page.locator('#tf-pw2').fill(PASSWORD);
+    await page.locator('#tf-code2').fill('000000');
+    await page.getByRole('button', { name: 'Confirm' }).click();
+    await page.getByRole('alert').waitFor(); // wrong code: nothing changed
+    assert.equal(await get(), 200);
+
+    await page.locator('#tf-code2').fill(totp(secret, 1));
+    await page.getByRole('button', { name: 'Confirm' }).click();
+    await page.getByTestId('token-protection').getByText(/is on/).waitFor();
+    assert.equal(await get(), 403, 'the plain API token is locked');
+    await page.getByRole('heading', { name: 'Account settings' }).waitFor(); // the browser session is not
+
+    await page.getByRole('button', { name: 'Stop protecting API tokens' }).click();
+    await page.locator('#tf-pw2').fill(PASSWORD);
+    await page.locator('#tf-code2').fill(codes[0]);
+    await page.getByRole('button', { name: 'Confirm' }).click();
+    await page.getByTestId('token-protection').getByText(/is off/).waitFor();
+    assert.equal(await get(), 200);
     await context.close();
   });
 });

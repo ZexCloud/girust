@@ -5,6 +5,7 @@
   interface Status {
     enabled: boolean;
     setup_pending: boolean;
+    token_protection: boolean;
     recovery_codes_remaining: number;
   }
 
@@ -17,7 +18,7 @@
   let keep = $state(false);
   let setup = $state<{ secret: string; otpauth_uri: string } | null>(null);
   let codes = $state<string[]>([]);
-  let mode = $state<'none' | 'disable' | 'regen'>('none');
+  let mode = $state<'none' | 'disable' | 'regen' | 'tokens'>('none');
 
   const fail = (e: unknown, fallback: string) =>
     e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401 ? e.message : fallback;
@@ -76,6 +77,20 @@
       await load();
     } catch (x) {
       err = fail(x, 'Two-factor could not be switched off.');
+    }
+  }
+
+  async function tokenPolicy(e: SubmitEvent) {
+    e.preventDefault();
+    err = msg = '';
+    const on = !status?.token_protection;
+    try {
+      await api.request('PUT', '/user/2fa/token-policy', { password, code: code.trim(), require_otp_for_tokens: on });
+      reset();
+      msg = on ? 'API tokens now need a code to unlock.' : 'API tokens no longer need a code.';
+      await load();
+    } catch (x) {
+      err = fail(x, 'Token protection could not be changed.');
     }
   }
 
@@ -140,10 +155,16 @@
     {#if mode === 'none'}
       <div class="row">
         <button type="button" onclick={() => (mode = 'regen')}>Replace recovery codes</button>
+        <button type="button" onclick={() => (mode = 'tokens')}>
+          {status.token_protection ? 'Stop protecting API tokens' : 'Protect API tokens'}
+        </button>
         <button type="button" onclick={() => (mode = 'disable')}>Turn off</button>
       </div>
+      <p class="hint" data-testid="token-protection">
+        API token protection is {status.token_protection ? 'on: tokens must be unlocked with a code' : 'off'}.
+      </p>
     {:else}
-      <form onsubmit={mode === 'disable' ? disable : regen}>
+      <form onsubmit={mode === 'disable' ? disable : mode === 'tokens' ? tokenPolicy : regen}>
         <div class="field">
           <label for="tf-pw2">Password</label>
           <input id="tf-pw2" type="password" bind:value={password} required autocomplete="current-password" />
@@ -152,7 +173,7 @@
           <label for="tf-code2">App code or recovery code</label>
           <input id="tf-code2" type="text" bind:value={code} required autocomplete="one-time-code" />
         </div>
-        <button class="primary" type="submit">{mode === 'disable' ? 'Turn off two-factor' : 'Replace recovery codes'}</button>
+        <button class="primary" type="submit">{mode === 'disable' ? 'Turn off two-factor' : mode === 'tokens' ? 'Confirm' : 'Replace recovery codes'}</button>
         <button type="button" onclick={reset}>Cancel</button>
       </form>
     {/if}

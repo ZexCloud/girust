@@ -118,6 +118,11 @@ export function totp(secretB32, offset = 0) {
 
 /** Turns two-factor on for a user; returns the secret. */
 export async function enableTwoFactor(server, name) {
+  return (await enableTwoFactorFull(server, name)).secret;
+}
+
+/** Same, but also returns the recovery codes. */
+export async function enableTwoFactorFull(server, name) {
   const token = await apiLogin(server, name);
   const call = async (p, body) =>
     (await fetch(`${server.base}/api/v1${p}`, {
@@ -129,7 +134,7 @@ export async function enableTwoFactor(server, name) {
   const secret = setup.data.secret;
   const done = await call('/user/2fa/enable', { code: totp(secret, -1), keep_existing_credentials: true });
   if (!done.data?.enabled) throw new Error(`2fa enable failed: ${JSON.stringify(done)}`);
-  return secret;
+  return { secret, codes: done.data.recovery_codes };
 }
 
 export async function launchBrowser() {
