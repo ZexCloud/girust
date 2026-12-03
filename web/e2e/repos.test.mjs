@@ -75,17 +75,31 @@ async function signedIn(browserPage) {
 }
 
 describe('repository pages', () => {
-  it('browses files, shows the README as text, renders no hostile content, and follows branches with slashes', async () => {
+  it('browses files, renders the README as Markdown, runs no hostile content, and follows branches with slashes', async () => {
     await seed(
       'demo',
       [
-        { 'README.md': '# Demo\n<img src=x onerror="window.__pwned=1">\n<script>window.__pwned=1</script>\n', 'src/main.rs': 'fn main() {}\n' },
+        {
+          'README.md':
+            '# Demo\n<img src=x onerror="window.__pwned=1">\n<script>window.__pwned=1</script>\n\n' +
+            'See [the source](src/main.rs) and [the guide](docs/guide.md).\n\n' +
+            '[bad](javascript:window.__pwned=1) ![spy](https://tracker.example/p.gif) ![logo](logo.svg)\n\n' +
+            '| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n',
+          'logo.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><script>window.__pwned=1</script><rect width="10" height="10"/></svg>',
+          'docs/guide.md': '# Guide\n\nBack to the [readme](../README.md).\n\n<b onmouseover="window.__pwned=1">bold?</b>\n',
+          'src/main.rs': 'fn main() {}\n',
+        },
         { 'src/main.rs': 'fn main() {\n    println!("hi");\n}\n', 'evil.html': '<script>window.__pwned=1</script>', 'bin.dat': Buffer.from([0, 1, 2, 255, 0]) },
       ],
       'feature/x',
     );
     const bp = await newPage(browser, server);
     const { context, page, problems } = bp;
+    const tracker = [];
+    await context.route(/tracker\.example/, (route) => {
+      tracker.push(route.request().url());
+      return route.abort();
+    });
     await signedIn(bp);
 
     // from the list into the repository
@@ -99,6 +113,34 @@ describe('repository pages', () => {
     assert.match(readme, /<img src=x onerror/, 'README shown as text');
     assert.equal(await page.evaluate(() => window.__pwned), undefined, 'nothing from the README ran');
     assert.equal(await page.locator('img[src="x"]').count(), 0);
+
+    // the README is rendered Markdown: structure, working links, and nothing remote loaded
+    const rendered = page.getByTestId('readme');
+    await rendered.getByRole('heading', { name: 'Demo' }).waitFor();
+    await rendered.getByRole('cell', { name: '2' }).waitFor();
+    assert.equal(await rendered.locator('script, iframe, style').count(), 0);
+    assert.equal(await rendered.locator('[onerror], [onmouseover], [onload]').count(), 0);
+    assert.equal(await rendered.getByRole('link', { name: 'bad' }).count(), 0, 'the javascript: link is only text');
+    assert.equal(await rendered.getByText('bad').count(), 1);
+    assert.equal(tracker.length, 0, `a remote image was requested: ${tracker}`);
+    const spy = rendered.getByRole('link', { name: 'spy' });
+    assert.equal(await spy.getAttribute('href'), 'https://tracker.example/p.gif');
+    assert.equal(await spy.getAttribute('rel'), 'noopener noreferrer nofollow');
+    assert.equal(await rendered.locator('input[type=checkbox][disabled]').count(), 1);
+    // the repository's own image loads (as an image, so its script cannot run)
+    await page.waitForFunction(() => document.querySelector('[data-testid=readme] img')?.complete);
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+    // an in-repository link navigates inside the app
+    await rendered.getByRole('link', { name: 'the guide' }).click();
+    await page.waitForURL(/path=docs%2Fguide\.md/);
+    await page.getByTestId('rendered').getByRole('heading', { name: 'Guide' }).waitFor();
+    assert.equal(await page.getByTestId('rendered').locator('[onmouseover]').count(), 0);
+    await page.getByTestId('rendered').getByRole('link', { name: 'readme' }).click();
+    await page.waitForURL(/path=README\.md/);
+    await page.getByRole('button', { name: 'Show source' }).click();
+    await page.getByTestId('blob').getByText('# Demo').waitFor();
+    await page.goto('/rae/demo');
+    await page.getByTestId('tree').getByText('src/').waitFor();
 
     // into a directory and a file
     await tree.getByRole('link', { name: /src\// }).click();

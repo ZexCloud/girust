@@ -37,7 +37,7 @@ export function treeApi(id: string, ref: string, path: string): string {
 
 export function blobApi(id: string, ref: string, path: string): string {
   const enc = path.split('/').map(encodeURIComponent).join('/');
-  return `/repos/${encodeURIComponent(id)}/blob/${encodeURIComponent(ref)}/${enc}`;
+  return `/repos/${encodeURIComponent(id)}/blob/${encodeURIComponent(ref)}/${enc}?render=html`;
 }
 
 /** Splits a path into clickable breadcrumb parts. */

@@ -160,3 +160,16 @@ pre.diff .add { background: color-mix(in srgb, #2da44e 22%, transparent); }
 pre.diff .del { background: color-mix(in srgb, #cf222e 22%, transparent); }
 pre.diff .hunk { color: var(--muted); }
 .file-title { font-size: 1rem; word-break: break-all; }
+
+/* rendered Markdown (HTML comes from the server's sanitiser) */
+.markdown { overflow-wrap: anywhere; line-height: 1.55; }
+.markdown h1, .markdown h2, .markdown h3 { margin: 1.2em 0 0.5em; }
+.markdown h1 { font-size: 1.5rem; border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
+.markdown h2 { font-size: 1.25rem; border-bottom: 1px solid var(--border); padding-bottom: 0.25em; }
+.markdown img { max-width: 100%; height: auto; }
+.markdown pre { overflow-x: auto; padding: 0.75rem; background: var(--accent-soft); border-radius: var(--radius); }
+.markdown code { font-size: 0.9em; }
+.markdown table { border-collapse: collapse; display: block; overflow-x: auto; }
+.markdown th, .markdown td { border: 1px solid var(--border); padding: 0.35rem 0.6rem; }
+.markdown blockquote { margin: 0.75rem 0; padding: 0 1rem; border-left: 3px solid var(--border); color: var(--muted); }
+.markdown ul:has(input[type='checkbox']) { list-style: none; padding-left: 0.25rem; }

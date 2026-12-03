@@ -21,6 +21,7 @@
   let entries = $state<TreeEntry[]>([]);
   let blob = $state<Blob | null>(null);
   let readme = $state<Readme | null>(null);
+  let showSource = $state(false);
 
   // load the repository once per address
   $effect(() => {
@@ -61,6 +62,7 @@
     const p = path;
     blob = null;
     readme = null;
+    showSource = false;
     entries = [];
     error = '';
     (async () => {
@@ -85,7 +87,7 @@
           entries = sort((await api.request<TreeEntry[]>('GET', treeApi(id, r, p))) ?? []);
           if (!p) {
             readme = await api
-              .request<Readme>('GET', `/repos/${encodeURIComponent(id)}/readme?ref=${encodeURIComponent(r)}`)
+              .request<Readme>('GET', `/repos/${encodeURIComponent(id)}/readme?render=html&ref=${encodeURIComponent(r)}`)
               .catch(() => null);
           }
         }
@@ -137,10 +139,16 @@ git push -u origin main</pre>
         <div class="row">
           <strong>{path.split('/').pop()}</strong>
           <span class="hint">{size(blob.size)}</span>
+          {#if blob.html}
+            <button type="button" onclick={() => (showSource = !showSource)}>{showSource ? 'Show rendered' : 'Show source'}</button>
+          {/if}
           <a class="button" href={rawUrl(repo.id, current, path)} target="_blank" rel="noopener">Raw</a>
         </div>
         {#if blob.is_binary}
           <p class="empty" data-testid="binary">This is a binary file. Use Raw to download it.</p>
+        {:else if blob.html && !showSource}
+          <!-- the server's sanitised rendering (see src/markdown.rs); nothing else is ever put in as HTML -->
+          <div class="markdown" data-testid="rendered">{@html blob.html}</div>
         {:else}
           {#if blob.is_truncated}<Alert kind="info" message="The file is large: only the start is shown." />{/if}
           <pre class="code" data-testid="blob"><code>{#each lines as l, i (i)}<span class="ln">{i + 1}</span>{l}
@@ -165,8 +173,12 @@ git push -u origin main</pre>
       {#if readme && !readme.is_binary}
         <section class="card" aria-label="README">
           <h2>{readme.filename}</h2>
-          <!-- shown as text on purpose: rendering markdown means a sanitiser we have not chosen yet -->
-          <pre class="readme" data-testid="readme">{readme.content}</pre>
+          {#if readme.html}
+            <!-- the server's sanitised rendering (see src/markdown.rs); nothing else is ever put in as HTML -->
+            <div class="markdown" data-testid="readme">{@html readme.html}</div>
+          {:else}
+            <pre class="readme" data-testid="readme">{readme.content}</pre>
+          {/if}
         </section>
       {/if}
     {/if}

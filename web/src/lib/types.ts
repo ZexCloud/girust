@@ -56,6 +56,8 @@ export interface TreeEntry {
 }
 
 export interface Blob {
+  /** Sanitised HTML made by the server for Markdown files (asked for with `render=html`). */
+  html?: string;
   size: number;
   content: string;
   is_binary: boolean;
@@ -63,6 +65,8 @@ export interface Blob {
 }
 
 export interface Readme {
+  /** Sanitised HTML made by the server (asked for with `render=html`). */
+  html?: string;
   filename: string;
   content: string;
   is_binary: boolean;
