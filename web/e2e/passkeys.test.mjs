@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { PASSWORD, createUser, launchBrowser, newPage, startServer } from './harness.mjs';
+import { ENGINE, PASSWORD, createUser, launchBrowser, newPage, startServer } from './harness.mjs';
 
 let server;
 let browser;
@@ -31,7 +31,9 @@ async function virtualAuthenticator(context, page) {
   });
 }
 
-describe('passkeys in a real browser (virtual authenticator)', () => {
+// Playwright can only fake an authenticator through Chromium's DevTools protocol; Firefox has no
+// equivalent, so this test runs in Chromium only (passkeys in Firefox are not covered by a test).
+describe('passkeys in a real browser (virtual authenticator)', { skip: ENGINE !== 'chromium' && 'needs the Chromium virtual authenticator' }, () => {
   it('registers a passkey, signs in with it, and removes it', async () => {
     const { context, page, problems } = await newPage(browser, server, server.localBase);
     await virtualAuthenticator(context, page);

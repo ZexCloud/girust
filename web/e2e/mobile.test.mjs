@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { chromium, devices } from 'playwright-core';
-import { PASSWORD, adminApi, apiLogin, createUser, startServer } from './harness.mjs';
+import { devices } from 'playwright-core';
+import { ENGINE, PASSWORD, adminApi, apiLogin, createUser, launchBrowser, startServer } from './harness.mjs';
 
 let server;
 let browser;
@@ -17,7 +17,7 @@ const SHOTS = process.env.SHOTS;
 
 before(async () => {
   server = await startServer();
-  browser = await chromium.launch();
+  browser = await launchBrowser();
   const boss = await createUser(server, 'mia');
   await adminApi(server, 'PATCH', `/admin/users/${boss.id}`, { is_admin: true });
   token = await apiLogin(server, 'mia');
@@ -58,11 +58,25 @@ const PAGES = [
   ['commits', `${R}/commits`],
   ['admin', '/admin'],
 ];
-const PHONES = [
-  ['pixel7', devices['Pixel 7']],
-  ['iphone-se', devices['iPhone SE']],
-  ['narrow-320', { viewport: { width: 320, height: 640 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent }],
-];
+// Firefox cannot emulate a mobile device (`isMobile`), so there the phone is its size, touch and
+// a Firefox-for-Android user agent; Chromium also gets its real device descriptors.
+const FF_ANDROID = 'Mozilla/5.0 (Android 14; Mobile; rv:157.0) Gecko/157.0 Firefox/157.0';
+const phone = (width, height, scale, extra = {}) =>
+  ENGINE === 'firefox'
+    ? { viewport: { width, height }, deviceScaleFactor: scale, hasTouch: true, userAgent: FF_ANDROID }
+    : { viewport: { width, height }, deviceScaleFactor: scale, isMobile: true, hasTouch: true, ...extra };
+const PHONES =
+  ENGINE === 'firefox'
+    ? [
+        ['pixel7-size', phone(412, 915, 2.6)],
+        ['iphone-se-size', phone(375, 667, 2)],
+        ['narrow-320', phone(320, 640, 2)],
+      ]
+    : [
+        ['pixel7', devices['Pixel 7']],
+        ['iphone-se', devices['iPhone SE']],
+        ['narrow-320', phone(320, 640, 2, { userAgent: devices['Pixel 7'].userAgent })],
+      ];
 
 async function signedInPage(opts) {
   const context = await browser.newContext({ ...opts, baseURL: server.base });
@@ -113,7 +127,7 @@ describe('on a phone', () => {
   }
 
   it('has a scalable viewport and a theme colour for the browser bar', async () => {
-    const context = await browser.newContext({ ...devices['Pixel 7'], baseURL: server.base });
+    const context = await browser.newContext({ ...phone(412, 915, 2.6), baseURL: server.base });
     const page = await context.newPage();
     await page.goto('/login');
     const vp = await page.locator('meta[name=viewport]').getAttribute('content');

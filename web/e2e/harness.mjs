@@ -11,7 +11,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { chromium, firefox } from 'playwright-core';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, '..', '..');
@@ -137,8 +137,11 @@ export async function enableTwoFactorFull(server, name) {
   return { secret, codes: done.data.recovery_codes };
 }
 
+/** BROWSER=firefox runs the whole suite in Firefox (default: Chromium). */
+export const ENGINE = process.env.BROWSER === 'firefox' ? 'firefox' : 'chromium';
+
 export async function launchBrowser() {
-  return chromium.launch();
+  return ENGINE === 'firefox' ? firefox.launch() : chromium.launch();
 }
 
 /** A fresh browser context whose CSP violations and console errors are recorded. */
