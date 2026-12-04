@@ -173,3 +173,36 @@ pre.diff .hunk { color: var(--muted); }
 .markdown th, .markdown td { border: 1px solid var(--border); padding: 0.35rem 0.6rem; }
 .markdown blockquote { margin: 0.75rem 0; padding: 0 1rem; border-left: 3px solid var(--border); color: var(--muted); }
 .markdown ul:has(input[type='checkbox']) { list-style: none; padding-left: 0.25rem; }
+
+/* touch screens: targets of at least 44px, and a header that wraps into tidy rows */
+header.bar .container { column-gap: 0.75rem; row-gap: 0; }
+header.bar .brand, nav.main a, header.bar .row > a, header.bar .row > button {
+  min-height: 2.75rem; display: inline-flex; align-items: center;
+}
+nav.main a { padding: 0 0.25rem; border-bottom-width: 3px; border-top: 3px solid transparent; }
+header.bar .row { margin-left: auto; gap: 0.25rem; }
+header.bar .row > a { padding: 0 0.5rem; }
+.tabs a { min-height: 2.75rem; display: inline-flex; align-items: center; }
+.files li { align-items: center; }
+.files li a { display: inline-flex; align-items: center; min-height: 2.5rem; overflow-wrap: anywhere; }
+.crumbs a { display: inline-block; padding: 0.4rem 0; }
+.check { min-height: 2.75rem; }
+.check input[type='checkbox'] { flex: none; width: 1.4rem; height: 1.4rem; }
+.card > .empty, .card .empty { padding: 0.75rem 0; }
+.row > label.hint { margin: 0; }
+
+.markdown table th, .markdown table td { white-space: nowrap; overflow-wrap: normal; }
+
+@media (max-width: 36rem) {
+  .crumbs { margin-left: 0; flex-basis: 100%; }
+  .row > select { flex: 1; min-width: 0; }
+  header.bar .row { flex-basis: 100%; justify-content: flex-end; border-top: 1px solid var(--border); }
+  .card.narrow { margin: 1.5rem auto; }
+}
+
+@media (pointer: coarse) {
+  button, .button { min-height: 2.75rem; }
+  input[type='text'], input[type='password'], input[type='email'], select, textarea { min-height: 2.75rem; font-size: 16px; }
+}
+.files li { flex-wrap: wrap; }
+.files li > span { min-width: 0; overflow-wrap: anywhere; }

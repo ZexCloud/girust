@@ -67,6 +67,12 @@ cd .. && cargo build --release       # embeds it (rebuild after changing the app
 
 - A binary built without `web/dist` still works and says so at `/`; `--web-dir DIR` serves a built copy from a directory instead.
 - Development: `cd web && npm run dev` serves the app on :5173 and proxies `/api` to a girust on :8080.
+- **Trying it from a phone** (same Wi-Fi): `./target/release/girust serve --host 0.0.0.0 --port 8080`, then open
+  `http://<this machine's LAN IP>:8080` in the phone's browser (`hostname -I` shows the address). Signing in, repositories,
+  files, commits and settings work over plain http. **Passkeys do not**: browsers only allow them on https or
+  `localhost`, so use a password there (or put girust behind an https reverse proxy and set `--public-base-url`).
+  Nothing is encrypted on plain http, so use a throwaway password on an untrusted network. Every page is tested at
+  320 px, iPhone SE and Pixel 7 sizes (`e2e/mobile.test.mjs`; `SHOTS=dir npm run e2e` saves screenshots).
 - Checks: `npm run check` (types), `npm test` (unit), `npm run e2e` (a real Chromium against a real server;
   needs `npx playwright-core install chromium` once).
 
