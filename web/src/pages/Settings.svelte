@@ -2,6 +2,7 @@
   import TwoFactor from '../components/TwoFactor.svelte';
   import Passkeys from '../components/Passkeys.svelte';
   import SshKeys from '../components/SshKeys.svelte';
+  import Tokens from '../components/Tokens.svelte';
   import Alert from '../components/Alert.svelte';
   import { ApiError, api } from '../lib/api';
   import { session } from '../lib/session.svelte';
@@ -129,6 +130,8 @@
 <Passkeys />
 
 <SshKeys />
+
+<Tokens />
 
 <section class="card" aria-labelledby="sessions">
   <h2 id="sessions">Sessions</h2>

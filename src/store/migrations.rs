@@ -85,6 +85,12 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("migrations/0009_token_second_factor.sql"),
         post: None,
     },
+    Migration {
+        version: 10,
+        name: "token_names",
+        sql: include_str!("migrations/0010_token_names.sql"),
+        post: None,
+    },
 ];
 
 /// Girust's original ad-hoc migration: tokens gained `scope_repo_id` / `scope_bits`.

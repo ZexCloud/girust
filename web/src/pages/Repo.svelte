@@ -118,6 +118,11 @@
       <p>Push to it with:</p>
       <pre>git remote add origin {location.origin}/git/{owner}/{name}
 git push -u origin main</pre>
+      <p class="hint">
+        Git asks for credentials: user name <code>x-token</code> and an access token as the password.
+        <a href="/settings#tokens" use:link>Create an access token</a> (you need a commit on a branch called <code>main</code> first:
+        <code>git add . && git commit -m first && git branch -M main</code>).
+      </p>
     </section>
   {:else}
     {#if error}<Alert message={error} />{/if}

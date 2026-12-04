@@ -160,6 +160,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/api/v1",
             super::accounts::public_router()
                 .merge(super::ssh_keys::router())
+                .merge(super::user_tokens::router())
                 .merge(super::account_mail::router())
                 .merge(super::two_factor::router())
                 .merge(super::passkeys::router())

@@ -209,6 +209,10 @@ pub trait BlockingStore: Send + Sync {
         token_id: &str,
         principal_id: &str,
     ) -> Result<Option<TokenGateState>>;
+    /// Names a token (personal access tokens); replaces an earlier name.
+    fn set_token_name(&self, token_id: &str, name: &str) -> Result<()>;
+    /// The principal's API tokens (not login sessions) with their names, newest first.
+    fn list_user_api_tokens(&self, principal_id: &str) -> Result<Vec<(Token, String)>>;
     /// Marks the token as unlocked until the given time.
     fn unlock_token(&self, token_id: &str, until: &Timestamp) -> Result<()>;
     /// Replaces the stored secret (used to seal one that was stored in the clear).

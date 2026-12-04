@@ -16,6 +16,7 @@ pub mod ssh_keys;
 pub mod storage_ledger;
 pub mod two_factor;
 pub mod user;
+pub mod user_tokens;
 pub mod validation;
 pub mod web;
 pub mod web_login;

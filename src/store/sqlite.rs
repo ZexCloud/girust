@@ -1869,6 +1869,33 @@ impl BlockingStore for SqliteStore {
             .optional()?)
     }
 
+    fn set_token_name(&self, token_id: &str, name: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO token_names (token_id, name) VALUES (?1, ?2)
+             ON CONFLICT(token_id) DO UPDATE SET name = excluded.name",
+            params![token_id, name],
+        )?;
+        Ok(())
+    }
+
+    fn list_user_api_tokens(&self, principal_id: &str) -> Result<Vec<(Token, String)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT t.id, t.token_hash, t.token_lookup, t.is_admin, t.principal_id, t.created_at,
+                    t.expires_at, t.last_used_at, t.scope_repo_id, t.scope_bits,
+                    COALESCE(n.name, '')
+             FROM tokens t LEFT JOIN token_names n ON n.token_id = t.id
+             WHERE t.principal_id = ?1 AND t.is_admin = 0
+               AND t.id NOT IN (SELECT token_id FROM login_sessions)
+             ORDER BY t.created_at DESC",
+        )?;
+        let rows = stmt.query_map(params![principal_id], |r| {
+            Ok((row_to_token(r)?, r.get::<_, String>(10)?))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
     fn unlock_token(&self, token_id: &str, until: &Timestamp) -> Result<()> {
         self.conn().execute(
             "INSERT INTO token_unlocks (token_id, verified_until) VALUES (?1, ?2)

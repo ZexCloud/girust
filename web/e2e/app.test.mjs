@@ -340,3 +340,67 @@ describe('ssh keys and token protection', () => {
     await context.close();
   });
 });
+
+describe('access tokens', () => {
+  it('makes a token that works for git, shows it once, and revokes it', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    await createUser(server, 'gail');
+    const { context, page } = await newPage(browser, server);
+    await page.goto('/login');
+    await signIn(page, 'gail');
+    await page.getByTestId('whoami').waitFor();
+    // an empty repository tells the user how to push, and where to get a token
+    await page.getByLabel('Name').fill('pushme');
+    await page.getByRole('button', { name: 'Create repository' }).click();
+    await page.getByRole('link', { name: 'gail/pushme' }).click();
+    await page.getByTestId('empty-repo').getByText(/x-token/).first().waitFor();
+    await page.getByRole('link', { name: 'Create an access token' }).click();
+    await page.waitForURL(/\/settings$/);
+
+    await page.locator('#tok-name').fill('laptop');
+    await page.getByRole('button', { name: 'Generate token' }).click();
+    const secret = await page.getByTestId('new-token').inputValue();
+    assert.ok(secret.length > 20);
+    await page.getByTestId('token-list').getByText('laptop').waitFor();
+
+    // the token really pushes
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'girust-push-'));
+    const g = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_AUTHOR_NAME: 'g', GIT_AUTHOR_EMAIL: 'g@x.org', GIT_COMMITTER_NAME: 'g', GIT_COMMITTER_EMAIL: 'g@x.org' } });
+    g('init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(dir, 'f.txt'), 'x');
+    g('add', '.');
+    g('commit', '-q', '-m', 'first');
+    const url = `http://x-token:${secret}@${server.base.replace('http://', '')}/git/gail/pushme`;
+    assert.equal(g('push', '-q', url, 'main').status, 0);
+
+    // after "I have saved it" the secret is gone from the page, and a reload does not bring it back
+    await page.getByRole('button', { name: 'I have saved it' }).click();
+    assert.equal(await page.getByTestId('new-token').count(), 0);
+    await page.reload();
+    assert.equal(await page.getByText(secret).count(), 0);
+    assert.equal(await page.getByTestId('new-token').count(), 0);
+
+    await page.getByRole('button', { name: 'Revoke token laptop' }).click();
+    await page.getByText('Token "laptop" revoked.').waitFor();
+    assert.notEqual(g('push', '-q', url, 'main').status, 0, 'a revoked token cannot push');
+    fs.rmSync(dir, { recursive: true, force: true });
+    await context.close();
+  });
+
+  it('refuses a plain API token making tokens while two-factor is on', async () => {
+    const u = await createUser(server, 'hana');
+    const secret2fa = await enableTwoFactor(server, 'hana');
+    assert.ok(secret2fa);
+    const minted = await adminApi(server, 'POST', `/admin/principals/${u.principal_id}/tokens`, { description: 'ci' });
+    const res = await fetch(`${server.base}/api/v1/user/tokens`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${minted.json.data.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'sneaky' }),
+    });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).code, 'session_required');
+  });
+});

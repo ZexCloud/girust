@@ -171,6 +171,8 @@ pub trait Store: Send + Sync {
         token_id: &str,
         principal_id: &str,
     ) -> Result<Option<TokenGateState>>;
+    async fn set_token_name(&self, token_id: &str, name: &str) -> Result<()>;
+    async fn list_user_api_tokens(&self, principal_id: &str) -> Result<Vec<(Token, String)>>;
     async fn unlock_token(&self, token_id: &str, until: &Timestamp) -> Result<()>;
     async fn update_totp_secret(&self, user_id: &str, secret: &str) -> Result<()>;
     async fn confirm_totp(
@@ -551,6 +553,12 @@ impl<T: BlockingStore + Send + Sync> Store for T {
         principal_id: &str,
     ) -> Result<Option<TokenGateState>> {
         blocking(|| BlockingStore::token_gate_state(self, token_id, principal_id))
+    }
+    async fn set_token_name(&self, token_id: &str, name: &str) -> Result<()> {
+        blocking(|| BlockingStore::set_token_name(self, token_id, name))
+    }
+    async fn list_user_api_tokens(&self, principal_id: &str) -> Result<Vec<(Token, String)>> {
+        blocking(|| BlockingStore::list_user_api_tokens(self, principal_id))
     }
     async fn unlock_token(&self, token_id: &str, until: &Timestamp) -> Result<()> {
         blocking(|| BlockingStore::unlock_token(self, token_id, until))
