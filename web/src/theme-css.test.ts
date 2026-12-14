@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
+const css = readFileSync(new URL('./app.css', import.meta.url), 'utf8');
+
 // The dark palette is written twice in app.css: once for "the system is dark" (a media query) and
 // once for "the user chose dark" (data-theme). They must stay identical, and every colour the light
 // theme defines must have a dark counterpart.
-const css = readFileSync(new URL('./app.css', import.meta.url), 'utf8');
 
 function vars(block: string): Record<string, string> {
   const out: Record<string, string> = {};
