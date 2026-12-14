@@ -3,6 +3,7 @@ pub mod accounts;
 mod admin;
 pub mod audit;
 pub mod content;
+pub mod discovery;
 pub mod dto;
 pub mod git;
 mod lfs;

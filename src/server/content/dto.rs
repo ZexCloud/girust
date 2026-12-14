@@ -57,6 +57,8 @@ pub struct TreeEntryResponse {
     pub has_children: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<TreeEntryResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_commit: Option<super::git_ops::LastCommit>,
 }
 
 #[derive(Debug, Serialize)]
@@ -125,6 +127,9 @@ pub struct ListCommitsParams {
 #[derive(Debug, Deserialize)]
 pub struct TreeParams {
     pub depth: Option<i32>,
+    /// Add the newest commit that touched each entry (one history walk, bounded).
+    #[serde(default)]
+    pub last_commit: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]

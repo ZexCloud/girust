@@ -36,17 +36,24 @@ use super::dto::{
     RefResponse, SetDefaultBranchRequest, TreeEntryResponse, TreeParams, UpdateRefRequest,
 };
 
+/// How many commits one file listing may walk to find each entry's last change.
+const LAST_COMMIT_WALK_LIMIT: usize = 3000;
 const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(300); // 5 minutes
 use super::git_ops::{
     CommitActionOp, GitError, apply_actions, build_diff, commit_to_response, compute_commit_stats,
     count_ahead_behind, create_commit_on_branch, create_ref, delete_ref, entry_type_str,
     file_exists, find_merge_base, get_blob_at_path, get_commit, get_default_branch,
-    get_file_history, get_tree, get_tree_at_path, is_binary, open_or_init_repo, open_repo,
-    resolve_ref, search_paths, set_default_branch, signature_to_response, tree_with_blob,
-    tree_without_entry, unknown_signature, update_ref, verify_blob_sha,
+    get_file_history, get_tree, get_tree_at_path, is_binary, last_commits_for_entries,
+    open_or_init_repo, open_repo, resolve_ref, search_paths, set_default_branch,
+    signature_to_response, tree_with_blob, tree_without_entry, unknown_signature, update_ref,
+    verify_blob_sha,
 };
 
-fn repo_path(state: &AppState, namespace_id: &str, repo_name: &str) -> std::path::PathBuf {
+pub(crate) fn repo_path(
+    state: &AppState,
+    namespace_id: &str,
+    repo_name: &str,
+) -> std::path::PathBuf {
     state
         .data_dir
         .join("repos")
@@ -420,6 +427,14 @@ async fn get_tree_impl(
 
     let mut entries = build_tree_entries(&git_repo, &tree, &base_path, depth);
     sort_tree_entries(&mut entries);
+    if params.last_commit.unwrap_or(false) {
+        let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+        let mut found =
+            last_commits_for_entries(&git_repo, oid, path, &names, LAST_COMMIT_WALK_LIMIT);
+        for e in &mut entries {
+            e.last_commit = found.remove(&e.name);
+        }
+    }
 
     Ok(Json(ApiResponse::success(entries)))
 }
@@ -452,6 +467,7 @@ fn build_tree_entries(
             size: None,
             has_children: None,
             children: Vec::new(),
+            last_commit: None,
         };
 
         match entry.kind() {

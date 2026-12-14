@@ -62,6 +62,14 @@ pub trait BlockingStore: Send + Sync {
     fn get_repo(&self, namespace_id: &str, name: &str) -> Result<Option<Repo>>;
     fn get_repo_by_id(&self, id: &str) -> Result<Option<Repo>>;
     fn list_repos(&self, namespace_id: &str, cursor: &str, limit: i32) -> Result<Vec<Repo>>;
+    /// Public repositories with their owner's name, most recently active first. `query` filters by
+    /// name, description or owner (empty = all); `cursor` is the opaque value of the last row seen.
+    fn list_public_repos(
+        &self,
+        query: &str,
+        cursor: &str,
+        limit: i32,
+    ) -> Result<Vec<(Repo, String, String)>>;
     fn update_repo(&self, repo: &Repo) -> Result<()>;
     fn delete_repo(&self, id: &str) -> Result<bool>;
     fn update_repo_last_push(&self, id: &str) -> Result<()>;

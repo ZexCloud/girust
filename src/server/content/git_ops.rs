@@ -843,3 +843,79 @@ pub fn get_file_history(
 
     Ok((commits, next_cursor, has_more))
 }
+
+/// The newest commit that changed one directory entry, for the file list.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LastCommit {
+    pub sha: String,
+    /// First line of the message.
+    pub message: String,
+    pub author_name: String,
+    pub date: Timestamp,
+}
+
+/// For each of `names` (entries of the directory `dir` at `head`), the newest commit in which that
+/// entry changed compared with the commit's first parent. One walk covers all entries and stops as
+/// soon as every one is found or after `limit` commits (entries not found are left out).
+pub fn last_commits_for_entries(
+    repo: &Repository,
+    head: Oid,
+    dir: &str,
+    names: &[String],
+    limit: usize,
+) -> std::collections::HashMap<String, LastCommit> {
+    use std::collections::{HashMap, HashSet};
+    let mut found: HashMap<String, LastCommit> = HashMap::new();
+    let mut pending: HashSet<&str> = names.iter().map(String::as_str).collect();
+    if pending.is_empty() {
+        return found;
+    }
+    let Ok(mut walk) = repo.revwalk() else {
+        return found;
+    };
+    let _ = walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME);
+    if walk.push(head).is_err() {
+        return found;
+    }
+    fn subtree<'r>(repo: &'r Repository, commit: &Commit<'r>, dir: &str) -> Option<Tree<'r>> {
+        let root = commit.tree().ok()?;
+        if dir.is_empty() {
+            return Some(root);
+        }
+        let e = root.get_path(std::path::Path::new(dir)).ok()?;
+        repo.find_tree(e.id()).ok()
+    }
+    for oid in walk.flatten().take(limit) {
+        let Ok(commit) = repo.find_commit(oid) else {
+            continue;
+        };
+        let here = subtree(repo, &commit, dir);
+        let before = commit.parent(0).ok().and_then(|p| subtree(repo, &p, dir));
+        let id_in = |t: &Option<Tree<'_>>, name: &str| {
+            t.as_ref().and_then(|t| t.get_name(name).map(|e| e.id()))
+        };
+        let changed: Vec<&str> = pending
+            .iter()
+            .copied()
+            .filter(|n| id_in(&here, n) != id_in(&before, n))
+            .collect();
+        for n in changed {
+            pending.remove(n);
+            let author = commit.author();
+            found.insert(
+                n.to_string(),
+                LastCommit {
+                    sha: oid.to_string(),
+                    message: commit.summary().ok().flatten().unwrap_or("").to_string(),
+                    author_name: author.name().unwrap_or("").to_string(),
+                    date: Timestamp::from_second(author.when().seconds())
+                        .unwrap_or_else(|_| Timestamp::now()),
+                },
+            );
+        }
+        if pending.is_empty() {
+            break;
+        }
+    }
+    found
+}

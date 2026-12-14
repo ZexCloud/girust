@@ -606,6 +606,58 @@ impl BlockingStore for SqliteStore {
         .map_err(Error::from)
     }
 
+    fn list_public_repos(
+        &self,
+        query: &str,
+        cursor: &str,
+        limit: i32,
+    ) -> Result<Vec<(Repo, String, String)>> {
+        let conn = self.conn();
+        // keyset pagination on (activity, id); the cursor is "<activity>\t<id>"
+        let (c_key, c_id) = cursor.split_once('\t').unwrap_or(("", ""));
+        let like = if query.is_empty() {
+            "%".to_string()
+        } else {
+            let esc = query
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("%{esc}%")
+        };
+        let mut stmt = conn.prepare(
+            "SELECT r.id, r.namespace_id, r.name, r.description, r.public, r.folder_id, r.size_bytes,
+                    r.last_push_at, r.created_at, r.updated_at, n.name,
+                    COALESCE(r.last_push_at, r.created_at) AS activity
+             FROM repos r JOIN namespaces n ON n.id = r.namespace_id
+             WHERE r.public = 1
+               AND (?1 = '%' OR r.name LIKE ?1 ESCAPE '\\' OR n.name LIKE ?1 ESCAPE '\\'
+                    OR COALESCE(r.description, '') LIKE ?1 ESCAPE '\\')
+               AND (?2 = '' OR COALESCE(r.last_push_at, r.created_at) < ?2
+                    OR (COALESCE(r.last_push_at, r.created_at) = ?2 AND r.id > ?3))
+             ORDER BY activity DESC, r.id ASC LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(params![like, c_key, c_id, limit], |row| {
+            Ok((
+                Repo {
+                    id: row.get(0)?,
+                    namespace_id: row.get(1)?,
+                    name: row.get(2)?,
+                    description: row.get(3)?,
+                    public: row.get(4)?,
+                    folder_id: row.get(5)?,
+                    size_bytes: row.get(6)?,
+                    last_push_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
+                    created_at: parse_datetime(&row.get::<_, String>(8)?),
+                    updated_at: parse_datetime(&row.get::<_, String>(9)?),
+                },
+                row.get::<_, String>(10)?,
+                row.get::<_, String>(11)?,
+            ))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
     fn list_repos(&self, namespace_id: &str, cursor: &str, limit: i32) -> Result<Vec<Repo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(

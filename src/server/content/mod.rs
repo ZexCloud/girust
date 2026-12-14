@@ -1,7 +1,7 @@
-mod auth;
+pub(crate) mod auth;
 pub mod dto;
 pub mod git_ops;
-mod handlers;
+pub(crate) mod handlers;
 
 use std::sync::Arc;
 

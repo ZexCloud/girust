@@ -57,6 +57,12 @@ pub trait Store: Send + Sync {
     async fn get_repo(&self, namespace_id: &str, name: &str) -> Result<Option<Repo>>;
     async fn get_repo_by_id(&self, id: &str) -> Result<Option<Repo>>;
     async fn list_repos(&self, namespace_id: &str, cursor: &str, limit: i32) -> Result<Vec<Repo>>;
+    async fn list_public_repos(
+        &self,
+        query: &str,
+        cursor: &str,
+        limit: i32,
+    ) -> Result<Vec<(Repo, String, String)>>;
     async fn update_repo(&self, repo: &Repo) -> Result<()>;
     async fn delete_repo(&self, id: &str) -> Result<bool>;
     async fn update_repo_last_push(&self, id: &str) -> Result<()>;
@@ -309,6 +315,14 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn list_repos(&self, namespace_id: &str, cursor: &str, limit: i32) -> Result<Vec<Repo>> {
         blocking(|| BlockingStore::list_repos(self, namespace_id, cursor, limit))
+    }
+    async fn list_public_repos(
+        &self,
+        query: &str,
+        cursor: &str,
+        limit: i32,
+    ) -> Result<Vec<(Repo, String, String)>> {
+        blocking(|| BlockingStore::list_public_repos(self, query, cursor, limit))
     }
     async fn update_repo(&self, repo: &Repo) -> Result<()> {
         blocking(|| BlockingStore::update_repo(self, repo))
