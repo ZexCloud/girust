@@ -7,7 +7,9 @@
   import { session } from '../lib/session.svelte';
   import { repoUrl } from '../lib/repo';
   import type { Namespace, Repo } from '../lib/types';
+  import { setTitle } from '../lib/title';
 
+  setTitle('New repository');
   let namespaces = $state<Namespace[]>([]);
   let owner = $state(session.user?.username ?? '');
   let name = $state('');

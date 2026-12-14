@@ -42,7 +42,7 @@ const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(300); // 5 minutes
 use super::git_ops::{
     CommitActionOp, GitError, apply_actions, build_diff, commit_to_response, compute_commit_stats,
     count_ahead_behind, create_commit_on_branch, create_ref, delete_ref, entry_type_str,
-    file_exists, find_merge_base, get_blob_at_path, get_commit, get_default_branch,
+    file_exists, find_files, find_merge_base, get_blob_at_path, get_commit, get_default_branch,
     get_file_history, get_tree, get_tree_at_path, is_binary, last_commits_for_entries,
     open_or_init_repo, open_repo, resolve_ref, search_paths, set_default_branch,
     signature_to_response, tree_with_blob, tree_without_entry, unknown_signature, update_ref,
@@ -1516,7 +1516,11 @@ pub async fn search_paths_handler(
     let tree = get_tree(&git_repo, &commit)?;
 
     let limit = params.limit.unwrap_or(100).min(1000) as usize;
-    let matches = search_paths(&git_repo, &tree, &params.q, limit)?;
+    let matches = if params.mode.as_deref() == Some("files") {
+        find_files(&git_repo, &tree, &params.q, limit)
+    } else {
+        search_paths(&git_repo, &tree, &params.q, limit)?
+    };
 
     Ok(Json(ApiResponse::success(PathSearchResponse { matches })))
 }

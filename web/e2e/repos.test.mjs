@@ -398,3 +398,86 @@ describe('repository settings', () => {
     await bp.context.close();
   });
 });
+
+describe('the file viewer', () => {
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+
+  it('highlights code without ever turning it into markup, previews images, finds files by name and sets the tab title', async () => {
+    await seed(
+      'poly',
+      [
+        {
+          'main.rs': '// note <script>window.__pwned=1</script>\nfn main() {\n    let s = "hi <b>there</b>";\n    println!("{}", 42);\n}\n',
+          'logo.png': PNG,
+          'logo.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><script>window.__pwned=1</script><rect width="8" height="8"/></svg>',
+          'docs/deep/notes.txt': 'plain notes\n',
+          'package.json': '{"name": "x", "n": 3, "ok": true}\n',
+        },
+      ],
+      undefined,
+      true,
+    );
+    const bp = await newPage(browser, server);
+    const { context, page, problems } = bp;
+    await signedIn(bp);
+
+    // code is coloured by token kind, and what looks like markup is shown as text
+    await page.goto('/rae/poly?path=main.rs');
+    const code = page.getByTestId('blob');
+    await code.locator('.tk-kw', { hasText: 'fn' }).first().waitFor();
+    await code.locator('.tk-cm', { hasText: '<script>window.__pwned=1</script>' }).waitFor();
+    await code.locator('.tk-st', { hasText: '"hi <b>there</b>"' }).waitFor();
+    await code.locator('.tk-nu', { hasText: '42' }).waitFor();
+    await code.locator('.tk-at', { hasText: 'println' }).waitFor();
+    assert.equal(await code.locator('script, b').count(), 0, 'no element was made from file text');
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+    assert.equal((await code.innerText()).includes('fn main() {'), true, 'the text itself is unchanged');
+    assert.match(await page.title(), /^main\.rs · rae\/poly · girust$/);
+    await page.goto('/rae/poly?path=package.json');
+    await page.getByTestId('blob').locator('.tk-at', { hasText: '"name"' }).waitFor();
+
+    // pictures are shown as pictures; an SVG is only ever an image (its script cannot run)
+    await page.goto('/rae/poly?path=logo.png');
+    const img = page.getByTestId('image-view').locator('img');
+    await img.waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-testid=image-view] img')?.naturalWidth === 1);
+    await page.goto('/rae/poly?path=logo.svg');
+    await page.getByTestId('image-view').locator('img').waitFor();
+    await page.getByRole('group', { name: 'View' }).getByRole('button', { name: 'Code' }).click();
+    await page.getByTestId('blob').locator('.tk-tg', { hasText: 'svg' }).first().waitFor();
+    assert.equal(await page.getByTestId('blob').locator('script').count(), 0);
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+
+    // `t` opens the file finder from anywhere that is not a text field
+    await page.goto('/rae/poly');
+    await page.getByTestId('tree').getByText('main.rs').waitFor();
+    assert.match(await page.title(), /^rae\/poly · girust$/);
+    await page.keyboard.press('t');
+    const find = page.getByLabel('Find a file by name');
+    await find.waitFor();
+    assert.equal(await find.evaluate((el) => el === document.activeElement), true, 'the box has the focus');
+    await find.fill('notes');
+    const hit = page.getByTestId('finder-results').getByRole('menuitem', { name: /docs\/deep\/notes\.txt/ });
+    await hit.waitFor();
+    await find.fill('zzzz-no-such-file');
+    await page.getByText(/No file matches/).waitFor();
+    await find.fill('notes');
+    await hit.click();
+    await page.waitForURL(/path=docs%2Fdeep%2Fnotes\.txt/);
+    await page.getByTestId('blob').getByText('plain notes').waitFor();
+    // typing a `t` into a field does not open it
+    await page.goto('/rae/poly');
+    await page.getByLabel('Search repositories').fill('t');
+    assert.equal(await page.getByLabel('Find a file by name').count(), 0);
+
+    // `/` jumps to the search box, but not while typing elsewhere
+    await page.goto('/rae/poly');
+    await page.getByTestId('tree').getByText('main.rs').waitFor();
+    await page.keyboard.press('/');
+    assert.equal(await page.getByLabel('Search repositories').evaluate((el) => el === document.activeElement), true);
+
+    await noCsp(page);
+    assert.deepEqual(problems.filter((p) => !/404/.test(p)), []);
+    await context.close();
+  });
+});

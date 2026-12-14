@@ -5,6 +5,7 @@
   import RepoRow from '../components/RepoRow.svelte';
   import { api } from '../lib/api';
   import { navigate, router } from '../lib/router.svelte';
+  import { setTitle } from '../lib/title';
   import type { ExploreItem } from '../lib/types';
 
   const urlQuery = $derived(new URLSearchParams(router.search).get('q') ?? '');
@@ -16,6 +17,7 @@
   let error = $state('');
   let seq = 0;
 
+  $effect(() => setTitle('Explore', urlQuery && `“${urlQuery}”`));
   async function load(append: boolean, query: string) {
     const mine = ++seq;
     const params = new URLSearchParams();

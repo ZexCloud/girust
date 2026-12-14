@@ -919,3 +919,65 @@ pub fn last_commits_for_entries(
     }
     found
 }
+
+/// Most tree entries a file search looks at (a huge repository must not hold a request forever).
+const FIND_FILES_MAX_VISITED: usize = 200_000;
+/// How many matches are collected before ranking.
+const FIND_FILES_MAX_COLLECTED: usize = 5_000;
+
+/// File paths containing `needle` (case-insensitive), best first: a match in the file name beats a
+/// match in a directory name, then shorter paths come first. Directories are not returned.
+pub fn find_files(repo: &Repository, tree: &Tree<'_>, needle: &str, limit: usize) -> Vec<String> {
+    fn walk(
+        repo: &Repository,
+        tree: &Tree<'_>,
+        prefix: &str,
+        needle: &str,
+        out: &mut Vec<String>,
+        visited: &mut usize,
+    ) {
+        for entry in tree.iter() {
+            *visited += 1;
+            if *visited > FIND_FILES_MAX_VISITED || out.len() >= FIND_FILES_MAX_COLLECTED {
+                return;
+            }
+            let Ok(name) = entry.name() else { continue };
+            let path = if prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{prefix}{name}")
+            };
+            match entry.kind() {
+                Some(git2::ObjectType::Blob) => {
+                    if path.to_lowercase().contains(needle) {
+                        out.push(path);
+                    }
+                }
+                Some(git2::ObjectType::Tree) => {
+                    if let Ok(sub) = repo.find_tree(entry.id()) {
+                        walk(repo, &sub, &format!("{path}/"), needle, out, visited);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut visited = 0;
+    walk(repo, tree, "", &needle, &mut out, &mut visited);
+    out.sort_by_cached_key(|p| {
+        let base = p.rsplit('/').next().unwrap_or(p).to_lowercase();
+        (
+            !base.contains(&needle),
+            !base.starts_with(&needle),
+            p.len(),
+            p.clone(),
+        )
+    });
+    out.truncate(limit);
+    out
+}

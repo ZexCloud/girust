@@ -10,6 +10,7 @@
   import { dayKey, firstLine, shortSha, timeAgo } from '../lib/format';
   import { lookupRepo, repoUrl } from '../lib/repo';
   import { link, router } from '../lib/router.svelte';
+  import { setTitle } from '../lib/title';
   import type { Commit, Lookup } from '../lib/types';
 
   let { owner, name }: { owner: string; name: string } = $props();
@@ -26,6 +27,7 @@
   const ref = $derived(query.get('ref') || info?.default_branch || '');
   const base = $derived(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`);
 
+  $effect(() => setTitle('Commits', `${owner}/${name}`));
   async function load(append: boolean) {
     if (!info || info.empty) return;
     const q = new URLSearchParams({ limit: '30' });

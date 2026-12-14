@@ -7,7 +7,9 @@
   import { link } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
   import type { ExploreItem, Namespace, Repo } from '../lib/types';
+  import { setTitle } from '../lib/title';
 
+  $effect(() => setTitle(session.user ? 'Dashboard' : ''));
   // ---- signed in: your repositories and what is new on the server
   let mine = $state<Repo[]>([]);
   let namespaces = $state<Namespace[]>([]);

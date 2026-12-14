@@ -375,3 +375,69 @@ async fn directory_listings_can_carry_the_last_commit_of_each_entry() {
     let (_, b) = get(&e, None, &format!("/api/v1/repos/{id}/tree/main")).await;
     assert!(b["data"][0].get("last_commit").is_none());
 }
+
+#[tokio::test]
+async fn file_search_in_files_mode_is_a_ranked_case_insensitive_substring_match() {
+    let e = Env::with_mail().await;
+    let alice = e.user("alice").await;
+    let id = make_repo(&e, &alice, "r", true, "").await;
+    push(
+        &e,
+        &alice,
+        "alice",
+        "r",
+        &[
+            ("docs/deep/Notes.txt", "1", "a"),
+            ("notes.md", "2", "b"),
+            ("src/notes-archive/readme.txt", "3", "c"),
+            ("src/main.rs", "4", "d"),
+        ],
+        false,
+    );
+    let q = |q: &str, extra: &str| format!("/api/v1/repos/{id}/search?q={q}&ref=main{extra}");
+    let (st, b) = get(&e, None, &q("notes", "&mode=files")).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let got: Vec<&str> = b["data"]["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap())
+        .collect();
+    // the file named notes.md leads (name starts with the text), then Notes.txt (name matches),
+    // then the file that only sits in a matching directory name; no directories are returned
+    assert_eq!(
+        got,
+        [
+            "notes.md",
+            "docs/deep/Notes.txt",
+            "src/notes-archive/readme.txt"
+        ],
+        "{b}"
+    );
+    // case-insensitive, and the text is not a glob: wildcards are plain characters
+    assert_eq!(
+        get(&e, None, &q("MAIN", "&mode=files")).await.1["data"]["matches"],
+        json!(["src/main.rs"])
+    );
+    for wild in ["*", "%2A", "%3F", "%5B"] {
+        let (_, b) = get(&e, None, &q(wild, "&mode=files")).await;
+        assert!(
+            b["data"]["matches"].as_array().unwrap().is_empty(),
+            "{wild}: {b}"
+        );
+    }
+    // limit, and the old glob behaviour without the mode
+    let (_, b) = get(&e, None, &q("notes", "&mode=files&limit=1")).await;
+    assert_eq!(b["data"]["matches"].as_array().unwrap().len(), 1);
+    let (_, b) = get(&e, None, &q("*main*", "")).await;
+    assert_eq!(b["data"]["matches"], json!(["src/main.rs"]));
+    // private repositories stay private
+    let pid = make_repo(&e, &alice, "p", false, "").await;
+    let (st, _) = get(
+        &e,
+        None,
+        &format!("/api/v1/repos/{pid}/search?q=x&mode=files"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}

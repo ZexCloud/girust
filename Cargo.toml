@@ -6,7 +6,6 @@ rust-version = "1.89"
 description = "A self-hostable Git forge written in Rust (early development; started from bantamhq/cutman)."
 license = "MIT"
 repository = "https://github.com/ZexCloud/girust"
-homepage = "https://github.com/ZexCloud/girust"
 readme = "README.md"
 keywords = ["git", "forge", "server", "self-hosted"]
 categories = ["command-line-utilities", "development-tools"]

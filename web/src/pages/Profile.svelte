@@ -7,6 +7,7 @@
   import { api, ApiError } from '../lib/api';
   import { dateOnly } from '../lib/format';
   import type { Profile } from '../lib/types';
+  import { setTitle } from '../lib/title';
 
   let { owner }: { owner: string } = $props();
 
@@ -17,6 +18,7 @@
   let error = $state('');
   let filter = $state('');
 
+  $effect(() => setTitle(owner));
   const shown = $derived(repos.filter((r) => r.name.includes(filter.trim().toLowerCase())));
 
   async function load() {

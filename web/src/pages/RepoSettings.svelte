@@ -7,6 +7,7 @@
   import { dateOnly } from '../lib/format';
   import { lookupRepo, repoUrl } from '../lib/repo';
   import { navigate } from '../lib/router.svelte';
+  import { setTitle } from '../lib/title';
   import type { Lookup, Repo } from '../lib/types';
 
   let { owner, name }: { owner: string; name: string } = $props();
@@ -38,6 +39,7 @@
   let confirmVis = $state(false);
   let confirmText = $state('');
 
+  $effect(() => setTitle('Settings', `${owner}/${name}`));
   const fail = (e: unknown, fallback: string) =>
     e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401 ? e.message : fallback;
   const id = $derived(encodeURIComponent(info?.repo.id ?? ''));

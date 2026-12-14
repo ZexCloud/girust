@@ -3,7 +3,9 @@
   import { ApiError } from '../lib/api';
   import { passkeysSupported } from '../lib/passkey';
   import { signIn, signInWithPasskey } from '../lib/session.svelte';
+  import { setTitle } from '../lib/title';
 
+  setTitle('Sign in');
   let login = $state('');
   let password = $state('');
   let otp = $state('');

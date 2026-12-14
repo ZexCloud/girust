@@ -5,11 +5,15 @@
   import CopyButton from '../components/CopyButton.svelte';
   import Dropdown from '../components/Dropdown.svelte';
   import EmptyRepo from '../components/EmptyRepo.svelte';
+  import FileFinder from '../components/FileFinder.svelte';
   import Icon from '../components/Icon.svelte';
   import Page from '../components/Page.svelte';
   import RepoHeader from '../components/RepoHeader.svelte';
   import { ApiError, api } from '../lib/api';
   import { copyText } from '../lib/clipboard';
+  import { isImage, isSvg } from '../lib/files';
+  import { highlightLines } from '../lib/highlight';
+  import { setTitle } from '../lib/title';
   import { bytes, firstLine, plural, shortSha, timeAgo } from '../lib/format';
   import { archiveUrl, blobApi, cloneUrl, crumbs, lookupRepo, rawUrl, repoUrl, treeApi } from '../lib/repo';
   import { link, router } from '../lib/router.svelte';
@@ -48,6 +52,10 @@
         fatal = 'The repository could not be loaded.';
       })
       .finally(() => (loading = false));
+  });
+
+  $effect(() => {
+    setTitle(path ? `${path.split('/').pop()}` : '', `${owner}/${name}`);
   });
 
   // what is being looked at: reload when the ref or the path changes
@@ -112,13 +120,9 @@
   });
 
   const base = $derived(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`);
-  const lines = $derived.by(() => {
-    if (!blob || blob.is_binary) return [] as string[];
-    const l = blob.content.split('\n');
-    if (l.length > 1 && l[l.length - 1] === '') l.pop();
-    return l;
-  });
-  const isMarkdown = $derived(!!blob?.html);
+  const lines = $derived(blob && !blob.is_binary ? highlightLines(blob.content, path) : []);
+  const picture = $derived(isImage(path) || isSvg(path));
+  const hasPreview = $derived(!!blob?.html || isSvg(path));
   const parentPath = $derived(path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 
   function pickLine(n: number, e: MouseEvent) {
@@ -156,6 +160,7 @@
         <div class="u-min-width-0">
           <div class="repo-toolbar">
             <BranchMenu id={info.repo.id} {current} hrefFor={(r) => repoUrl(owner, name, r, path)} />
+            <FileFinder id={info.repo.id} {owner} {name} {current} />
             <nav class="crumbs" aria-label="Path">
               <a href={repoUrl(owner, name, current)} use:link><strong>{name}</strong></a>
               {#each crumbs(path) as c, i (c.path)}
@@ -202,7 +207,7 @@
                 <strong>{path.split('/').pop()}</strong>
                 <span class="stat">{plural(lines.length, 'line')} · {bytes(blob.size)}</span>
                 <span class="spacer"></span>
-                {#if isMarkdown}
+                {#if hasPreview}
                   <div class="seg" role="group" aria-label="View">
                     <button class="seg-btn" type="button" aria-pressed={preview} onclick={() => (preview = true)}>Preview</button>
                     <button class="seg-btn" type="button" aria-pressed={!preview} onclick={() => (preview = false)}>Code</button>
@@ -216,14 +221,16 @@
                 {/if}
                 <a class="btn small" href={`${base}/commits?ref=${encodeURIComponent(current)}&path=${encodeURIComponent(path)}`} use:link><Icon name="history" /> History</a>
               </div>
-              {#if blob.is_binary}
+              {#if picture && (isImage(path) || preview)}
+                <div class="image-view" data-testid="image-view"><img src={rawUrl(info.repo.id, current, path)} alt={path.split('/').pop()} /></div>
+              {:else if blob.is_binary}
                 <p class="binary-note" data-testid="binary">This is a binary file. Use Raw to download it.</p>
               {:else if blob.html && preview}
                 <!-- the server's sanitised rendering (see src/markdown.rs); nothing else is ever put in as HTML -->
                 <div class="box-body"><div class="markdown" data-testid="rendered">{@html blob.html}</div></div>
               {:else}
                 {#if blob.is_truncated}<div class="box-body"><Alert kind="info" message="The file is large: only the start is shown." /></div>{/if}
-                <pre class="code" data-testid="blob"><code>{#each lines as l, i (i)}<span class="line" class:hl={hl === i + 1} id={`L${i + 1}`}><a class="ln" href={`#L${i + 1}`} onclick={(e) => pickLine(i + 1, e)} aria-label={`Line ${i + 1}`}>{i + 1}</a><span class="tx">{l}</span>
+                <pre class="code" data-testid="blob"><code>{#each lines as l, i (i)}<span class="line" class:hl={hl === i + 1} id={`L${i + 1}`}><a class="ln" href={`#L${i + 1}`} onclick={(e) => pickLine(i + 1, e)} aria-label={`Line ${i + 1}`}>{i + 1}</a><span class="tx">{#each l as t, j (j)}{#if t.k}<span class={`tk-${t.k}`}>{t.s}</span>{:else}{t.s}{/if}{/each}</span>
 </span>{/each}</code></pre>
               {/if}
             </div>

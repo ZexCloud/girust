@@ -7,6 +7,7 @@
   import { shortSha } from '../lib/format';
   import { lookupRepo, repoUrl } from '../lib/repo';
   import { link, navigate, router } from '../lib/router.svelte';
+  import { setTitle } from '../lib/title';
   import type { Lookup, Ref } from '../lib/types';
 
   let { owner, name }: { owner: string; name: string } = $props();
@@ -16,6 +17,7 @@
   let loading = $state(true);
   let error = $state('');
 
+  $effect(() => setTitle('Branches', `${owner}/${name}`));
   const tab = $derived<'branch' | 'tag'>(new URLSearchParams(router.search).get('tab') === 'tags' ? 'tag' : 'branch');
   const base = $derived(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`);
   const shown = $derived(refs.filter((r) => r.type === tab).sort((a, b) => Number(b.is_default) - Number(a.is_default) || a.name.localeCompare(b.name)));

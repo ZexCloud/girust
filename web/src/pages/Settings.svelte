@@ -11,9 +11,12 @@
   import { ApiError, api } from '../lib/api';
   import { session } from '../lib/session.svelte';
   import type { LoginSession, User } from '../lib/types';
+  import { setTitle } from '../lib/title';
 
   let { tab = 'profile' }: { tab?: string } = $props();
 
+  const TITLES: Record<string, string> = { profile: 'Profile', security: 'Password & security', sessions: 'Sessions', keys: 'SSH keys', tokens: 'Access tokens' };
+  $effect(() => setTitle('Settings', TITLES[tab]));
   // ---- profile
   let email = $state(session.user?.email ?? '');
   let displayName = $state(session.user?.display_name ?? '');

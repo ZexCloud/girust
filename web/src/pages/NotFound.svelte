@@ -1,5 +1,7 @@
 <script lang="ts">
   import { link } from '../lib/router.svelte';
+  import { setTitle } from '../lib/title';
+  setTitle('Page not found');
 </script>
 
 <section class="card narrow">

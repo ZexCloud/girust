@@ -10,6 +10,7 @@
   import { dateTime, plural, shortSha, timeAgo } from '../lib/format';
   import { lookupRepo, repoUrl } from '../lib/repo';
   import { link } from '../lib/router.svelte';
+  import { setTitle } from '../lib/title';
   import type { Commit, Diff, Lookup } from '../lib/types';
 
   let { owner, name, sha }: { owner: string; name: string; sha: string } = $props();
@@ -41,6 +42,7 @@
     })();
   });
 
+  $effect(() => setTitle(commit ? subject : sha.slice(0, 7), `${owner}/${name}`));
   const files = $derived(parseDiff(diff?.patch ?? ''));
   const base = $derived(`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`);
   const subject = $derived((commit?.message ?? '').split('\n')[0] ?? '');

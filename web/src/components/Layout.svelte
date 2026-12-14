@@ -32,15 +32,27 @@
   }
 
   const here = $derived(router.path);
+
+  let searchInput: HTMLInputElement | undefined = $state();
+  /** `/` jumps to the search box from anywhere that is not a text field. */
+  function onKey(e: KeyboardEvent) {
+    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+    const el = e.target as HTMLElement | null;
+    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+    e.preventDefault();
+    searchInput?.focus();
+  }
 </script>
 
+<svelte:window onkeydown={onKey} />
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="bar">
   <div class="container">
     <a class="brand" href="/" use:link><img src="/favicon.svg" alt="" />girust</a>
     <form class="hdr-search" role="search" onsubmit={search}>
       <Icon name="search" size={14} />
-      <input type="search" bind:value={q} placeholder="Search repositories" aria-label="Search repositories" />
+      <input type="search" bind:this={searchInput} bind:value={q} placeholder="Search repositories" aria-label="Search repositories" />
+      <kbd aria-hidden="true">/</kbd>
     </form>
     <nav class="main" aria-label="Main">
       <a href="/explore" use:link aria-current={here === '/explore' ? 'page' : undefined}>Explore</a>

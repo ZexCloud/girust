@@ -301,6 +301,10 @@ pub struct EnhancedBlobResponse {
 #[derive(Debug, Deserialize)]
 pub struct PathSearchParams {
     pub q: String,
+    /// `files`: a case-insensitive substring match over file paths (what a file finder wants),
+    /// best matches first. Without it `q` is a glob over every path (files and directories).
+    #[serde(default)]
+    pub mode: Option<String>,
     #[serde(rename = "ref")]
     pub ref_name: Option<String>,
     #[serde(default)]

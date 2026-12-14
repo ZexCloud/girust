@@ -7,7 +7,9 @@
   import { ApiError, api } from '../lib/api';
   import { session } from '../lib/session.svelte';
   import type { AdminUser, AuditEntry } from '../lib/types';
+  import { setTitle } from '../lib/title';
 
+  setTitle('Administration');
   let users = $state<AdminUser[]>([]);
   let usersMore = $state(false);
   let usersCursor = $state<string | undefined>();
