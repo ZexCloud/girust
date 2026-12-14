@@ -41,9 +41,9 @@ describe('passkeys in a real browser (virtual authenticator)', { skip: ENGINE !=
     await page.getByLabel('Username or email').fill('pat');
     await page.getByLabel('Password').fill(PASSWORD);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByTestId('whoami').waitFor();
+    await page.getByTestId('user-menu').waitFor();
 
-    await page.goto('/settings');
+    await page.goto('/settings/security');
     await page.locator('#pk-name').fill('Laptop');
     await page.locator('#pk-pw').fill(PASSWORD);
     await page.getByRole('button', { name: 'Add a passkey' }).click();
@@ -51,22 +51,27 @@ describe('passkeys in a real browser (virtual authenticator)', { skip: ENGINE !=
     await page.getByTestId('passkey-list').getByText('Laptop').waitFor();
 
     // sign out, then sign in with the passkey alone
-    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-    await page.waitForURL(/\/login$/);
+    await page.getByTestId('user-menu').click();
+    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await page.getByRole('heading', { name: 'Your code, on your own server.' }).waitFor();
+    await page.goto('/login');
     await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
-    await page.getByTestId('whoami').waitFor();
+    await page.getByTestId('user-menu').waitFor();
+    await page.getByTestId('user-menu').click();
     assert.equal(await page.getByTestId('whoami').innerText(), 'pat');
     const cookies = await context.cookies();
     assert.ok(cookies.find((c) => c.name.includes('session') && c.httpOnly));
 
-    await page.goto('/settings');
+    await page.goto('/settings/security');
     await page.getByRole('button', { name: 'Remove passkey Laptop' }).click();
     await page.getByText('Passkey removed.').waitFor();
     assert.equal(await page.getByTestId('passkey-list').count(), 0);
 
     // the removed passkey no longer signs in
-    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-    await page.waitForURL(/\/login$/);
+    await page.getByTestId('user-menu').click();
+    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await page.getByRole('heading', { name: 'Your code, on your own server.' }).waitFor();
+    await page.goto('/login');
     await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
     await page.getByRole('alert').getByText('Passkey sign-in did not work.').waitFor();
     assert.deepEqual(problems.filter((p) => !/401|NotAllowed/.test(p)), []);

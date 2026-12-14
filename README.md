@@ -73,7 +73,7 @@ cd .. && cargo build --release       # embeds it (rebuild after changing the app
   `localhost`, so use a password there (or put girust behind an https reverse proxy and set `--public-base-url`).
   Nothing is encrypted on plain http, so use a throwaway password on an untrusted network. Every page is tested at
   320 px, iPhone SE and Pixel 7 sizes (`e2e/mobile.test.mjs`; `SHOTS=dir npm run e2e` saves screenshots).
-- Checks: `npm run check` (types), `npm test` (unit), `npm run e2e` (a real Chromium against a real server;
+- Checks: `npm run check` (no static inline styles, which the CSP would drop, plus types), `npm test` (unit), `npm run e2e` (a real Chromium against a real server;
   needs `npx playwright-core install chromium` once). `BROWSER=firefox npm run e2e` runs the same suite in Firefox
   (`npx playwright-core install firefox` once); the passkey test is Chromium-only (Playwright has no virtual authenticator for Firefox).
 

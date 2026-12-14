@@ -19,7 +19,7 @@ async function signIn(page, name, password = PASSWORD) {
   await page.getByLabel('Username or email').fill(name);
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await page.getByTestId('whoami').waitFor();
+  await page.getByTestId('user-menu').waitFor();
 }
 
 describe('administration', () => {

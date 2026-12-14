@@ -4,8 +4,8 @@ import { blobApi, crumbs, rawUrl, repoUrl, treeApi } from './repo';
 describe('repository addresses', () => {
   it('escapes every segment', () => {
     expect(rawUrl('i d', 'feature/x', 'a b/c?.md')).toBe('/api/v1/repos/i%20d/blob/feature%2Fx/a%20b/c%3F.md?raw=true');
-    expect(treeApi('1', 'main', '')).toBe('/repos/1/tree/main');
-    expect(treeApi('1', 'main', 'src/lib')).toBe('/repos/1/tree/main/src/lib');
+    expect(treeApi('1', 'main', '')).toBe('/repos/1/tree/main?last_commit=true');
+    expect(treeApi('1', 'main', 'src/lib')).toBe('/repos/1/tree/main/src/lib?last_commit=true');
     expect(blobApi('1', 'v1', 'a#b')).toBe('/repos/1/blob/v1/a%23b?render=html');
   });
   it('keeps the ref and path in the query', () => {

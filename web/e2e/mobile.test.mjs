@@ -41,6 +41,8 @@ before(async () => {
   git('commit', '-q', '-m', 'A commit subject that is long enough to need wrapping on a narrow phone screen, really\n\nbody');
   git('push', '-q', `http://x-token:${token}@${server.base.replace('http://', '')}/git/mia/a-repository-with-quite-a-long-name-indeed`, 'main');
   fs.rmSync(dir, { recursive: true, force: true });
+  const commits = await (await fetch(`${server.base}/api/v1/repos/${(await made.json()).data.id}/commits`, { headers: { Authorization: `Bearer ${token}` } })).json();
+  PAGES.find(([n]) => n === 'commit')[1] = `${R}/commit/${commits.data[0].sha}`;
 });
 after(async () => {
   await browser?.close();
@@ -50,13 +52,21 @@ after(async () => {
 const R = '/mia/a-repository-with-quite-a-long-name-indeed';
 const PAGES = [
   ['home', '/'],
+  ['explore', '/explore'],
+  ['profile', '/mia'],
+  ['new', '/new'],
   ['settings', '/settings'],
+  ['security', '/settings/security'],
+  ['tokens', '/settings/tokens'],
   ['repo', R],
+  ['repo-settings', `${R}/settings`],
+  ['branches', `${R}/branches`],
   ['file', `${R}?path=wide.rs`],
   ['long-file', `${R}?path=a-file-with-a-very-long-name-that-will-not-fit-on-a-small-screen-at-all.txt`],
   ['readme-file', `${R}?path=README.md`],
   ['commits', `${R}/commits`],
   ['admin', '/admin'],
+  ['commit', null], // filled in once the repository has been pushed
 ];
 // Firefox cannot emulate a mobile device (`isMobile`), so there the phone is its size, touch and
 // a Firefox-for-Android user agent; Chromium also gets its real device descriptors.
@@ -81,12 +91,17 @@ const PHONES =
 async function signedInPage(opts) {
   const context = await browser.newContext({ ...opts, baseURL: server.base });
   const page = await context.newPage();
+  await page.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', (e) => {
+      (window.__csp = window.__csp || []).push(`${e.violatedDirective} ${e.blockedURI}`);
+    });
+  });
   await page.goto('/login');
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${opts.name}-login.png`) });
   await page.getByLabel('Username or email').fill('mia');
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Sign in', exact: true }).tap();
-  await page.getByTestId('whoami').waitFor();
+  await page.getByTestId('user-menu').waitFor();
   return { context, page };
 }
 
@@ -107,7 +122,7 @@ describe('on a phone', () => {
             .filter((el) => el.getBoundingClientRect().right > de.clientWidth + 1 && !el.closest('pre, table, .markdown pre, .markdown table'))
             .slice(0, 3)
             .map((el) => `${el.tagName.toLowerCase()}.${el.className}`);
-          const small = [...document.querySelectorAll('a, button, select, label.check, summary')]
+          const small = [...document.querySelectorAll('a:not(.skip-link), button, select, label.check, summary')]
             .filter((el) => {
               const r = el.getBoundingClientRect();
               const inText = el.closest('p, li, .markdown, pre, .crumbs, .repo-desc, .hint, td') && el.tagName === 'A';
@@ -116,6 +131,8 @@ describe('on a phone', () => {
             .map((el) => `${el.tagName.toLowerCase()} "${(el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 20)}" ${Math.round(el.getBoundingClientRect().height)}px`);
           return { scroll: de.scrollWidth, client: de.clientWidth, wide, small };
         });
+        const csp = await page.evaluate(() => window.__csp ?? []);
+        if (csp.length) problems.push(`${name}: CSP violations: ${[...new Set(csp)].join(', ')}`);
         if (m.scroll > m.client) problems.push(`${name}: page scrolls sideways (${m.scroll} > ${m.client}); wide: ${m.wide.join(', ')}`);
         if (m.small.length) problems.push(`${name}: small touch targets: ${[...new Set(m.small)].join('; ')}`);
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${label}-${name}.png`), fullPage: true });

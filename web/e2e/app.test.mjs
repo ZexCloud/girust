@@ -23,17 +23,21 @@ async function signIn(page, name = 'alice', password = PASSWORD) {
 }
 
 describe('the web app', () => {
-  it('sends a signed-out visitor to the sign-in page, which loads cleanly under the CSP', async () => {
+  it('shows a signed-out visitor the public start page, sends private pages to sign-in, and both load cleanly under the CSP', async () => {
     const { context, page, problems } = await newPage(browser, server);
     const res = await page.goto('/');
-    await page.waitForURL(/\/login$/);
-    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.__csp ?? []), [], 'no CSP violation');
-    assert.deepEqual(problems, [], 'no console errors');
+    await page.getByRole('heading', { name: 'Your code, on your own server.' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__csp ?? []), [], 'no CSP violation on the start page');
     const csp = res.headers()['content-security-policy'];
     assert.match(csp, /script-src 'self'/);
     assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
     assert.equal(res.headers()['x-frame-options'], 'DENY');
+
+    await page.goto('/settings/tokens');
+    await page.waitForURL(/\/login\?next=%2Fsettings%2Ftokens$/);
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__csp ?? []), [], 'no CSP violation on the sign-in page');
+    assert.deepEqual(problems, [], 'no console errors');
     await context.close();
   });
 
@@ -51,8 +55,9 @@ describe('the web app', () => {
     const { context, page, problems } = await newPage(browser, server);
     await page.goto('/login');
     await signIn(page);
-    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await page.getByRole('heading', { name: /Welcome back/ }).waitFor();
     assert.equal(new URL(page.url()).pathname, '/');
+    await page.getByTestId('user-menu').click();
     assert.equal(await page.getByTestId('whoami').textContent(), 'alice');
 
     const visible = await page.evaluate(() => document.cookie);
@@ -76,25 +81,32 @@ describe('the web app', () => {
     await page.goto('/login');
     await signIn(page);
     await page.getByTestId('no-repos').waitFor();
+    await page.getByRole('link', { name: 'Create your first repository' }).click();
+    await page.waitForURL(/\/new$/);
 
     const evil = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=2</script>';
-    await page.getByLabel('Name', { exact: true }).fill('first');
+    await page.getByLabel('Repository name').fill('first');
     await page.getByLabel('Description').fill(evil);
-    await page.getByLabel('Public (anyone can read it)').check();
     await page.getByRole('button', { name: 'Create repository' }).click();
-    const list = page.getByTestId('repo-list');
+    await page.waitForURL(/\/alice\/first$/);
+    await page.getByTestId('empty-repo').waitFor();
+
+    // the description is shown wherever repositories are listed, and only ever as text
+    await page.goto('/explore');
+    const list = page.getByTestId('explore-list');
     await list.getByText('alice/first').waitFor();
     await list.getByText('Public').waitFor();
-    await list.getByText(evil).waitFor(); // the very text, shown as text
+    await list.getByText(evil).waitFor();
     assert.equal(await page.evaluate(() => window.__pwned), undefined, 'nothing ran');
     assert.equal(await page.locator('img[src="x"]').count(), 0, 'no element was made from it');
 
-    await page.getByLabel('Name', { exact: true }).fill('first');
+    await page.goto('/new');
+    await page.getByLabel('Repository name').fill('first');
     await page.getByRole('button', { name: 'Create repository' }).click();
     await page.getByRole('alert').getByText(/already exists/i).waitFor();
-    assert.equal(await list.locator('li').count(), 1);
 
-    // survives a reload (the session is the cookie)
+    // survives a reload (the session is the cookie), and the dashboard lists it
+    await page.goto('/');
     await page.reload();
     await page.getByTestId('repo-list').getByText('alice/first').waitFor();
     await context.close();
@@ -102,22 +114,25 @@ describe('the web app', () => {
 
   it('keeps the address through sign-in, ignores a next= that points elsewhere, and shows a not-found page', async () => {
     const { context, page } = await newPage(browser, server);
-    await page.goto('/alice/nothing/here');
-    await page.waitForURL(/\/login\?next=%2Falice%2Fnothing%2Fhere$/);
+    await page.goto('/settings/sessions');
+    await page.waitForURL(/\/login\?next=%2Fsettings%2Fsessions$/);
     await signIn(page);
+    await page.getByRole('heading', { name: 'Sessions' }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/settings/sessions');
+
+    await page.goto('/alice/nothing/here');
     await page.getByRole('heading', { name: 'Page not found' }).waitFor();
-    assert.equal(new URL(page.url()).pathname, '/alice/nothing/here');
-    await page.getByRole('link', { name: 'Back to your repositories' }).click();
-    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Back to the start page' }).click();
+    await page.getByRole('heading', { name: /Welcome back/ }).waitFor();
     // a signed-in visitor has no business on the sign-in page
     await page.goto('/login');
-    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await page.getByRole('heading', { name: /Welcome back/ }).waitFor();
     await context.close();
 
     const other = await newPage(browser, server);
     await other.page.goto('/login?next=https://evil.example/phish');
     await signIn(other.page);
-    await other.page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await other.page.getByRole('heading', { name: /Welcome back/ }).waitFor();
     assert.equal(new URL(other.page.url()).origin, server.base, 'never sent to another site');
     await other.context.close();
   });
@@ -126,14 +141,15 @@ describe('the web app', () => {
     const { context, page } = await newPage(browser, server);
     await page.goto('/login');
     await signIn(page);
-    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await page.getByRole('heading', { name: /Welcome back/ }).waitFor();
     const old = (await context.cookies()).find((c) => c.name === 'girust_session').value;
 
-    await page.getByRole('button', { name: 'Sign out' }).click();
-    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+    await page.getByTestId('user-menu').click();
+    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await page.getByRole('heading', { name: 'Your code, on your own server.' }).waitFor();
     assert.equal((await context.cookies()).filter((c) => c.name.includes('girust')).length, 0, 'both cookies cleared');
-    await page.goto('/');
-    await page.waitForURL(/\/login$/);
+    await page.goto('/settings');
+    await page.waitForURL(/\/login\?next=%2Fsettings$/);
     const replay = await fetch(`${server.base}/api/v1/user`, { headers: { Cookie: `girust_session=${old}` } });
     assert.equal(replay.status, 401, 'the token is revoked server-side');
     await context.close();
@@ -154,7 +170,8 @@ describe('the web app', () => {
 
     await page.getByLabel('Code from your authenticator app').fill(totp(secret, 0));
     await page.getByRole('button', { name: 'Verify' }).click();
-    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await page.getByRole('heading', { name: /Welcome back/ }).waitFor();
+    await page.getByTestId('user-menu').click();
     assert.equal(await page.getByTestId('whoami').textContent(), 'bob');
     await context.close();
   });
@@ -164,12 +181,13 @@ describe('the web app', () => {
     await page.emulateMedia({ colorScheme: 'light' });
     await page.goto('/login');
     await signIn(page);
-    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await page.getByRole('heading', { name: /Welcome back/ }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), null, 'follows the system');
-    await page.getByRole('button', { name: 'Switch between light and dark theme' }).click();
+    await page.getByTestId('user-menu').click();
+    await page.getByRole('menuitem', { name: 'Dark theme' }).click();
     assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
     await page.reload();
-    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await page.getByRole('heading', { name: /Welcome back/ }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark', 'kept after a reload');
     await context.close();
   });
@@ -179,7 +197,7 @@ describe('the web app', () => {
     await page.setViewportSize({ width: 360, height: 720 });
     await page.goto('/login');
     await signIn(page);
-    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await page.getByRole('heading', { name: /Welcome back/ }).waitFor();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(overflow <= 0, `the page is ${overflow}px wider than the screen`);
     await context.close();
@@ -193,8 +211,9 @@ describe('account settings', () => {
     const { context, page } = await newPage(browser, server);
     await page.goto('/login');
     await signIn(page, 'sam');
-    await page.getByTestId('whoami').click();
-    await page.getByRole('heading', { name: 'Account settings' }).waitFor();
+    await page.getByTestId('user-menu').waitFor();
+    await page.goto('/settings');
+    await page.getByRole('heading', { name: 'Public profile' }).waitFor();
 
     await page.getByLabel('Display name').fill('Sam <b>Q</b>');
     await page.getByRole('button', { name: 'Save profile' }).click();
@@ -202,6 +221,7 @@ describe('account settings', () => {
     await page.reload();
     assert.equal(await page.getByLabel('Display name').inputValue(), 'Sam <b>Q</b>');
 
+    await page.goto('/settings/security');
     await page.getByLabel('Current password', { exact: true }).fill('wrong password');
     await page.getByLabel('New password', { exact: true }).fill('another long passphrase');
     await page.getByLabel('New password again').fill('another long passphrase');
@@ -214,6 +234,7 @@ describe('account settings', () => {
     // the other login's token is dead, this browser's session lives on
     const res = await fetch(`${server.base}/api/v1/user`, { headers: { Authorization: `Bearer ${other}` } });
     assert.equal(res.status, 401);
+    await page.goto('/settings/sessions');
     await page.getByText('This session').waitFor();
     await context.close();
   });
@@ -225,8 +246,8 @@ describe('two-factor settings', () => {
     const { context, page } = await newPage(browser, server);
     await page.goto('/login');
     await signIn(page, 'tess');
-    await page.getByTestId('whoami').waitFor();
-    await page.goto('/settings');
+    await page.getByTestId('user-menu').waitFor();
+    await page.goto('/settings/security');
     await page.locator('#tf-pw').fill(PASSWORD);
     await page.getByRole('button', { name: 'Set up two-factor' }).click();
     const secret = await page.getByTestId('tf-secret').innerText();
@@ -272,8 +293,8 @@ describe('ssh keys and token protection', () => {
     const { context, page } = await newPage(browser, server);
     await page.goto('/login');
     await signIn(page, 'kim');
-    await page.getByTestId('whoami').waitFor();
-    await page.goto('/settings');
+    await page.getByTestId('user-menu').waitFor();
+    await page.goto('/settings/keys');
 
     await page.locator('#key-pub').fill('not a key');
     await page.getByRole('button', { name: 'Add SSH key' }).click();
@@ -314,8 +335,8 @@ describe('ssh keys and token protection', () => {
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.getByLabel('Code from your authenticator app').fill(totp(secret, 0));
     await page.getByRole('button', { name: 'Verify' }).click();
-    await page.getByTestId('whoami').waitFor();
-    await page.goto('/settings');
+    await page.getByTestId('user-menu').waitFor();
+    await page.goto('/settings/security');
     await page.getByTestId('token-protection').getByText(/is off/).waitFor();
 
     await page.getByRole('button', { name: 'Protect API tokens' }).click();
@@ -329,7 +350,7 @@ describe('ssh keys and token protection', () => {
     await page.getByRole('button', { name: 'Confirm' }).click();
     await page.getByTestId('token-protection').getByText(/is on/).waitFor();
     assert.equal(await get(), 403, 'the plain API token is locked');
-    await page.getByRole('heading', { name: 'Account settings' }).waitFor(); // the browser session is not
+    await page.getByRole('heading', { name: 'Password' }).first().waitFor(); // the browser session is not
 
     await page.getByRole('button', { name: 'Stop protecting API tokens' }).click();
     await page.locator('#tf-pw2').fill(PASSWORD);
@@ -351,14 +372,15 @@ describe('access tokens', () => {
     const { context, page } = await newPage(browser, server);
     await page.goto('/login');
     await signIn(page, 'gail');
-    await page.getByTestId('whoami').waitFor();
+    await page.getByTestId('user-menu').waitFor();
     // an empty repository tells the user how to push, and where to get a token
-    await page.getByLabel('Name').fill('pushme');
+    await page.goto('/new');
+    await page.getByLabel('Repository name').fill('pushme');
     await page.getByRole('button', { name: 'Create repository' }).click();
-    await page.getByRole('link', { name: 'gail/pushme' }).click();
+    await page.waitForURL(/\/gail\/pushme$/);
     await page.getByTestId('empty-repo').getByText(/x-token/).first().waitFor();
     await page.getByRole('link', { name: 'Create an access token' }).click();
-    await page.waitForURL(/\/settings$/);
+    await page.waitForURL(/\/settings\/tokens$/);
 
     await page.locator('#tok-name').fill('laptop');
     await page.getByRole('button', { name: 'Generate token' }).click();

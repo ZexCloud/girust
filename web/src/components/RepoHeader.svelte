@@ -1,13 +1,29 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { link } from '../lib/router.svelte';
   import { repoUrl } from '../lib/repo';
+  import type { Lookup } from '../lib/types';
 
-  let { owner, name, active, description = '' }: { owner: string; name: string; active: 'code' | 'commits'; description?: string } = $props();
+  let { info, active }: { info: Lookup; active: 'code' | 'commits' | 'branches' | 'settings' } = $props();
+  const base = $derived(`/${encodeURIComponent(info.owner.name)}/${encodeURIComponent(info.repo.name)}`);
 </script>
 
-<h1 class="repo-title"><span>{owner}</span> / <span>{name}</span></h1>
-{#if description}<p class="repo-desc">{description}</p>{/if}
-<nav class="tabs" aria-label="Repository">
-  <a href={repoUrl(owner, name)} use:link aria-current={active === 'code' ? 'page' : undefined}>Code</a>
-  <a href={`/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits`} use:link aria-current={active === 'commits' ? 'page' : undefined}>Commits</a>
+<div class="repo-head">
+  <h1 class="repo-title">
+    <Icon name="repo" size={18} />
+    <a href={`/${encodeURIComponent(info.owner.name)}`} use:link>{info.owner.name}</a>
+    <span class="muted">/</span>
+    <strong><a href={repoUrl(info.owner.name, info.repo.name)} use:link>{info.repo.name}</a></strong>
+    <span class="badge">{info.repo.public ? 'Public' : 'Private'}</span>
+  </h1>
+</div>
+<nav class="tabnav u-margin-bottom-1rem" aria-label="Repository">
+  <a href={repoUrl(info.owner.name, info.repo.name)} use:link aria-current={active === 'code' ? 'page' : undefined}><Icon name="code" /> Code</a>
+  <a href={`${base}/commits`} use:link aria-current={active === 'commits' ? 'page' : undefined}><Icon name="history" /> Commits</a>
+  <a href={`${base}/branches`} use:link aria-current={active === 'branches' ? 'page' : undefined}>
+    <Icon name="branch" /> Branches <span class="counter">{info.branches}</span>
+  </a>
+  {#if info.viewer.can_admin}
+    <a href={`${base}/settings`} use:link aria-current={active === 'settings' ? 'page' : undefined}><Icon name="sliders" /> Settings</a>
+  {/if}
 </nav>

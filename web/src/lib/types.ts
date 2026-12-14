@@ -53,6 +53,7 @@ export interface TreeEntry {
   path: string;
   type: 'dir' | 'file' | 'commit';
   size?: number;
+  last_commit?: LastCommit;
 }
 
 export interface Blob {
@@ -105,4 +106,37 @@ export interface AuditEntry {
   method: string;
   path: string;
   status: number;
+}
+
+export interface Owner {
+  name: string;
+  display_name: string;
+  is_user: boolean;
+}
+
+/** What `GET /lookup/{owner}/{name}` returns. */
+export interface Lookup {
+  repo: Repo;
+  owner: Owner;
+  viewer: { can_read: boolean; can_write: boolean; can_admin: boolean };
+  empty: boolean;
+  default_branch?: string;
+  branches: number;
+  tags: number;
+}
+
+export type ExploreItem = Repo & { owner: string };
+
+export interface Profile extends Owner {
+  created_at: string;
+  repos: Repo[];
+  next_cursor?: string;
+  has_more: boolean;
+}
+
+export interface LastCommit {
+  sha: string;
+  message: string;
+  author_name: string;
+  date: string;
 }

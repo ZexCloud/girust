@@ -52,7 +52,8 @@
 </script>
 
 <section class="card narrow">
-  <h1>Sign in</h1>
+  <div class="u-text-align-center_margin-bottom-1rem"><img src="/favicon.svg" alt="" width="48" height="48" /></div>
+  <h1 class="u-text-align-center_font-size-1p4rem">Sign in</h1>
   {#if error}<Alert message={error} />{/if}
   <form onsubmit={submit}>
     {#if !needCode}
@@ -72,13 +73,13 @@
         <div class="hint">You can also use one of your recovery codes.</div>
       </div>
     {/if}
-    <button class="primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : needCode ? 'Verify' : 'Sign in'}</button>
+    <button class="btn primary u-width-100" type="submit" disabled={busy}>{busy ? 'Signing in…' : needCode ? 'Verify' : 'Sign in'}</button>
     {#if needCode}
       <button class="link" type="button" onclick={() => { needCode = false; otp = ''; error = ''; }}>Back</button>
     {/if}
   </form>
   {#if !needCode && passkeysSupported()}
     <hr />
-    <button type="button" onclick={usePasskey} disabled={busy}>Sign in with a passkey</button>
+    <button class="btn u-width-100" type="button" onclick={usePasskey} disabled={busy}>Sign in with a passkey</button>
   {/if}
 </section>

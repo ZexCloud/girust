@@ -7,9 +7,19 @@ describe('matchRoute', () => {
     expect(matchRoute('/login').name).toBe('login');
     expect(matchRoute('/admin').name).toBe('admin');
     expect(matchRoute('/login/').name).toBe('login');
-    expect(matchRoute('/nowhere').name).toBe('not-found');
+    expect(matchRoute('/nowhere').name).toBe('profile'); // an unknown name is a profile page that says so
     expect(matchRoute('/alice/r/tree/main').name).toBe('not-found');
+    expect(matchRoute('/a/b/c/d').name).toBe('not-found');
     expect(matchRoute('/alice/r').params).toEqual({ owner: 'alice', repo: 'r' });
+    expect(matchRoute('/alice').name).toBe('profile');
+    expect(matchRoute('/alice/').params.owner).toBe('alice');
+    expect(matchRoute('/explore').name).toBe('explore');
+    expect(matchRoute('/new').name).toBe('new');
+    expect(matchRoute('/settings').params.tab).toBeUndefined();
+    expect(matchRoute('/settings/tokens').params.tab).toBe('tokens');
+    expect(matchRoute('/settings/nonsense').name).toBe('not-found');
+    expect(matchRoute('/alice/r/settings').name).toBe('repo-settings');
+    expect(matchRoute('/alice/r/branches').name).toBe('branches');
     expect(matchRoute('/alice/r/commits').name).toBe('commits');
     expect(matchRoute('/alice/r/commit/ABCDEF1').params.sha).toBe('ABCDEF1');
     expect(matchRoute('/alice/r/commit/not-a-sha').name).toBe('not-found');

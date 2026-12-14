@@ -5,22 +5,35 @@ export interface Route {
   params: Record<string, string>;
 }
 
+// Order matters: fixed names first. They are reserved account names, so `/:owner` cannot clash.
 const TABLE: { name: string; pattern: RegExp; keys: string[] }[] = [
   { name: 'home', pattern: /^\/$/, keys: [] },
+  { name: 'login', pattern: /^\/login\/?$/, keys: [] },
+  { name: 'explore', pattern: /^\/explore\/?$/, keys: [] },
+  { name: 'new', pattern: /^\/new\/?$/, keys: [] },
   { name: 'admin', pattern: /^\/admin\/?$/, keys: [] },
-  { name: 'settings', pattern: /^\/settings\/?$/, keys: [] },
+  { name: 'settings', pattern: /^\/settings(?:\/(profile|security|keys|tokens|sessions))?\/?$/, keys: ['tab'] },
+  // reserved account names can never be owners: anything else under them is simply not a page
+  { name: 'not-found', pattern: /^\/(?:settings|admin|login|new|explore)\/.*$/, keys: [] },
   { name: 'commit', pattern: /^\/([^/]+)\/([^/]+)\/commit\/([0-9a-fA-F]{4,64})\/?$/, keys: ['owner', 'repo', 'sha'] },
   { name: 'commits', pattern: /^\/([^/]+)\/([^/]+)\/commits\/?$/, keys: ['owner', 'repo'] },
+  { name: 'branches', pattern: /^\/([^/]+)\/([^/]+)\/branches\/?$/, keys: ['owner', 'repo'] },
+  { name: 'repo-settings', pattern: /^\/([^/]+)\/([^/]+)\/settings\/?$/, keys: ['owner', 'repo'] },
   { name: 'repo', pattern: /^\/([^/]+)\/([^/]+)\/?$/, keys: ['owner', 'repo'] },
-  { name: 'login', pattern: /^\/login\/?$/, keys: [] },
+  { name: 'profile', pattern: /^\/([^/]+)\/?$/, keys: ['owner'] },
 ];
+
+/** Pages that need a signed-in user; everything else can be seen without one. */
+export const NEEDS_LOGIN = new Set(['new', 'admin', 'settings']);
 
 export function matchRoute(path: string): Route {
   for (const r of TABLE) {
     const m = r.pattern.exec(path);
     if (m) {
       const params: Record<string, string> = {};
-      r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1] ?? '')));
+      r.keys.forEach((k, i) => {
+        if (m[i + 1] !== undefined) params[k] = decodeURIComponent(m[i + 1]!);
+      });
       return { name: r.name, params };
     }
   }

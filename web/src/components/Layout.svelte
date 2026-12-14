@@ -1,5 +1,8 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import Avatar from './Avatar.svelte';
+  import Dropdown from './Dropdown.svelte';
+  import Icon from './Icon.svelte';
   import { link, navigate, router } from '../lib/router.svelte';
   import { session, signOut } from '../lib/session.svelte';
   import { applyTheme, nextTheme, setTheme, storedTheme } from '../lib/theme';
@@ -8,6 +11,7 @@
 
   let theme = $state(storedTheme());
   const systemDark = () => window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const dark = $derived(theme === 'dark' || (theme === 'system' && systemDark()));
 
   function toggleTheme() {
     theme = nextTheme(theme, systemDark());
@@ -15,33 +19,83 @@
     applyTheme(theme);
   }
 
+  let q = $state('');
+  function search(e: SubmitEvent) {
+    e.preventDefault();
+    const t = q.trim();
+    navigate(t ? `/explore?q=${encodeURIComponent(t)}` : '/explore');
+  }
+
   async function logout() {
     await signOut();
-    navigate('/login', true);
+    navigate('/', true);
   }
+
+  const here = $derived(router.path);
 </script>
 
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="bar">
   <div class="container">
     <a class="brand" href="/" use:link><img src="/favicon.svg" alt="" />girust</a>
+    <form class="hdr-search" role="search" onsubmit={search}>
+      <Icon name="search" size={14} />
+      <input type="search" bind:value={q} placeholder="Search repositories" aria-label="Search repositories" />
+    </form>
     <nav class="main" aria-label="Main">
-      <a href="/" use:link aria-current={router.path === '/' ? 'page' : undefined}>Repositories</a>
+      <a href="/explore" use:link aria-current={here === '/explore' ? 'page' : undefined}>Explore</a>
       {#if session.user?.is_admin}
-        <a href="/admin" use:link aria-current={router.path === '/admin' ? 'page' : undefined}>Admin</a>
+        <a href="/admin" use:link aria-current={here === '/admin' ? 'page' : undefined}>Admin</a>
       {/if}
     </nav>
-    <div class="row">
-      <button class="link" type="button" onclick={toggleTheme} aria-label="Switch between light and dark theme">
-        Theme
-      </button>
+    <div class="hdr-actions">
       {#if session.user}
-        <a href="/settings" use:link data-testid="whoami">{session.user.username}</a>
-        <button type="button" onclick={logout}>Sign out</button>
+        <Dropdown align="right">
+          {#snippet trigger(open, toggle)}
+            <button class="hdr-btn" type="button" aria-haspopup="menu" aria-expanded={open} aria-label="Create new" onclick={toggle}>
+              <Icon name="plus" /><Icon name="down" size={12} />
+            </button>
+          {/snippet}
+          {#snippet children(close)}
+            <a class="menu-item" href="/new" use:link onclick={close} role="menuitem"><Icon name="repo" /> New repository</a>
+          {/snippet}
+        </Dropdown>
+        <Dropdown align="right">
+          {#snippet trigger(open, toggle)}
+            <button class="hdr-btn" type="button" aria-haspopup="menu" aria-expanded={open} aria-label="Your account" data-testid="user-menu" onclick={toggle}>
+              <Avatar name={session.user!.username} size={24} /><Icon name="down" size={12} />
+            </button>
+          {/snippet}
+          {#snippet children(close)}
+            <div class="menu-head">Signed in as <strong data-testid="whoami">{session.user!.username}</strong></div>
+            <a class="menu-item" href={`/${encodeURIComponent(session.user!.username)}`} use:link onclick={close} role="menuitem"><Icon name="user" /> Your profile</a>
+            <a class="menu-item" href="/" use:link onclick={close} role="menuitem"><Icon name="repo" /> Your repositories</a>
+            <div class="menu-sep"></div>
+            <a class="menu-item" href="/settings" use:link onclick={close} role="menuitem"><Icon name="sliders" /> Settings</a>
+            {#if session.user!.is_admin}
+              <a class="menu-item" href="/admin" use:link onclick={close} role="menuitem"><Icon name="shield" /> Administration</a>
+            {/if}
+            <button class="menu-item" type="button" role="menuitem" onclick={() => { toggleTheme(); close(); }}>
+              <Icon name={dark ? 'sun' : 'moon'} /> {dark ? 'Light theme' : 'Dark theme'}
+            </button>
+            <div class="menu-sep"></div>
+            <button class="menu-item" type="button" role="menuitem" onclick={() => { close(); logout(); }}><Icon name="signout" /> Sign out</button>
+          {/snippet}
+        </Dropdown>
+      {:else}
+        <button class="hdr-btn" type="button" onclick={toggleTheme} aria-label="Switch between light and dark theme"><Icon name={dark ? 'sun' : 'moon'} /></button>
+        <a class="hdr-btn outline" href="/login" use:link>Sign in</a>
       {/if}
     </div>
   </div>
 </header>
 <main id="content">
-  <div class="container">{@render children()}</div>
+  {@render children()}
 </main>
+<footer class="site">
+  <div class="container">
+    <span>girust · self-hosted Git</span>
+    <a href="/explore" use:link>Explore</a>
+    <a href="https://github.com/ZexCloud/girust" rel="noopener noreferrer">Source</a>
+  </div>
+</footer>

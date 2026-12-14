@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Avatar from '../components/Avatar.svelte';
+  import Icon from '../components/Icon.svelte';
+  import Page from '../components/Page.svelte';
+  import { dateTime } from '../lib/format';
   import Alert from '../components/Alert.svelte';
   import { ApiError, api } from '../lib/api';
   import { session } from '../lib/session.svelte';
@@ -79,79 +83,88 @@
   const locked = (u: AdminUser) => !!u.locked_until && new Date(u.locked_until) > new Date();
 </script>
 
-<h1>Administration</h1>
+<Page width="narrow">
+  <div class="page-head"><Icon name="shield" size={22} /><h1>Administration</h1></div>
 
-{#if !session.user?.is_admin}
-  <Alert message="Administrators only." />
-{:else}
-  {#if err}<Alert message={err} />{/if}
-  {#if msg}<Alert kind="info" message={msg} />{/if}
+  {#if !session.user?.is_admin}
+    <Alert message="Administrators only." />
+  {:else}
+    {#if err}<Alert message={err} />{/if}
+    {#if msg}<Alert kind="info" message={msg} />{/if}
 
-  <section class="card" aria-labelledby="users">
-    <h2 id="users">Users</h2>
-    <ul class="repo-list" data-testid="user-list">
-      {#each users as u (u.id)}
-        <li>
-          <div class="row">
-            <strong>{u.username}</strong>
-            <span class="hint">{u.email}</span>
-            {#if u.is_admin}<span class="badge">Admin</span>{/if}
-            {#if !u.is_active}<span class="badge">Disabled</span>{/if}
-            {#if locked(u)}<span class="badge">Locked</span>{/if}
+    <div class="layout-side">
+      <div class="u-min-width-0">
+        <div class="box" aria-labelledby="users">
+          <div class="box-header"><Icon name="people" /><h2 id="users">Users</h2><span class="counter">{users.length}</span></div>
+          <ul class="repo-list" data-testid="user-list">
+            {#each users as u (u.id)}
+              <li>
+                <div class="row">
+                  <Avatar name={u.username} size={28} />
+                  <strong>{u.username}</strong>
+                  <span class="hint u-margin-0">{u.email}</span>
+                  {#if u.is_admin}<span class="badge ok">Admin</span>{/if}
+                  {#if !u.is_active}<span class="badge warn">Disabled</span>{/if}
+                  {#if locked(u)}<span class="badge warn">Locked</span>{/if}
+                </div>
+                <div class="row u-margin-top-0p5rem">
+                  {#if u.id !== session.user?.id}
+                    <button class="btn small" type="button" onclick={() => patch(u, { is_active: !u.is_active }, u.is_active ? 'disabled, all sessions and tokens revoked.' : 'enabled.')}>
+                      {u.is_active ? 'Disable' : 'Enable'} {u.username}
+                    </button>
+                    <button class="btn small" type="button" onclick={() => patch(u, { is_admin: !u.is_admin }, u.is_admin ? 'no longer an administrator.' : 'is now an administrator.')}>
+                      {u.is_admin ? 'Remove admin from' : 'Make admin'} {u.username}
+                    </button>
+                  {/if}
+                  {#if locked(u)}
+                    <button class="btn small" type="button" onclick={() => patch(u, { unlock: true }, 'unlocked.')}>Unlock {u.username}</button>
+                  {/if}
+                </div>
+              </li>
+            {/each}
+          </ul>
+          {#if usersMore}<div class="box-body"><button class="btn" type="button" onclick={() => loadUsers(true)}>Load more users</button></div>{/if}
+        </div>
+
+        <div class="box" aria-labelledby="audit">
+          <div class="box-header"><Icon name="history" /><h2 id="audit">Audit log</h2></div>
+          <ul class="files" data-testid="audit-list">
+            {#each audit as a (a.id)}
+              <li class="audit-row">
+                <span><code>{a.method}</code> {a.path} <span class="hint">→ {a.status}</span></span>
+                <span class="hint">{a.actor_name} · {dateTime(a.at)}</span>
+              </li>
+            {:else}
+              <li class="empty u-display-block">Nothing recorded yet.</li>
+            {/each}
+          </ul>
+          {#if auditMore}<div class="box-body"><button class="btn" type="button" onclick={() => loadAudit(true)}>Load more</button></div>{/if}
+        </div>
+      </div>
+
+      <aside>
+        <div class="box" aria-labelledby="new-user">
+          <div class="box-header"><Icon name="plus" /><h2 id="new-user">New user</h2></div>
+          <div class="box-body">
+            <form onsubmit={create}>
+              <div class="field">
+                <label for="nu-name">Username</label>
+                <input id="nu-name" type="text" bind:value={username} required autocapitalize="none" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label for="nu-email">Email</label>
+                <input id="nu-email" type="email" bind:value={email} required />
+              </div>
+              <div class="field">
+                <label for="nu-pw">Password</label>
+                <input id="nu-pw" type="password" bind:value={password} required minlength="8" autocomplete="new-password" />
+              </div>
+              <label class="check"><input type="checkbox" bind:checked={makeAdmin} /> Administrator</label>
+              <button class="btn primary" type="submit">Create user</button>
+            </form>
           </div>
-          <div class="row">
-            {#if u.id !== session.user?.id}
-              <button type="button" onclick={() => patch(u, { is_active: !u.is_active }, u.is_active ? 'disabled, all sessions and tokens revoked.' : 'enabled.')}>
-                {u.is_active ? 'Disable' : 'Enable'} {u.username}
-              </button>
-              <button type="button" onclick={() => patch(u, { is_admin: !u.is_admin }, u.is_admin ? 'no longer an administrator.' : 'is now an administrator.')}>
-                {u.is_admin ? 'Remove admin from' : 'Make admin'} {u.username}
-              </button>
-            {/if}
-            {#if locked(u)}
-              <button type="button" onclick={() => patch(u, { unlock: true }, 'unlocked.')}>Unlock {u.username}</button>
-            {/if}
-          </div>
-        </li>
-      {/each}
-    </ul>
-    {#if usersMore}<button type="button" onclick={() => loadUsers(true)}>Load more users</button>{/if}
-  </section>
-
-  <section class="card" aria-labelledby="new-user">
-    <h2 id="new-user">New user</h2>
-    <form onsubmit={create}>
-      <div class="field">
-        <label for="nu-name">Username</label>
-        <input id="nu-name" type="text" bind:value={username} required autocapitalize="none" spellcheck="false" />
-      </div>
-      <div class="field">
-        <label for="nu-email">Email</label>
-        <input id="nu-email" type="email" bind:value={email} required />
-      </div>
-      <div class="field">
-        <label for="nu-pw">Password</label>
-        <input id="nu-pw" type="password" bind:value={password} required minlength="8" autocomplete="new-password" />
-      </div>
-      <div class="field">
-        <label class="check"><input type="checkbox" bind:checked={makeAdmin} /> Administrator</label>
-      </div>
-      <button class="primary" type="submit">Create user</button>
-    </form>
-  </section>
-
-  <section class="card" aria-labelledby="audit">
-    <h2 id="audit">Audit log</h2>
-    <ul class="files" data-testid="audit-list">
-      {#each audit as a (a.id)}
-        <li>
-          <span><code>{a.method}</code> {a.path} <span class="hint">→ {a.status}</span></span>
-          <span class="hint">{a.actor_name} · {new Date(a.at).toLocaleString()}</span>
-        </li>
-      {:else}
-        <li class="empty">Nothing recorded yet.</li>
-      {/each}
-    </ul>
-    {#if auditMore}<button type="button" onclick={() => loadAudit(true)}>Load more</button>{/if}
-  </section>
-{/if}
+        </div>
+      </aside>
+    </div>
+  {/if}
+</Page>

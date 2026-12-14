@@ -37,14 +37,16 @@ describe('the app embedded in the binary', () => {
     assert.equal((await fetch(`${server.base}/assets/nope.js`)).status, 404);
   });
 
-  it('works end to end: sign in and see the repositories page', async () => {
+  it('works end to end: sign in and see the dashboard', async () => {
     const { context, page, problems } = await newPage(browser, server);
     await page.goto('/');
+    await page.getByRole('heading', { name: 'Your code, on your own server.' }).waitFor();
+    await page.getByRole('link', { name: 'Sign in' }).first().click();
     await page.waitForURL(/\/login$/);
     await page.getByLabel('Username or email').fill('alice');
     await page.getByLabel('Password').fill(PASSWORD);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByRole('heading', { name: 'Repositories', exact: true }).waitFor();
+    await page.getByRole('heading', { name: /Welcome back/ }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__csp ?? []), []);
     assert.deepEqual(problems, []);
     await context.close();

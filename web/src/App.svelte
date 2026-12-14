@@ -1,27 +1,33 @@
 <script lang="ts">
-  import Layout from './components/Layout.svelte';
-  import Home from './pages/Home.svelte';
-  import Repo from './pages/Repo.svelte';
-  import Commits from './pages/Commits.svelte';
-  import CommitPage from './pages/CommitPage.svelte';
   import Admin from './pages/Admin.svelte';
-  import Settings from './pages/Settings.svelte';
+  import Branches from './pages/Branches.svelte';
+  import CommitPage from './pages/CommitPage.svelte';
+  import Commits from './pages/Commits.svelte';
+  import Explore from './pages/Explore.svelte';
+  import Home from './pages/Home.svelte';
+  import Layout from './components/Layout.svelte';
   import Login from './pages/Login.svelte';
+  import NewRepo from './pages/NewRepo.svelte';
   import NotFound from './pages/NotFound.svelte';
+  import Profile from './pages/Profile.svelte';
+  import Repo from './pages/Repo.svelte';
+  import RepoSettings from './pages/RepoSettings.svelte';
+  import Settings from './pages/Settings.svelte';
   import { navigate, router } from './lib/router.svelte';
-  import { matchRoute, safeNext } from './lib/routes';
+  import { NEEDS_LOGIN, matchRoute, safeNext } from './lib/routes';
   import { loadSession, session } from './lib/session.svelte';
 
   const route = $derived(matchRoute(router.path));
+  const p = (k: string) => route.params[k] ?? '';
 
   loadSession();
 
-  // keep signed-out visitors on the sign-in page, and signed-in ones off it
+  // Public pages (home, explore, profiles, repositories) need no account; settings, admin and
+  // "new repository" send a signed-out visitor to sign in and bring them back afterwards.
   $effect(() => {
     if (!session.ready) return;
-    if (!session.user && route.name !== 'login') {
-      const here = router.path + router.search;
-      navigate(here === '/' ? '/login' : `/login?next=${encodeURIComponent(here)}`, true);
+    if (!session.user && NEEDS_LOGIN.has(route.name)) {
+      navigate(`/login?next=${encodeURIComponent(router.path + router.search)}`, true);
     } else if (session.user && route.name === 'login') {
       // signed in (just now, or already): go where they were headed, if that is inside the app
       navigate(safeNext(new URLSearchParams(router.search).get('next')), true);
@@ -33,20 +39,32 @@
   <p class="loading">Loading…</p>
 {:else if route.name === 'login'}
   <main><div class="container"><Login /></div></main>
-{:else if session.user}
+{:else if NEEDS_LOGIN.has(route.name) && !session.user}
+  <p class="loading">Loading…</p>
+{:else}
   <Layout>
     {#if route.name === 'home'}
-      <Home />
+      {#key session.user?.id ?? 'anon'}<Home />{/key}
+    {:else if route.name === 'explore'}
+      <Explore />
+    {:else if route.name === 'new'}
+      <NewRepo />
+    {:else if route.name === 'profile'}
+      {#key p('owner')}<Profile owner={p('owner')} />{/key}
     {:else if route.name === 'repo'}
-      {#key (route.params.owner ?? '') + '/' + (route.params.repo ?? '')}<Repo owner={(route.params.owner ?? '')} name={(route.params.repo ?? '')} />{/key}
+      {#key p('owner') + '/' + p('repo')}<Repo owner={p('owner')} name={p('repo')} />{/key}
+    {:else if route.name === 'repo-settings'}
+      {#key p('owner') + '/' + p('repo')}<RepoSettings owner={p('owner')} name={p('repo')} />{/key}
     {:else if route.name === 'commits'}
-      {#key (route.params.owner ?? '') + '/' + (route.params.repo ?? '')}<Commits owner={(route.params.owner ?? '')} name={(route.params.repo ?? '')} />{/key}
+      {#key p('owner') + '/' + p('repo')}<Commits owner={p('owner')} name={p('repo')} />{/key}
+    {:else if route.name === 'branches'}
+      {#key p('owner') + '/' + p('repo')}<Branches owner={p('owner')} name={p('repo')} />{/key}
     {:else if route.name === 'commit'}
-      {#key (route.params.owner ?? '') + '/' + (route.params.repo ?? '') + (route.params.sha ?? '')}<CommitPage owner={(route.params.owner ?? '')} name={(route.params.repo ?? '')} sha={(route.params.sha ?? '')} />{/key}
+      {#key p('owner') + '/' + p('repo') + p('sha')}<CommitPage owner={p('owner')} name={p('repo')} sha={p('sha')} />{/key}
     {:else if route.name === 'admin'}
       <Admin />
     {:else if route.name === 'settings'}
-      <Settings />
+      <Settings tab={p('tab') || 'profile'} />
     {:else}
       <NotFound />
     {/if}

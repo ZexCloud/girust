@@ -14,6 +14,7 @@ before(async () => {
   server = await startServer();
   browser = await launchBrowser();
   await createUser(server, 'rae');
+  await createUser(server, 'zed');
   token = await apiLogin(server, 'rae');
 });
 after(async () => {
@@ -40,8 +41,8 @@ function git(dir, ...args) {
 }
 
 /** Creates `rae/<name>` and pushes the given files as one commit per entry of `steps`. */
-async function seed(name, steps, extraBranch) {
-  const created = await api('POST', '/repos', { name, public: false, description: 'a <b>demo</b>' });
+async function seed(name, steps, extraBranch, isPublic = false, tag = false) {
+  const created = await api('POST', '/repos', { name, public: isPublic, description: 'a <b>demo</b>' });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'girust-seed-'));
   git(dir, 'init', '-q', '-b', 'main');
@@ -60,22 +61,27 @@ async function seed(name, steps, extraBranch) {
     git(dir, 'commit', '-q', '-m', 'on the branch');
     git(dir, 'checkout', '-q', 'main');
   }
+  if (tag) git(dir, 'tag', 'v1');
   const host = server.base.replace('http://', '');
+  if (tag) git(dir, 'push', '-q', `http://x-token:${token}@${host}/git/rae/${name}`, 'v1');
   git(dir, 'push', '-q', '--all', `http://x-token:${token}@${host}/git/rae/${name}`);
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-async function signedIn(browserPage) {
+async function signedIn(browserPage, who = 'rae') {
   const { page } = browserPage;
   await page.goto('/login');
-  await page.getByLabel('Username or email').fill('rae');
+  await page.getByLabel('Username or email').fill(who);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await page.getByTestId('whoami').waitFor();
+  await page.getByTestId('user-menu').waitFor();
 }
 
+
+const noCsp = async (page) => assert.deepEqual(await page.evaluate(() => window.__csp ?? []), [], 'no CSP violation');
+
 describe('repository pages', () => {
-  it('browses files, renders the README as Markdown, runs no hostile content, and follows branches with slashes', async () => {
+  it('browses files with the last commit of each, renders the README as Markdown, runs no hostile content, and follows branches with slashes', async () => {
     await seed(
       'demo',
       [
@@ -92,6 +98,8 @@ describe('repository pages', () => {
         { 'src/main.rs': 'fn main() {\n    println!("hi");\n}\n', 'evil.html': '<script>window.__pwned=1</script>', 'bin.dat': Buffer.from([0, 1, 2, 255, 0]) },
       ],
       'feature/x',
+      false,
+      true,
     );
     const bp = await newPage(browser, server);
     const { context, page, problems } = bp;
@@ -102,17 +110,16 @@ describe('repository pages', () => {
     });
     await signedIn(bp);
 
-    // from the list into the repository
-    await page.getByRole('link', { name: 'rae/demo' }).click();
+    // from the dashboard into the repository
+    await page.getByTestId('your-repos').getByRole('link', { name: 'rae/demo' }).click();
     await page.waitForURL(/\/rae\/demo$/);
-    await page.getByRole('heading', { name: 'rae / demo' }).waitFor();
+    await page.locator('h1.repo-title').getByText('demo').waitFor();
     const tree = page.getByTestId('tree');
-    await tree.getByText('src/').waitFor();
     await tree.getByText('README.md').waitFor();
-    const readme = await page.getByTestId('readme').innerText();
-    assert.match(readme, /<img src=x onerror/, 'README shown as text');
-    assert.equal(await page.evaluate(() => window.__pwned), undefined, 'nothing from the README ran');
-    assert.equal(await page.locator('img[src="x"]').count(), 0);
+    // every row says which commit last touched it, and the newest one tops the box
+    await tree.getByRole('link', { name: 'step 1' }).first().waitFor();
+    assert.equal(await tree.getByRole('link', { name: 'step 2' }).count(), 3, 'src, evil.html and bin.dat changed in step 2');
+    await page.locator('.commit-bar').getByText('step 2').waitFor();
 
     // the README is rendered Markdown: structure, working links, and nothing remote loaded
     const rendered = page.getByTestId('readme');
@@ -121,35 +128,44 @@ describe('repository pages', () => {
     assert.equal(await rendered.locator('script, iframe, style').count(), 0);
     assert.equal(await rendered.locator('[onerror], [onmouseover], [onload]').count(), 0);
     assert.equal(await rendered.getByRole('link', { name: 'bad' }).count(), 0, 'the javascript: link is only text');
-    assert.equal(await rendered.getByText('bad').count(), 1);
     assert.equal(tracker.length, 0, `a remote image was requested: ${tracker}`);
     const spy = rendered.getByRole('link', { name: 'spy' });
     assert.equal(await spy.getAttribute('href'), 'https://tracker.example/p.gif');
     assert.equal(await spy.getAttribute('rel'), 'noopener noreferrer nofollow');
     assert.equal(await rendered.locator('input[type=checkbox][disabled]').count(), 1);
-    // the repository's own image loads (as an image, so its script cannot run)
     await page.waitForFunction(() => document.querySelector('[data-testid=readme] img')?.complete);
     assert.equal(await page.evaluate(() => window.__pwned), undefined);
+
+    // the sidebar knows the repository
+    const about = page.getByRole('complementary', { name: 'About' });
+    await about.getByText('Private repository').waitFor();
+    await about.getByRole('link', { name: /2 branches/ }).waitFor();
+    await about.getByRole('link', { name: /1 tag/ }).waitFor();
+    assert.match(await about.getByRole('textbox', { name: 'Clone address' }).inputValue(), /\/git\/rae\/demo$/);
+
     // an in-repository link navigates inside the app
     await rendered.getByRole('link', { name: 'the guide' }).click();
     await page.waitForURL(/path=docs%2Fguide\.md/);
     await page.getByTestId('rendered').getByRole('heading', { name: 'Guide' }).waitFor();
     assert.equal(await page.getByTestId('rendered').locator('[onmouseover]').count(), 0);
-    await page.getByTestId('rendered').getByRole('link', { name: 'readme' }).click();
-    await page.waitForURL(/path=README\.md/);
-    await page.getByRole('button', { name: 'Show source' }).click();
-    await page.getByTestId('blob').getByText('# Demo').waitFor();
-    await page.goto('/rae/demo');
-    await page.getByTestId('tree').getByText('src/').waitFor();
+    await page.getByRole('group', { name: 'View' }).getByRole('button', { name: 'Code' }).click(); // the source view
+    await page.getByTestId('blob').getByText('# Guide').waitFor();
 
-    // into a directory and a file
-    await tree.getByRole('link', { name: /src\// }).click();
-    await page.getByRole('link', { name: 'main.rs' }).click();
+    // into a directory (with a way back up) and a file, with line numbers that can be linked to
+    await page.goto('/rae/demo');
+    await tree.getByRole('link', { name: 'src', exact: true }).click();
+    await tree.getByRole('link', { name: '..' }).waitFor();
+    await tree.getByRole('link', { name: 'main.rs' }).click();
     const code = await page.getByTestId('blob').innerText();
     assert.match(code, /println!\("hi"\)/);
-    const raw = page.getByRole('link', { name: 'Raw' });
-    const rawHref = await raw.getAttribute('href');
-    assert.match(rawHref, /\?raw=true$/);
+    await page.getByRole('link', { name: 'Line 2' }).click();
+    assert.equal(new URL(page.url()).hash, '#L2');
+    await page.locator('.line.hl').waitFor();
+    assert.match(await page.getByRole('link', { name: 'Raw' }).getAttribute('href'), /\?raw=true$/);
+    await page.getByRole('link', { name: 'History' }).click();
+    await page.waitForURL(/\/commits\?ref=main&path=src%2Fmain\.rs/);
+    await page.getByTestId('commit-list').getByRole('link', { name: 'step 2' }).waitFor();
+    assert.equal(await page.getByTestId('commit-list').getByRole('link', { name: 'step 1' }).count(), 1);
 
     // a hostile file is shown as source, never run
     await page.goto('/rae/demo?path=evil.html');
@@ -162,61 +178,223 @@ describe('repository pages', () => {
     await page.goto('/rae/demo?path=nope/none.txt');
     await page.getByRole('alert').getByText('That path does not exist at this ref.').waitFor();
 
-    // another branch (its name has a slash)
+    // another branch (its name has a slash), chosen from the menu
     await page.goto('/rae/demo');
-    await page.getByLabel('Branch or tag').selectOption('feature/x');
+    await page.getByTestId('ref-button').click();
+    await page.getByLabel('Find a branch or tag').fill('feat');
+    await page.getByRole('menuitem', { name: 'feature/x' }).click();
     await page.waitForURL(/ref=feature%2Fx/);
     await page.getByTestId('tree').getByText('branch.txt').waitFor();
     await page.reload();
     await page.getByTestId('tree').getByText('branch.txt').waitFor();
+    // tags are in the same menu
+    await page.getByTestId('ref-button').click();
+    await page.getByRole('button', { name: 'Tags' }).click();
+    await page.getByRole('menuitem', { name: 'v1' }).waitFor();
 
-    assert.deepEqual(await page.evaluate(() => window.__csp ?? []), []);
+    await noCsp(page);
     assert.deepEqual(problems.filter((p) => !/404/.test(p)), []);
     await context.close();
   });
 
-  it('lists commits and shows a commit with its diff; commit text is text', async () => {
+  it('lists commits by day and shows a commit with a numbered diff; commit text is text', async () => {
     await seed('log', [{ 'a.txt': 'one\n' }, { 'a.txt': 'one\ntwo\n' }]);
     const bp = await newPage(browser, server);
     const { context, page } = bp;
     await signedIn(bp);
     await page.goto('/rae/log');
-    await page.getByRole('link', { name: 'Commits' }).click();
+    await page.getByRole('link', { name: /Commits/ }).click();
     const list = page.getByTestId('commit-list');
-    await list.getByText('step 2').waitFor();
-    await list.getByText('step 1').waitFor();
+    await list.getByText(/Commits on /).first().waitFor();
+    await list.getByRole('link', { name: 'step 2' }).waitFor();
+    await list.getByRole('link', { name: 'step 1' }).waitFor();
     await list.getByRole('link', { name: 'step 2' }).click();
     await page.waitForURL(/\/commit\/[0-9a-f]+$/);
+    assert.equal(await page.getByTestId('commit-subject').innerText(), 'step 2');
     assert.match(await page.getByTestId('commit-message').innerText(), /<script>alert\(1\)<\/script>/);
     assert.equal(await page.evaluate(() => window.__pwned), undefined);
+    assert.match(await page.getByTestId('commit-sha').innerText(), /^[0-9a-f]{40}$/);
     const diff = page.getByTestId('diff');
-    await diff.locator('span.add', { hasText: '+two' }).waitFor();
-    assert.equal(await diff.locator('span.del').count(), 0);
+    const added = diff.locator('tr.add');
+    await added.waitFor();
+    assert.equal(await added.count(), 1);
+    assert.match(await added.innerText(), /2\s+\+\s*two/, 'new line number 2, a plus sign, the text');
+    assert.equal(await diff.locator('tr.del').count(), 0);
+    // a file's diff folds away
+    await page.getByRole('button', { name: /a\.txt/ }).click();
+    assert.equal(await diff.count(), 0);
+    // browse the files as of this commit
+    await page.getByRole('link', { name: 'Browse files' }).click();
+    await page.getByTestId('tree').getByText('a.txt').waitFor();
+    await noCsp(page);
     await context.close();
   });
 
-  it('shows an empty repository, and a repository that does not exist or is private to someone else', async () => {
+  it('lists branches and tags', async () => {
+    await seed('refs', [{ 'a.txt': '1' }], 'topic');
+    const bp = await newPage(browser, server);
+    const { context, page } = bp;
+    await signedIn(bp);
+    await page.goto('/rae/refs/branches');
+    const list = page.getByTestId('ref-list');
+    await list.getByRole('link', { name: 'main' }).waitFor();
+    await list.getByText('default').waitFor();
+    await list.getByRole('link', { name: 'topic' }).waitFor();
+    await page.getByRole('button', { name: /Tags/ }).click();
+    await page.getByText('No tags.').waitFor();
+    await context.close();
+  });
+
+  it('shows an empty repository with quick setup, and a missing repository and a private one look the same to strangers', async () => {
     const made = await api('POST', '/repos', { name: 'blank' });
     assert.equal(made.status, 201);
-    await createUser(server, 'zed');
     const bp = await newPage(browser, server);
     const { context, page } = bp;
     await signedIn(bp);
     await page.goto('/rae/blank');
-    await page.getByTestId('empty-repo').getByText('git push -u origin main').waitFor();
+    const box = page.getByTestId('empty-repo');
+    await box.getByText('git push -u origin main').first().waitFor();
+    await box.getByText('git branch -M main', { exact: true }).waitFor();
+    await box.getByRole('link', { name: 'Create an access token' }).waitFor();
     await page.goto('/rae/missing');
-    await page.getByRole('alert').getByText(/does not exist, or you cannot see it/).waitFor();
+    await page.getByTestId('not-found').getByText(/does not exist, or you cannot see it/).waitFor();
     await context.close();
 
-    // another user cannot see rae's private repository, and it looks the same as a missing one
+    // another user cannot see rae's private repository; it looks like a missing one
     const other = await newPage(browser, server);
-    await other.page.goto('/login');
-    await other.page.getByLabel('Username or email').fill('zed');
-    await other.page.getByLabel('Password').fill(PASSWORD);
-    await other.page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await other.page.getByTestId('whoami').waitFor();
-    await other.page.goto('/rae/demo');
-    await other.page.getByRole('alert').getByText(/does not exist, or you cannot see it/).waitFor();
+    await signedIn(other, 'zed');
+    await other.page.goto('/rae/privy');
+    await other.page.getByTestId('not-found').waitFor();
+    await api('POST', '/repos', { name: 'privy', public: false });
+    await other.page.goto('/rae/privy');
+    await other.page.getByTestId('not-found').getByText(/does not exist, or you cannot see it/).waitFor();
     await other.context.close();
+  });
+});
+
+describe('browsing without an account', () => {
+  it('lets a visitor explore, search, open profiles and read public repositories, but never see private ones', async () => {
+    await seed('open', [{ 'README.md': '# Open source\n', 'a.txt': 'x' }], undefined, true);
+    await api('POST', '/repos', { name: 'hidden', public: false, description: 'secret plans' });
+    const { context, page, problems } = await newPage(browser, server);
+
+    await page.goto('/');
+    const discover = page.getByTestId('discover');
+    await discover.getByRole('link', { name: 'rae/open' }).waitFor();
+    assert.equal(await discover.getByText('hidden').count(), 0);
+    await page.getByRole('link', { name: 'Sign in' }).first().waitFor();
+
+    // the header search goes to Explore and filters; private repositories are never found
+    await page.getByLabel('Search repositories').fill('open');
+    await page.keyboard.press('Enter');
+    await page.waitForURL(/\/explore\?q=open$/);
+    const results = page.getByTestId('explore-list');
+    await results.getByRole('link', { name: 'rae/open' }).waitFor();
+    await page.getByLabel('Search public repositories').fill('secret plans');
+    await page.getByRole('button', { name: 'Search' }).click();
+    await page.getByTestId('no-results').waitFor();
+    await page.goto('/explore');
+    assert.equal(await page.getByTestId('explore-list').getByText('hidden').count(), 0);
+
+    // a profile lists only public repositories
+    await page.goto('/rae');
+    await page.getByTestId('repo-list').getByRole('link', { name: 'open' }).waitFor();
+    assert.equal(await page.getByTestId('repo-list').getByText('hidden').count(), 0);
+    await page.goto('/nobody-here');
+    await page.getByTestId('not-found').waitFor();
+
+    // reading a public repository needs no account; the private one is "not found"
+    await page.goto('/rae/open');
+    await page.getByTestId('tree').getByText('a.txt').waitFor();
+    await page.getByTestId('readme').getByRole('heading', { name: 'Open source' }).waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Settings' }).count(), 0, 'no settings tab for visitors');
+    await page.goto('/rae/open?path=a.txt');
+    await page.getByTestId('blob').waitFor();
+    await page.goto('/rae/hidden');
+    await page.getByTestId('not-found').waitFor();
+    // the pages that need an account send the visitor to sign in
+    await page.goto('/new');
+    await page.waitForURL(/\/login\?next=%2Fnew$/);
+    await noCsp(page);
+    assert.deepEqual(problems.filter((p) => !/40[134]/.test(p)), []);
+    await context.close();
+  });
+});
+
+describe('repository settings', () => {
+  it('edits the description, changes visibility after a confirmation, manages deploy keys, renames and deletes', async () => {
+    const { spawnSync } = await import('node:child_process');
+    await api('POST', '/repos', { name: 'tune', public: true, description: 'old' });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'girust-dk-'));
+    assert.equal(spawnSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-C', 'ci', '-q', '-f', path.join(dir, 'k')]).status, 0);
+    const pub = fs.readFileSync(path.join(dir, 'k.pub'), 'utf8').trim();
+
+    const bp = await newPage(browser, server);
+    const { context, page } = bp;
+    await signedIn(bp);
+    await page.goto('/rae/tune');
+    await page.getByRole('link', { name: 'Settings' }).click();
+    await page.waitForURL(/\/rae\/tune\/settings$/);
+
+    await page.getByLabel('Description').fill('a new description');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.getByText('Repository settings saved.').waitFor();
+
+    // visibility needs an explicit confirmation, and Explore follows it
+    await page.getByLabel(/Private: only people with access/).check();
+    await page.getByRole('button', { name: 'Change visibility…' }).click();
+    await page.getByRole('button', { name: /I understand, make it private/ }).click();
+    await page.getByText('This repository is now private.').waitFor();
+    const anon = await newPage(browser, server);
+    await anon.page.goto('/explore');
+    await anon.page.getByTestId('explore-list').getByRole('link', { name: 'rae/open' }).waitFor();
+    assert.equal(await anon.page.getByText('rae/tune').count(), 0, 'a private repository leaves Explore');
+    await anon.context.close();
+
+    // deploy keys
+    await page.getByLabel('Public key').fill('not a key');
+    await page.getByRole('button', { name: 'Add deploy key' }).click();
+    await page.getByRole('alert').waitFor();
+    await page.getByLabel('Public key').fill(pub);
+    await page.getByLabel('Title').fill('ci box');
+    await page.getByRole('button', { name: 'Add deploy key' }).click();
+    await page.getByText('Deploy key added.').waitFor();
+    const key = page.getByTestId('deploy-key');
+    await key.getByText('ci box').waitFor();
+    await key.getByText('read-only').waitFor();
+    await page.getByRole('button', { name: 'Remove deploy key ci box' }).click();
+    await page.getByText('Deploy key removed.').waitFor();
+    assert.equal(await page.getByTestId('deploy-key').count(), 0);
+
+    // rename: the page follows, the old address is gone
+    await page.getByLabel('Repository name').fill('tuned');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.waitForURL(/\/rae\/tuned\/settings$/);
+    await page.goto('/rae/tune');
+    await page.getByTestId('not-found').waitFor();
+    await page.goto('/rae/tuned/settings');
+
+    // delete needs the full name typed
+    const del = page.getByRole('button', { name: 'Delete this repository' });
+    assert.equal(await del.isDisabled(), true);
+    await page.getByLabel(/Type .* to confirm/).fill('rae/tuned');
+    assert.equal(await del.isDisabled(), false);
+    await del.click();
+    await page.getByRole('heading', { name: /Welcome back/ }).waitFor();
+    await page.goto('/rae/tuned');
+    await page.getByTestId('not-found').waitFor();
+    fs.rmSync(dir, { recursive: true, force: true });
+    await noCsp(page);
+    await context.close();
+  });
+
+  it('is for administrators of the repository only', async () => {
+    await api('POST', '/repos', { name: 'locked', public: true });
+    const bp = await newPage(browser, server);
+    await signedIn(bp, 'zed');
+    await bp.page.goto('/rae/locked/settings');
+    await bp.page.getByText('You need admin access to this repository to change its settings.').waitFor();
+    assert.equal(await bp.page.getByRole('button', { name: 'Delete this repository' }).count(), 0);
+    await bp.context.close();
   });
 });

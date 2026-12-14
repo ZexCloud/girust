@@ -1,27 +1,16 @@
-// Finding a repository from the address (`/owner/name`). The API addresses repositories by id,
-// so the list the user may see is searched (bounded, so a huge list cannot loop forever).
+// Addresses of the repository pages, and finding a repository from `owner/name`.
 
-import { api } from './api';
-import type { Namespace, Repo } from './types';
+import { ApiError, api } from './api';
+import type { Lookup } from './types';
 
-export interface Found {
-  repo: Repo;
-  owner: string;
-}
-
-export async function findRepo(owner: string, name: string): Promise<Found | null> {
-  const namespaces = await api.page<Namespace>('/namespaces');
-  const ns = namespaces.items.find((n) => n.name === owner);
-  if (!ns) return null;
-  let path = '/repos';
-  for (let i = 0; i < 20; i++) {
-    const page = await api.page<Repo>(path);
-    const repo = page.items.find((r) => r.namespace_id === ns.id && r.name === name);
-    if (repo) return { repo, owner };
-    if (!page.hasMore || !page.nextCursor) return null;
-    path = `/repos?cursor=${encodeURIComponent(page.nextCursor)}`;
+/** The repository the viewer may see at `owner/name`, or null (missing and private look the same). */
+export async function lookupRepo(owner: string, name: string): Promise<Lookup | null> {
+  try {
+    return await api.request<Lookup>('GET', `/lookup/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
   }
-  return null;
 }
 
 /** `/api/v1/repos/ID/blob/REF/PATH?raw=true` with every segment escaped. */
@@ -30,9 +19,18 @@ export function rawUrl(id: string, ref: string, path: string): string {
   return `/api/v1/repos/${encodeURIComponent(id)}/blob/${encodeURIComponent(ref)}/${enc}?raw=true`;
 }
 
-export function treeApi(id: string, ref: string, path: string): string {
+export function treeApi(id: string, ref: string, path: string, lastCommit = true): string {
   const enc = path ? '/' + path.split('/').map(encodeURIComponent).join('/') : '';
-  return `/repos/${encodeURIComponent(id)}/tree/${encodeURIComponent(ref)}${enc}`;
+  return `/repos/${encodeURIComponent(id)}/tree/${encodeURIComponent(ref)}${enc}${lastCommit ? '?last_commit=true' : ''}`;
+}
+
+export function archiveUrl(id: string, ref: string, format: 'zip' | 'tar.gz'): string {
+  return `/api/v1/repos/${encodeURIComponent(id)}/archive/${encodeURIComponent(ref)}?format=${format}`;
+}
+
+/** The address people clone from. */
+export function cloneUrl(origin: string, owner: string, name: string): string {
+  return `${origin}/git/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
 }
 
 export function blobApi(id: string, ref: string, path: string): string {
