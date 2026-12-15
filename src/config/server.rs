@@ -58,6 +58,15 @@ pub struct ServerConfig {
     /// (anyone, with a username, email and password). Overridden by `GIRUST_SIGNUP`.
     #[serde(default)]
     pub signup: super::SignupMode,
+    /// What to do about email addresses: `"off"` (default), `"optional"` (send a confirmation link,
+    /// nudge) or `"required"` (new accounts cannot sign in until confirmed; administrators are
+    /// exempt). Anything but `"off"` needs `[smtp]` or `mail_outbox_dir`. Overridden by
+    /// `GIRUST_EMAIL_VERIFICATION`.
+    #[serde(default)]
+    pub email_verification: super::EmailVerification,
+    /// Ask search engines not to index anything (`X-Robots-Tag` and `/robots.txt`).
+    #[serde(default)]
+    pub noindex: bool,
     /// Tunable limits (`[limits]` table). See [`super::Limits`].
     #[serde(default)]
     pub limits: super::Limits,
@@ -76,6 +85,8 @@ pub struct ServerConfigOverrides {
     pub mail_outbox_dir: Option<PathBuf>,
     pub web_dir: Option<PathBuf>,
     pub signup: Option<super::SignupMode>,
+    pub email_verification: Option<super::EmailVerification>,
+    pub noindex: bool,
 }
 
 impl ServerConfig {
@@ -192,6 +203,17 @@ impl ServerConfig {
                 .map_err(|e: String| anyhow::anyhow!("{}: {e}", super::signup::SIGNUP_ENV))?;
         }
 
+        if let Some(mode) = overrides.email_verification {
+            config.email_verification = mode;
+        } else if let Ok(v) = std::env::var(super::signup::EMAIL_VERIFICATION_ENV) {
+            config.email_verification = v.parse().map_err(|e: String| {
+                anyhow::anyhow!("{}: {e}", super::signup::EMAIL_VERIFICATION_ENV)
+            })?;
+        }
+        if overrides.noindex {
+            config.noindex = true;
+        }
+
         // file values, then GIRUST_* environment variables on top, then validation
         config.limits = config.limits.resolve()?;
         if let Some(smtp) = config.smtp.take() {
@@ -203,6 +225,15 @@ impl ServerConfig {
         }
         if config.smtp.is_some() && config.mail_outbox_dir.is_some() {
             anyhow::bail!("choose one way to send email: [smtp] or mail_outbox_dir, not both");
+        }
+        if config.email_verification.sends_mail()
+            && config.smtp.is_none()
+            && config.mail_outbox_dir.is_none()
+        {
+            anyhow::bail!(
+                "email_verification = \"{}\" needs a way to send email: set [smtp] (or mail_outbox_dir for testing)",
+                config.email_verification.as_str()
+            );
         }
 
         Ok(config)
@@ -224,6 +255,8 @@ impl Default for ServerConfig {
             web_dir: None,
             webauthn_rp_id: None,
             signup: super::SignupMode::Closed,
+            email_verification: super::EmailVerification::Off,
+            noindex: false,
             limits: super::Limits::default(),
         }
     }

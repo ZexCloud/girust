@@ -120,6 +120,16 @@ enum Commands {
         /// (anyone can register with a username, email and password)
         #[arg(long)]
         signup: Option<String>,
+
+        /// What to do about email addresses: "off" (default), "optional" (send a confirmation
+        /// link) or "required" (new accounts cannot sign in until confirmed; admins exempt).
+        /// Anything but "off" needs [smtp] in the config file (or --mail-outbox-dir for testing)
+        #[arg(long)]
+        email_verification: Option<String>,
+
+        /// Ask search engines not to index this server (X-Robots-Tag and /robots.txt)
+        #[arg(long)]
+        noindex: bool,
     },
 
     /// Authentication commands
@@ -432,13 +442,21 @@ fn main() -> anyhow::Result<()> {
             mail_outbox_dir,
             web_dir,
             signup,
+            email_verification,
+            noindex,
         } => {
+            let email_verification = email_verification
+                .map(|v| v.parse::<girust::config::EmailVerification>())
+                .transpose()
+                .map_err(|e| anyhow::anyhow!("--email-verification: {e}"))?;
             let signup = signup
                 .map(|v| v.parse::<girust::config::SignupMode>())
                 .transpose()
                 .map_err(|e| anyhow::anyhow!("--signup: {e}"))?;
             let overrides = ServerConfigOverrides {
                 signup,
+                email_verification,
+                noindex,
                 host,
                 port,
                 data_dir: data_dir.map(Into::into),
@@ -634,7 +652,10 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
     )
     .with_limits(config.limits.clone())
     .with_signup(config.signup.is_open())
+    .with_email_verification(config.email_verification)
+    .with_noindex(config.noindex)
     .with_trusted_proxies(config.trusted_proxy_nets()?);
+    info!("Email verification: {}", config.email_verification.as_str());
     info!(
         "Sign-up is {}",
         if config.signup.is_open() {

@@ -496,6 +496,9 @@ async fn finish_sign_in(
             .map_err(store_err("Failed to update the passkey"))?;
     }
 
+    // proven with the passkey; an unconfirmed address may still bar a new account (see accounts)
+    crate::server::accounts::require_confirmed_email(state, &user)?;
+
     user.last_login_at = Some(now);
     state
         .store

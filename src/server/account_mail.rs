@@ -26,11 +26,12 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::auth::RequirePrincipal;
+use crate::auth::password::{dummy_verify, verify_password_async};
 use crate::auth::password::{hash_password_async, validate_password_policy};
 use crate::error::Error;
 use crate::mail::Mail;
 use crate::server::AppState;
-use crate::server::accounts::{current_user, store_err};
+use crate::server::accounts::{current_user, invalid_credentials, store_err};
 use crate::server::ratelimit::{ClientKey, client_ip};
 use crate::server::response::{ApiError, ApiResponse};
 use crate::types::{OneTimeToken, PURPOSE_PASSWORD_RESET, PURPOSE_VERIFY_EMAIL, User};
@@ -43,6 +44,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/auth/verify-email/request", post(request_verification))
         .route("/auth/verify-email", post(confirm_verification))
+        .route("/auth/verify-email/resend", post(resend_verification))
         .route("/auth/password-reset/request", post(request_password_reset))
         .route("/auth/password-reset", post(reset_password))
 }
@@ -124,6 +126,40 @@ pub fn api_url(state: &AppState, path: &str) -> String {
     format!("{base}/api/v1{path}")
 }
 
+/// An address in the web app (`/verify-email?token=...`), if the server knows its public address.
+pub fn web_url(state: &AppState, path: &str) -> Option<String> {
+    state
+        .public_base_url
+        .as_deref()
+        .map(|base| format!("{}{path}", base.trim_end_matches('/')))
+}
+
+/// Mails the confirmation link to the user's current address. Without a public address the mail
+/// explains the API call instead of giving a link. `Err` if mail is not configured, the hourly
+/// cap is reached or delivery fails.
+pub async fn send_verification_mail(state: &Arc<AppState>, user: &User) -> Result<(), ApiError> {
+    let api = api_url(state, "/auth/verify-email");
+    let link_base = web_url(state, "/verify-email?token=");
+    issue_and_mail(
+        state,
+        user,
+        PURPOSE_VERIFY_EMAIL,
+        crate::time::hours(VERIFY_TTL_HOURS),
+        "Confirm your email address",
+        |token| {
+            let how = match &link_base {
+                Some(base) => format!("To confirm this email address, open this link:\n{base}{token}\n"),
+                None => format!("To confirm this email address, send the token below to\nPOST {api}\nas {{\"token\": \"<token>\"}}\n"),
+            };
+            format!(
+                "Hello {},\n\n{how}\nToken: {token}\n\nIt works once and expires in {VERIFY_TTL_HOURS} hours. If you did not ask for this, ignore this message.",
+                user.username
+            )
+        },
+    )
+    .await
+}
+
 /// Per-client-address limit shared by the public token endpoints (same budget as logins, so a
 /// client cannot guess tokens or probe addresses faster than it could guess passwords).
 pub fn limit_public_attempt(
@@ -153,21 +189,70 @@ pub async fn request_verification(
             Json(ApiResponse::success(json!({"already_verified": true}))),
         ));
     }
-    let url = api_url(&state, "/auth/verify-email");
-    issue_and_mail(
-        &state,
-        &user,
-        PURPOSE_VERIFY_EMAIL,
-        crate::time::hours(VERIFY_TTL_HOURS),
-        "Confirm your email address",
-        |token| {
-            format!(
-                "Hello {},\n\nTo confirm this email address, send the token below to\nPOST {url}\nas {{\"token\": \"<token>\"}}\n\nToken: {token}\n\nIt works once and expires in {VERIFY_TTL_HOURS} hours. If you did not ask for this, ignore this message.",
-                user.username
-            )
-        },
-    )
-    .await?;
+    send_verification_mail(&state, &user).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(ApiResponse::success(json!({"sent": true}))),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct ResendRequest {
+    /// Username or email address.
+    pub login: String,
+    pub password: String,
+}
+
+/// For someone who cannot sign in yet because the address is unconfirmed: proves who they are with
+/// the password (same budget and same uniform failure as a login) and mails a new link.
+pub async fn resend_verification(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<ResendRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let key = ClientKey::from_ip(client_ip(peer, &headers, &state.trusted_proxies));
+    let now = Instant::now();
+    let wait = |w| ApiError::too_many_requests("Too many attempts, try again later", w);
+    state.login_limits.failures.check(key, now).map_err(wait)?;
+    state
+        .login_limits
+        .attempts
+        .check_and_record(key, now)
+        .map_err(wait)?;
+
+    let login = req.login.trim();
+    let user = if login.contains('@') {
+        state.store.get_user_by_email(login).await
+    } else {
+        state
+            .store
+            .get_user_by_username(&login.to_lowercase())
+            .await
+    }
+    .map_err(store_err("Failed to look up user"))?;
+    let Some((user, hash)) = user.and_then(|u| {
+        let h = u.password_hash.clone().filter(|_| u.is_active)?;
+        Some((u, h))
+    }) else {
+        dummy_verify(req.password).await;
+        state.login_limits.failures.record(key, now);
+        return Err(invalid_credentials());
+    };
+    let ok = verify_password_async(req.password, hash)
+        .await
+        .map_err(store_err("Failed to verify password"))?;
+    if !ok {
+        state.login_limits.failures.record(key, now);
+        return Err(invalid_credentials());
+    }
+    if user.email_verified {
+        return Ok((
+            StatusCode::OK,
+            Json(ApiResponse::success(json!({"already_verified": true}))),
+        ));
+    }
+    send_verification_mail(&state, &user).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(ApiResponse::success(json!({"sent": true}))),
@@ -256,6 +341,7 @@ pub async fn request_password_reset(
             }
         };
         let url = api_url(&background, "/auth/password-reset");
+        let link_base = web_url(&background, "/reset-password?token=");
         let result = issue_and_mail(
             &background,
             &user,
@@ -263,8 +349,12 @@ pub async fn request_password_reset(
             crate::time::minutes(RESET_TTL_MINUTES),
             "Reset your password",
             |token| {
+                let how = match &link_base {
+                    Some(base) => format!("To choose a new one, open this link:\n{base}{token}\n"),
+                    None => format!("To choose a new one, send the token below with the new password to\nPOST {url}\nas {{\"token\": \"<token>\", \"new_password\": \"<new password>\"}}\n"),
+                };
                 format!(
-                    "Hello {},\n\nSomeone asked to reset the password of this account. To choose a new one, send the token below with the new password to\nPOST {url}\nas {{\"token\": \"<token>\", \"new_password\": \"<new password>\"}}\n\nToken: {token}\n\nIt works once and expires in {RESET_TTL_MINUTES} minutes. If this was not you, ignore this message; your password has not changed.",
+                    "Hello {},\n\nSomeone asked to reset the password of this account. {how}\nToken: {token}\n\nIt works once and expires in {RESET_TTL_MINUTES} minutes. If this was not you, ignore this message; your password has not changed.",
                     user.username
                 )
             },

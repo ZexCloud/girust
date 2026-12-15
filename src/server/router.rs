@@ -28,6 +28,10 @@ pub struct AppState {
     pub login_limits: super::ratelimit::LoginLimits,
     /// Whether anyone may create an account (`signup = "open"`).
     pub signup_open: bool,
+    /// What the server does about email addresses (`email_verification`).
+    pub email_verification: crate::config::EmailVerification,
+    /// Ask search engines not to index the server.
+    pub noindex: bool,
     /// Limits on account creation through sign-up.
     pub signup_limits: super::ratelimit::SignupLimits,
     /// Largest Git LFS object accepted, in bytes, 0 = unlimited (derived from `limits`).
@@ -97,6 +101,20 @@ impl AppState {
         self
     }
 
+    /// Sets the email verification policy.
+    #[must_use]
+    pub fn with_email_verification(mut self, mode: crate::config::EmailVerification) -> Self {
+        self.email_verification = mode;
+        self
+    }
+
+    /// Asks search engines not to index the server.
+    #[must_use]
+    pub fn with_noindex(mut self, on: bool) -> Self {
+        self.noindex = on;
+        self
+    }
+
     /// Opens (or closes) sign-up.
     #[must_use]
     pub fn with_signup(mut self, open: bool) -> Self {
@@ -118,6 +136,8 @@ impl AppState {
             lfs_max_object_bytes: limits.lfs_max_object_bytes,
             login_limits: super::ratelimit::LoginLimits::from_limits(&limits),
             signup_open: false,
+            email_verification: crate::config::EmailVerification::Off,
+            noindex: false,
             signup_limits: super::ratelimit::SignupLimits::from_limits(&limits),
             limits,
             trusted_proxies: Vec::new(),

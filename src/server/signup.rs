@@ -41,6 +41,9 @@ pub fn router() -> Router<Arc<AppState>> {
 pub async fn instance(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(ApiResponse::success(json!({
         "signup_open": state.signup_open,
+        "email_verification": state.email_verification.as_str(),
+        // can this server send mail at all (password reset and confirmation links need it)?
+        "mail": state.mailer.is_some(),
     })))
 }
 
@@ -89,9 +92,27 @@ async fn register_core(
         &req.display_name,
         req.password.clone(),
         false,
+        false,
     )
     .await?;
     tracing::info!("sign-up: created account {}", user.username);
+    // ask for confirmation of the address, in the background: a slow mail server must not make
+    // signing up slow, and a failure is not the new person's problem (they can ask again)
+    if state.email_verification.sends_mail() && state.mailer.is_some() {
+        let background = Arc::clone(state);
+        let u = user.clone();
+        tokio::spawn(async move {
+            if let Err(e) =
+                crate::server::account_mail::send_verification_mail(&background, &u).await
+            {
+                tracing::warn!(
+                    "confirmation mail for {} not sent: {}",
+                    u.username,
+                    e.message
+                );
+            }
+        });
+    }
     Ok(user)
 }
 
@@ -103,7 +124,15 @@ pub async fn register(
     Json(req): Json<RegisterRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let user = register_core(&state, peer, &headers, &req).await?;
-    Ok((StatusCode::CREATED, Json(ApiResponse::success(user))))
+    let verification_required =
+        state.email_verification == crate::config::EmailVerification::Required;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiResponse::success(json!({
+            "user": user,
+            "verification_required": verification_required,
+        }))),
+    ))
 }
 
 /// `POST /web/register`: makes the account and signs the browser in (the same cookies as
@@ -115,6 +144,14 @@ pub async fn web_register(
     Json(req): Json<RegisterRequest>,
 ) -> Result<Response, ApiError> {
     let user = register_core(&state, peer, &headers, &req).await?;
+    if state.email_verification == crate::config::EmailVerification::Required {
+        // no session until the address is confirmed
+        return Ok((
+            StatusCode::CREATED,
+            Json(json!({"data": {"verification_required": true, "email": user.email}, "error": null})),
+        )
+            .into_response());
+    }
     let login = login_core(
         &state,
         peer,

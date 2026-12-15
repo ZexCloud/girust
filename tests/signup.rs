@@ -89,7 +89,7 @@ async fn open_signup_makes_an_ordinary_account_you_can_sign_in_to_by_name_or_ema
     // the person cannot ask for admin rights; a typed-in capital letter is made lowercase
     let (st, b, _) = post(&c, &s, "/api/v1/auth/register", json!({"username": " Alice ", "email": "Alice@Example.org", "password": PASSWORD, "display_name": "Alice A", "is_admin": true})).await;
     assert_eq!(st, StatusCode::CREATED, "{b}");
-    let u = &b["data"];
+    let u = &b["data"]["user"];
     assert_eq!(
         (
             u["username"].as_str(),

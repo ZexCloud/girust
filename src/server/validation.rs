@@ -16,6 +16,7 @@ const RESERVED_NAMESPACE_NAMES: &[&str] = &[
     "dashboard",
     "docs",
     "explore",
+    "forgot-password",
     "favicon",
     "folders",
     "git",
@@ -38,6 +39,7 @@ const RESERVED_NAMESPACE_NAMES: &[&str] = &[
     "pulls",
     "raw",
     "register",
+    "reset-password",
     "repo",
     "repos",
     "robots",
@@ -56,6 +58,7 @@ const RESERVED_NAMESPACE_NAMES: &[&str] = &[
     "tags",
     "user",
     "users",
+    "verify-email",
     "undefined",
     "webhooks",
 ];

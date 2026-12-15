@@ -137,6 +137,22 @@ pub async fn fallback(State(state): State<Arc<AppState>>, req: Request) -> Respo
     if !matches!(*req.method(), Method::GET | Method::HEAD) {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
+    if path == "/robots.txt" {
+        // what crawlers are told is the operator's choice (`noindex`)
+        let body = if state.noindex {
+            "User-agent: *\nDisallow: /\n"
+        } else {
+            "User-agent: *\nDisallow: /api/\nDisallow: /git/\n"
+        };
+        return (
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                (header::CACHE_CONTROL, "public, max-age=3600"),
+            ],
+            body,
+        )
+            .into_response();
+    }
     serve(
         &state.web,
         &path,
@@ -247,6 +263,11 @@ pub async fn security_headers(
     // what the API says about people and repositories is not for any cache to keep
     if path_is_api && !h.contains_key(header::CACHE_CONTROL) {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    // the operator asked search engines to stay away
+    if state.noindex {
+        h.entry(HeaderName::from_static("x-robots-tag"))
+            .or_insert(HeaderValue::from_static("noindex, nofollow"));
     }
     // only worth saying when the public address is https (this server itself speaks plain http)
     if state

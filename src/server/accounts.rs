@@ -111,7 +111,7 @@ pub(crate) struct LoginResponse {
     pub(crate) user: User,
 }
 
-fn invalid_credentials() -> ApiError {
+pub(crate) fn invalid_credentials() -> ApiError {
     // One message for every failure (unknown user, wrong password, disabled, locked) so the
     // response does not reveal which accounts exist.
     ApiError::unauthorized("Invalid credentials")
@@ -229,6 +229,22 @@ pub(crate) async fn login_core(
     result
 }
 
+/// With `email_verification = "required"` a non-administrator whose address is unconfirmed cannot
+/// get a session. Called only after the password (or passkey) has been proven, so it says nothing
+/// to someone who does not know the credentials.
+pub(crate) fn require_confirmed_email(state: &AppState, user: &User) -> Result<(), ApiError> {
+    if state.email_verification == crate::config::EmailVerification::Required
+        && !user.is_admin
+        && !user.email_verified
+    {
+        return Err(ApiError::forbidden(
+            "Confirm your email address first: use the link we sent you.",
+        )
+        .with_code("email_not_verified"));
+    }
+    Ok(())
+}
+
 async fn login_inner(
     state: &Arc<AppState>,
     headers: &HeaderMap,
@@ -274,6 +290,8 @@ async fn login_inner(
         record_login_failure(state, &mut user, now).await?;
         return Err(invalid_credentials());
     }
+
+    require_confirmed_email(state, &user)?;
 
     // Second factor, if the account has one. Reached only with the right password. Asking for
     // the code is not a failure; a wrong code counts like a wrong password (lockout included).
@@ -380,9 +398,11 @@ pub async fn update_me(
     }
     let mut user = current_user(&state, &auth).await?;
 
+    let mut email_changed = false;
     if let Some(email) = req.email {
         let email = email.trim().to_string();
         validate_email(&email).map_err(ApiError::bad_request)?;
+        email_changed = email != user.email;
         user.email = email;
     }
     if let Some(name) = req.display_name {
@@ -395,6 +415,23 @@ pub async fn update_me(
         Ok(()) => {}
         Err(Error::AlreadyExists) => return Err(ApiError::conflict("Email already in use")),
         Err(e) => return Err(store_err("Failed to update user")(e)),
+    }
+    // a new address is unconfirmed until its owner follows the link (the old confirmation was for
+    // the old address); the mail goes out in the background so a slow mail server cannot hold up
+    // the request
+    if email_changed && state.email_verification.sends_mail() && state.mailer.is_some() {
+        let background = Arc::clone(&state);
+        let u = user.clone();
+        tokio::spawn(async move {
+            if let Err(e) =
+                crate::server::account_mail::send_verification_mail(&background, &u).await
+            {
+                tracing::warn!(
+                    "confirmation mail for a changed address not sent: {}",
+                    e.message
+                );
+            }
+        });
     }
 
     Ok(Json(ApiResponse::success(
@@ -520,6 +557,9 @@ pub struct CreateUserRequest {
     /// Make the new account an administrator (default: no).
     #[serde(default)]
     pub is_admin: bool,
+    /// The administrator vouches for the address, so it counts as confirmed (default: no).
+    #[serde(default)]
+    pub email_verified: bool,
 }
 
 pub async fn admin_create_user(
@@ -534,6 +574,7 @@ pub async fn admin_create_user(
         &req.display_name,
         req.password,
         req.is_admin,
+        req.email_verified,
     )
     .await?;
     Ok((StatusCode::CREATED, Json(ApiResponse::success(user))))
@@ -548,6 +589,7 @@ pub(crate) async fn create_user_core(
     display_name: &str,
     password: String,
     is_admin: bool,
+    email_verified: bool,
 ) -> Result<User, ApiError> {
     validate_namespace_name(&username).map_err(ApiError::bad_request)?;
     let email = email.trim().to_string();
@@ -603,6 +645,16 @@ pub(crate) async fn create_user_core(
         }
         Err(e) => return Err(store_err("Failed to create user")(e)),
     }
+    let mut user = user;
+    if email_verified {
+        // an administrator vouching for the address
+        state
+            .store
+            .set_email_verified(&user.id, &user.email, &Timestamp::now())
+            .await
+            .map_err(store_err("Failed to record verification"))?;
+        user.email_verified = true;
+    }
     Ok(user)
 }
 
@@ -656,6 +708,9 @@ pub struct AdminUpdateUserRequest {
     /// Switches the user's two-factor authentication off (they lost their device and codes).
     #[serde(default)]
     pub reset_two_factor: bool,
+    /// `true`: the administrator vouches for the user's current address (it counts as confirmed).
+    #[serde(default)]
+    pub email_verified: Option<bool>,
 }
 
 pub async fn admin_update_user(
@@ -727,6 +782,14 @@ pub async fn admin_update_user(
         Ok(()) => {}
         Err(Error::AlreadyExists) => return Err(ApiError::conflict("Email already in use")),
         Err(e) => return Err(store_err("Failed to update user")(e)),
+    }
+
+    if req.email_verified == Some(true) {
+        state
+            .store
+            .set_email_verified(&user.id, &user.email, &Timestamp::now())
+            .await
+            .map_err(store_err("Failed to record verification"))?;
     }
 
     if disable {

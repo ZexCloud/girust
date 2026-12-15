@@ -681,3 +681,52 @@ async fn a_passkey_sign_in_can_be_delivered_as_cookies_for_the_web_app() {
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     assert!(r.headers().get("set-cookie").is_none());
 }
+
+#[tokio::test]
+async fn a_passkey_does_not_get_around_required_email_confirmation() {
+    let outbox = tempfile::tempdir().unwrap();
+    let dir = outbox.path().join("out");
+    let server = TestServer::start_with_args(&[
+        "--public-base-url",
+        "http://localhost:{PORT}",
+        "--mail-outbox-dir",
+        dir.to_str().unwrap(),
+    ])
+    .await;
+    let port = server.base_url.rsplit(':').next().unwrap().to_string();
+    let mut e = Env {
+        server,
+        c: Client::new(),
+        outbox,
+    };
+    let mut a = Authn::new(&format!("http://localhost:{port}"));
+    // an account that registered a passkey while confirmation was not asked for
+    let tok = e.user("alice").await;
+    let id = e.me(&tok).await["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        e.register_passkey(&tok, &mut a, "laptop").await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(e.passkey_login(&mut a).await.0, StatusCode::OK);
+
+    // the server is switched to "required": the address of alice is unconfirmed
+    e.server.stop();
+    e.server.set_env("GIRUST_EMAIL_VERIFICATION", "required");
+    e.server.start_again().await;
+    let (st, b) = e.passkey_login(&mut a).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], "email_not_verified");
+    assert!(no_token(&b), "{b}");
+
+    // an administrator vouches for the address, and the same passkey works again
+    let r =
+        e.c.patch(e.url(&format!("/api/v1/admin/users/{id}")))
+            .bearer_auth(&e.server.admin_token)
+            .json(&json!({"email_verified": true}))
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let (st, b) = e.passkey_login(&mut a).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+}

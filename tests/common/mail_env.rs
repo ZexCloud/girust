@@ -25,6 +25,19 @@ impl Env {
             outbox,
         }
     }
+    /// Like [`Env::with_mail`] with extra server arguments and environment variables.
+    pub async fn with_mail_args(extra: &[&str], env: &[(&str, &str)]) -> Self {
+        let outbox = tempfile::tempdir().unwrap();
+        let dir = outbox.path().join("out");
+        let mut args = vec!["--mail-outbox-dir", dir.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        let server = TestServer::start_custom(env, &args).await;
+        Self {
+            server,
+            c: Client::new(),
+            outbox,
+        }
+    }
     pub fn url(&self, p: &str) -> String {
         format!("{}{p}", self.server.base_url)
     }
