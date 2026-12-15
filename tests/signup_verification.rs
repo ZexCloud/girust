@@ -178,7 +178,7 @@ async fn required_keeps_an_unconfirmed_new_account_from_signing_in_without_sayin
     let (st, b) = register(&e, "bob").await;
     assert_eq!(st, StatusCode::CREATED, "{b}");
     assert_eq!(b["data"]["verification_required"], true);
-    let mails = e.wait_for_mails(1).await;
+    e.wait_for_mails(1).await;
 
     // the right password gets a clear, coded refusal; a wrong password or unknown name the usual 401
     let (st, b) = login(&e, "bob", PASSWORD).await;
@@ -289,7 +289,6 @@ async fn required_keeps_an_unconfirmed_new_account_from_signing_in_without_sayin
     );
     // cora is still locked out
     assert_eq!(login(&e, "cora", PASSWORD).await.0, StatusCode::FORBIDDEN);
-    let _ = mails;
 }
 
 #[tokio::test]
