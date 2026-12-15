@@ -49,7 +49,20 @@ fn restrict_db_files(db: &Path) -> Result<()> {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        for suffix in ["", "-wal", "-shm"] {
+        // the copies taken before a migration hold the same data
+        let backups: Vec<String> = std::fs::read_dir(db.parent().unwrap_or(Path::new(".")))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|f| f.starts_with(&format!("{name}.pre-migration-")))
+            .collect();
+        let suffixes = ["", "-wal", "-shm"].map(String::from).into_iter().chain(
+            backups
+                .iter()
+                .map(|b| b.trim_start_matches(name.as_str()).to_string()),
+        );
+        for suffix in suffixes {
             let p = db.with_file_name(format!("{name}{suffix}"));
             if let Ok(m) = std::fs::metadata(&p)
                 && m.permissions().mode() & 0o077 != 0
@@ -2647,12 +2660,20 @@ mod user_tests {
         }
         // one that an operator's umask left open is tightened at the next start
         std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let bak = dir.path().join("girust.db.pre-migration-3.bak");
+        std::fs::write(&bak, b"old copy").unwrap();
+        std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o644)).unwrap();
         let wal = dir.path().join("girust.db-wal");
         std::fs::write(&wal, b"").unwrap();
         std::fs::set_permissions(&wal, std::fs::Permissions::from_mode(0o666)).unwrap();
         let _s = SqliteStore::new(&db).unwrap();
         assert_eq!(mode(&db), 0o600);
         assert_eq!(mode(&wal), 0o600);
+        assert_eq!(
+            mode(&bak),
+            0o600,
+            "so are the copies made before a migration"
+        );
     }
 
     #[test]

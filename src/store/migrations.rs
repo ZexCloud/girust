@@ -192,6 +192,12 @@ fn backup(conn: &Connection, next_version: i64) -> Result<()> {
         return Ok(()); // keep the first backup if a migration is retried
     }
     conn.execute("VACUUM INTO ?1", [&target])?;
+    // it holds the same password hashes as the database
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600));
+    }
     Ok(())
 }
 
