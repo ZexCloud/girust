@@ -7,6 +7,7 @@ pub mod discovery;
 pub mod dto;
 pub mod git;
 mod lfs;
+pub mod listener;
 pub mod maintenance;
 pub mod passkeys;
 pub mod ratelimit;

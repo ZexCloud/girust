@@ -64,6 +64,10 @@ pub struct ServerConfig {
     /// `GIRUST_EMAIL_VERIFICATION`.
     #[serde(default)]
     pub email_verification: super::EmailVerification,
+    /// Serve HTTPS from this process (`[tls]` table). Without it the server speaks plain HTTP,
+    /// meant to sit behind a reverse proxy that does TLS.
+    #[serde(default)]
+    pub tls: Option<super::TlsConfig>,
     /// Ask search engines not to index anything (`X-Robots-Tag` and `/robots.txt`).
     #[serde(default)]
     pub noindex: bool,
@@ -87,9 +91,72 @@ pub struct ServerConfigOverrides {
     pub signup: Option<super::SignupMode>,
     pub email_verification: Option<super::EmailVerification>,
     pub noindex: bool,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub http_redirect_port: Option<u16>,
 }
 
 impl ServerConfig {
+    /// Combines `[tls]` from the file with the flags, reads the reload interval from the
+    /// environment and checks that the pieces fit together.
+    fn apply_tls(
+        &mut self,
+        cert: Option<PathBuf>,
+        key: Option<PathBuf>,
+        redirect: Option<u16>,
+    ) -> anyhow::Result<()> {
+        if cert.is_some() != key.is_some() && self.tls.is_none() {
+            anyhow::bail!(
+                "--tls-cert and --tls-key go together (give both, or set [tls] in the file)"
+            );
+        }
+        if let (Some(cert_file), Some(key_file)) = (cert, key) {
+            let t = self.tls.take();
+            self.tls = Some(super::TlsConfig {
+                cert_file,
+                key_file,
+                http_redirect_port: t.as_ref().and_then(|t| t.http_redirect_port),
+                reload_check_secs: t.map_or(300, |t| t.reload_check_secs),
+            });
+        }
+        let Some(tls) = self.tls.as_mut() else {
+            if redirect.is_some() {
+                anyhow::bail!("--http-redirect-port needs TLS (--tls-cert and --tls-key)");
+            }
+            return Ok(());
+        };
+        if redirect.is_some() {
+            tls.http_redirect_port = redirect;
+        }
+        if let Ok(v) = std::env::var(super::tls::RELOAD_ENV) {
+            tls.reload_check_secs = v.trim().parse().map_err(|_| {
+                anyhow::anyhow!(
+                    "{} must be a whole number of seconds (got {v:?})",
+                    super::tls::RELOAD_ENV
+                )
+            })?;
+        }
+        if tls.reload_check_secs == 0 || tls.reload_check_secs > 86_400 {
+            anyhow::bail!("tls.reload_check_secs must be between 1 and 86400");
+        }
+        let https = self
+            .public_base_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("https://"));
+        if !https {
+            anyhow::bail!(
+                "TLS is on, so public_base_url must be the https address people use (for example \"https://git.example.org\"): it decides cookies, links in emails and HSTS"
+            );
+        }
+        if tls.http_redirect_port == Some(self.port) {
+            anyhow::bail!(
+                "http_redirect_port must differ from the main port {}",
+                self.port
+            );
+        }
+        Ok(())
+    }
+
     /// Default config file search paths.
     const SEARCH_PATHS: &'static [&'static str] = &["./server.toml", "/etc/girust/server.toml"];
 
@@ -213,6 +280,11 @@ impl ServerConfig {
         if overrides.noindex {
             config.noindex = true;
         }
+        config.apply_tls(
+            overrides.tls_cert,
+            overrides.tls_key,
+            overrides.http_redirect_port,
+        )?;
 
         // file values, then GIRUST_* environment variables on top, then validation
         config.limits = config.limits.resolve()?;
@@ -257,6 +329,7 @@ impl Default for ServerConfig {
             signup: super::SignupMode::Closed,
             email_verification: super::EmailVerification::Off,
             noindex: false,
+            tls: None,
             limits: super::Limits::default(),
         }
     }

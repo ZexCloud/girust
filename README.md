@@ -84,6 +84,12 @@ administrator creates accounts (the Admin page, `girust admin`, or the API). `si
 `/signup` with a username, an email and a password, and sign in with either the username or the email, like on a public
 forge. The email is not verified yet. Per-address and daily limits apply (`[limits]`, see `server.toml.example`).
 
+## Hosting it on the internet
+
+See [`docs/DEPLOY.md`](docs/DEPLOY.md): HTTPS either from girust itself (`[tls]` with certificate files that are
+reloaded when they change, optional port-80 redirect) or behind Caddy/nginx; the systemd unit, the mail and sign-up
+settings, connection limits, and a checklist before going public.
+
 ## Email
 
 Set `[smtp]` in `server.toml` (host, port, `tls = "starttls"`, username, `from`, and the password in

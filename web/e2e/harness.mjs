@@ -30,7 +30,7 @@ function freePort() {
   });
 }
 
-export async function startServer(extraArgs = [], { embedded = false, env = {} } = {}) {
+export async function startServer(extraArgs = [], { embedded = false, env = {}, tls = false } = {}) {
   if (!fs.existsSync(path.join(DIST, 'index.html'))) throw new Error('web/dist is not built: run `npm run build` first');
   if (!fs.existsSync(BIN)) throw new Error(`${BIN} not found: run \`cargo build --release\` first`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'girust-e2e-'));
@@ -38,7 +38,16 @@ export async function startServer(extraArgs = [], { embedded = false, env = {} }
   if (init.status !== 0) throw new Error(`admin init failed: ${init.stderr}`);
   const adminToken = fs.readFileSync(path.join(dir, '.admin_token'), 'utf8').trim();
   const port = await freePort();
-  const base = `http://127.0.0.1:${port}`;
+  // `tls`: the server speaks HTTPS with a throwaway self-signed certificate (needs the openssl tool)
+  const base = tls ? `https://localhost:${port}` : `http://127.0.0.1:${port}`;
+  if (tls) {
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // this process's own requests trust the throwaway certificate
+    const cert = path.join(dir, 'tls-cert.pem');
+    const key = path.join(dir, 'tls-key.pem');
+    const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-days', '2', '-keyout', key, '-out', cert]);
+    if (made.status !== 0) throw new Error(`openssl failed: ${made.stderr}`);
+    extraArgs = [...extraArgs, '--tls-cert', cert, '--tls-key', key, '--public-base-url', base];
+  }
   // `embedded`: no --web-dir, so the server answers from the copy compiled into the binary
   const webArgs = embedded ? [] : ['--web-dir', DIST];
   const proc = spawn(BIN, ['serve', '--data-dir', dir, '--host', '127.0.0.1', '--port', String(port), ...webArgs, ...extraArgs.map((a) => a.replaceAll('{PORT}', String(port)))], {
@@ -147,7 +156,7 @@ export async function launchBrowser() {
 
 /** A fresh browser context whose CSP violations and console errors are recorded. */
 export async function newPage(browser, server, baseURL = server.base) {
-  const context = await browser.newContext({ baseURL });
+  const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true });
   const page = await context.newPage();
   const problems = [];
   page.on('console', (m) => m.type() === 'error' && problems.push(`console: ${m.text()}`));

@@ -51,6 +51,13 @@ pub struct Limits {
     /// Accounts the whole server accepts per day through sign-up; 0 = no cap.
     /// (`GIRUST_SIGNUPS_PER_DAY`)
     pub signups_per_day: usize,
+    /// Longest wait for a request header, and for a TLS handshake, in seconds. A client that is
+    /// slower is disconnected (slow-loris protection; request bodies are not timed).
+    /// (`GIRUST_HEADER_READ_TIMEOUT_SECS`)
+    pub header_read_timeout_secs: u64,
+    /// Most connections the web listener keeps open at once; beyond it new ones wait.
+    /// (`GIRUST_MAX_CONNECTIONS`)
+    pub max_connections: usize,
     /// Number of database connections. Unset = one per core, between 2 and 8. (`GIRUST_DB_POOL_SIZE`)
     pub db_pool_size: Option<usize>,
 }
@@ -75,6 +82,8 @@ impl Default for Limits {
             audit_retention_days: 0,
             signups_per_hour_per_client: 5,
             signups_per_day: 500,
+            header_read_timeout_secs: 30,
+            max_connections: 10_000,
             db_pool_size: None,
         }
     }
@@ -142,6 +151,11 @@ impl Limits {
             self.signups_per_hour_per_client
         );
         set!("GIRUST_SIGNUPS_PER_DAY", self.signups_per_day);
+        set!(
+            "GIRUST_HEADER_READ_TIMEOUT_SECS",
+            self.header_read_timeout_secs
+        );
+        set!("GIRUST_MAX_CONNECTIONS", self.max_connections);
         if let Some(v) = get("GIRUST_DB_POOL_SIZE") {
             self.db_pool_size = Some(parse_var("GIRUST_DB_POOL_SIZE", &v)?);
         }
@@ -206,6 +220,13 @@ impl Limits {
             10_000,
         )?;
         within("signups_per_day", self.signups_per_day, 0, 1_000_000)?;
+        within(
+            "header_read_timeout_secs",
+            self.header_read_timeout_secs,
+            1,
+            600,
+        )?;
+        within("max_connections", self.max_connections, 1, 1_000_000)?;
         within(
             "ssh_connections_per_minute",
             self.ssh_connections_per_minute,
@@ -308,6 +329,8 @@ mod tests {
             "GIRUST_AUDIT_RETENTION_DAYS",
             "GIRUST_SIGNUPS_PER_HOUR_PER_CLIENT",
             "GIRUST_SIGNUPS_PER_DAY",
+            "GIRUST_HEADER_READ_TIMEOUT_SECS",
+            "GIRUST_MAX_CONNECTIONS",
             "GIRUST_DB_POOL_SIZE",
         ] {
             assert!(
@@ -375,6 +398,8 @@ mod tests {
             ("GIRUST_AUDIT_RETENTION_DAYS", "16"),
             ("GIRUST_SIGNUPS_PER_HOUR_PER_CLIENT", "17"),
             ("GIRUST_SIGNUPS_PER_DAY", "18"),
+            ("GIRUST_HEADER_READ_TIMEOUT_SECS", "19"),
+            ("GIRUST_MAX_CONNECTIONS", "20"),
             ("GIRUST_DB_POOL_SIZE", "10"),
         ]))
         .unwrap();
@@ -398,6 +423,8 @@ mod tests {
                 audit_retention_days: 16,
                 signups_per_hour_per_client: 17,
                 signups_per_day: 18,
+                header_read_timeout_secs: 19,
+                max_connections: 20,
                 db_pool_size: Some(10),
             }
         );

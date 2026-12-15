@@ -130,6 +130,19 @@ enum Commands {
         /// Ask search engines not to index this server (X-Robots-Tag and /robots.txt)
         #[arg(long)]
         noindex: bool,
+
+        /// Serve HTTPS from this PEM certificate chain (with --tls-key). Needs a https
+        /// public_base_url. Certificates are reloaded when the file changes or on SIGHUP.
+        #[arg(long)]
+        tls_cert: Option<String>,
+
+        /// The PEM private key for --tls-cert
+        #[arg(long)]
+        tls_key: Option<String>,
+
+        /// With TLS, also listen on this plain-HTTP port (usually 80) and redirect to https
+        #[arg(long)]
+        http_redirect_port: Option<u16>,
     },
 
     /// Authentication commands
@@ -444,6 +457,9 @@ fn main() -> anyhow::Result<()> {
             signup,
             email_verification,
             noindex,
+            tls_cert,
+            tls_key,
+            http_redirect_port,
         } => {
             let email_verification = email_verification
                 .map(|v| v.parse::<girust::config::EmailVerification>())
@@ -457,6 +473,9 @@ fn main() -> anyhow::Result<()> {
                 signup,
                 email_verification,
                 noindex,
+                tls_cert: tls_cert.map(Into::into),
+                tls_key: tls_key.map(Into::into),
+                http_redirect_port,
                 host,
                 port,
                 data_dir: data_dir.map(Into::into),
@@ -731,20 +750,46 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
         let _ = stop_tx.send(true);
     });
 
+    let limits = girust::server::listener::ListenerLimits {
+        header_read_timeout: std::time::Duration::from_secs(config.limits.header_read_timeout_secs),
+        max_connections: config.limits.max_connections,
+    };
+    // a certificate that cannot be read stops the server here, not at the first visitor
+    let tls = match &config.tls {
+        Some(t) => Some(girust::server::listener::TlsState::load(
+            girust::server::listener::TlsFiles {
+                cert: t.cert_file.clone(),
+                key: t.key_file.clone(),
+            },
+        )?),
+        None => None,
+    };
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let http = {
-        let mut stop = stop_rx.clone();
-        async move {
-            axum::serve(
-                listener,
-                // the peer address is needed for per-client rate limits
-                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .with_graceful_shutdown(async move {
-                let _ = stop.wait_for(|stopped| *stopped).await;
-            })
-            .await
-            .map_err(anyhow::Error::from)
+    match &tls {
+        Some(_) => info!("Serving HTTPS on {addr}"),
+        None => info!("Serving plain HTTP on {addr} (use [tls] or a reverse proxy for https)"),
+    }
+    if let (Some(t), Some(state)) = (&config.tls, &tls) {
+        tokio::spawn(Arc::clone(state).watch(
+            std::time::Duration::from_secs(t.reload_check_secs),
+            stop_rx.clone(),
+        ));
+    }
+    let http = girust::server::listener::serve(listener, app, tls, limits, stop_rx.clone());
+
+    // with TLS, an optional plain-HTTP port that only redirects to the https address
+    let redirect_stop = stop_rx.clone();
+    let redirect = async {
+        match config.tls.as_ref().and_then(|t| t.http_redirect_port) {
+            Some(port) => {
+                let target = config.public_base_url.clone().unwrap_or_default();
+                let l = tokio::net::TcpListener::bind((config.host.as_str(), port))
+                    .await
+                    .with_context(|| format!("cannot listen on port {port} for the redirect"))?;
+                info!("Redirecting http on port {port} to {target}");
+                girust::server::listener::serve_redirect(l, target, limits, redirect_stop).await
+            }
+            None => std::future::pending().await,
         }
     };
 
@@ -774,6 +819,7 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
 
     tokio::select! {
         r = http => r,
+        r = redirect => r,
         r = ssh => r,
         () = force => {
             tracing::warn!("Grace period over, exiting with requests still in flight");
