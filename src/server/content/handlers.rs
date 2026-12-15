@@ -1,10 +1,10 @@
-use std::io::Write;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::process::Command;
 
+use axum::body::Body;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -13,8 +13,6 @@ use axum::{
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use git2::{ObjectType, Oid};
 
 use crate::server::AppState;
@@ -35,6 +33,7 @@ use super::dto::{
     PathSearchParams, PathSearchResponse, PutBlobRequest, ReadmeParams, ReadmeResponse,
     RefResponse, SetDefaultBranchRequest, TreeEntryResponse, TreeParams, UpdateRefRequest,
 };
+use crate::server::guards::blocking;
 
 /// How many commits one file listing may walk to find each entry's last change.
 const LAST_COMMIT_WALK_LIMIT: usize = 3000;
@@ -264,6 +263,7 @@ pub async fn get_commit_diff(
     Path((id, sha)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (_repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
+    let _slot = state.guards.heavy_slot().await?;
 
     let oid = resolve_ref(&git_repo, &sha)?;
     let commit = get_commit(&git_repo, oid)?;
@@ -279,7 +279,7 @@ pub async fn get_commit_diff(
         (None, None)
     };
 
-    let (patch, stats) = build_diff(&git_repo, parent_tree.as_ref(), &head_tree)?;
+    let (patch, stats) = blocking(|| build_diff(&git_repo, parent_tree.as_ref(), &head_tree))?;
 
     Ok(Json(ApiResponse::success(DiffResponse {
         base_sha,
@@ -296,6 +296,7 @@ pub async fn compare_refs(
     Query(params): Query<CompareParams>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (_repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
+    let _slot = state.guards.heavy_slot().await?;
 
     let (base_ref, head_ref) = spec
         .split_once("...")
@@ -309,8 +310,11 @@ pub async fn compare_refs(
     let base_oid = resolve_ref(&git_repo, &base_ref)?;
     let head_oid = resolve_ref(&git_repo, &head_ref)?;
 
-    let merge_base_oid = find_merge_base(&git_repo, base_oid, head_oid)?;
-    let (ahead_by, behind_by) = count_ahead_behind(&git_repo, base_oid, head_oid)?;
+    let (merge_base_oid, (ahead_by, behind_by)) = blocking(|| {
+        let mb = find_merge_base(&git_repo, base_oid, head_oid)?;
+        let ab = count_ahead_behind(&git_repo, base_oid, head_oid)?;
+        Ok::<_, GitError>((mb, ab))
+    })?;
 
     let limit = params.limit.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE) as usize;
 
@@ -406,6 +410,12 @@ async fn get_tree_impl(
     params: TreeParams,
 ) -> Result<impl IntoResponse, ApiError> {
     let (_repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
+    // the history walk behind `last_commit` is the expensive part of a file listing
+    let _slot = if params.last_commit.unwrap_or(false) {
+        Some(state.guards.heavy_slot().await?)
+    } else {
+        None
+    };
 
     let depth = params
         .depth
@@ -429,8 +439,9 @@ async fn get_tree_impl(
     sort_tree_entries(&mut entries);
     if params.last_commit.unwrap_or(false) {
         let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
-        let mut found =
-            last_commits_for_entries(&git_repo, oid, path, &names, LAST_COMMIT_WALK_LIMIT);
+        let mut found = blocking(|| {
+            last_commits_for_entries(&git_repo, oid, path, &names, LAST_COMMIT_WALK_LIMIT)
+        });
         for e in &mut entries {
             e.last_commit = found.remove(&e.name);
         }
@@ -597,6 +608,7 @@ pub async fn get_blame(
     Path((id, ref_name, path)): Path<(String, String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (_repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
+    let _slot = state.guards.heavy_slot().await?;
 
     let path = path.trim_start_matches('/');
     if path.is_empty() {
@@ -605,12 +617,13 @@ pub async fn get_blame(
 
     let oid = resolve_ref(&git_repo, &ref_name)?;
 
-    let blame = git_repo
-        .blame_file(
+    let blame = blocking(|| {
+        git_repo.blame_file(
             std::path::Path::new(path),
             Some(git2::BlameOptions::new().newest_commit(oid)),
         )
-        .map_err(|_| GitError::PathNotFound(path.to_string()))?;
+    })
+    .map_err(|_| GitError::PathNotFound(path.to_string()))?;
 
     let commit = get_commit(&git_repo, oid)?;
     let tree = get_tree(&git_repo, &commit)?;
@@ -654,9 +667,9 @@ pub async fn get_archive(
     let oid = resolve_ref(&git_repo, &ref_name)?;
 
     let format = params.format.as_deref().unwrap_or("zip");
-    let (content_type, extension, git_format, use_gzip) = match format.to_lowercase().as_str() {
-        "zip" => ("application/zip", "zip", "zip", false),
-        "tar.gz" | "tgz" => ("application/gzip", "tar.gz", "tar", true),
+    let (content_type, extension, git_format) = match format.to_lowercase().as_str() {
+        "zip" => ("application/zip", "zip", "zip"),
+        "tar.gz" | "tgz" => ("application/gzip", "tar.gz", "tar.gz"),
         _ => return Err(ApiError::bad_request("Invalid archive format")),
     };
 
@@ -688,34 +701,27 @@ pub async fn get_archive(
         args.push(path.trim_start_matches('/').to_string());
     }
 
-    let output = tokio::time::timeout(
+    // The archive is streamed from `git archive` as it is made, never held in memory, and only a
+    // few are made at a time. The slot and the process live as long as the download; a client that
+    // goes away stops it (the process is killed when the body is dropped).
+    let slot = state.guards.archive_slot().await?;
+    let mut child = Command::new("git")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| ApiError::internal(format!("Failed to run git archive: {e}")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ApiError::internal("git archive has no output"))?;
+    let body = Body::from_stream(crate::server::guards::LimitedStream::new(
+        tokio_util::io::ReaderStream::with_capacity(stdout, 64 * 1024),
         ARCHIVE_TIMEOUT,
-        Command::new("git")
-            .args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output(),
-    )
-    .await
-    .map_err(|_| ApiError::internal("git archive timed out"))?
-    .map_err(|e| ApiError::internal(format!("Failed to run git archive: {e}")))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(ApiError::internal(format!("git archive failed: {stderr}")));
-    }
-
-    let body = if use_gzip {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder
-            .write_all(&output.stdout)
-            .map_err(|e| ApiError::internal(format!("Failed to gzip: {e}")))?;
-        encoder
-            .finish()
-            .map_err(|e| ApiError::internal(format!("Failed to finish gzip: {e}")))?
-    } else {
-        output.stdout
-    };
+        (slot, child),
+    ));
 
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -901,6 +907,7 @@ async fn load_repo_with_write_access(
     repo_id: &str,
     init_if_missing: bool,
 ) -> Result<(crate::types::Repo, git2::Repository), ApiError> {
+    state.guards.disk_ok()?;
     let repo = state
         .store
         .get_repo_by_id(repo_id)
@@ -1396,6 +1403,11 @@ pub async fn get_blob_enhanced(
 ) -> Result<Response, ApiError> {
     let (repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
     let owner = render_owner(&state, &repo, &params.render).await;
+    let _slot = if params.history.unwrap_or(false) {
+        Some(state.guards.heavy_slot().await?)
+    } else {
+        None
+    };
 
     let path = path.trim_start_matches('/');
     if path.is_empty() {
@@ -1442,7 +1454,7 @@ pub async fn get_blob_enhanced(
     let (history, history_cursor, history_has_more) = if params.history.unwrap_or(false) {
         let limit = params.limit.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE) as usize;
         let (commits, cursor, has_more) =
-            get_file_history(&git_repo, oid, path, limit, params.cursor.as_deref())?;
+            blocking(|| get_file_history(&git_repo, oid, path, limit, params.cursor.as_deref()))?;
         (Some(commits), cursor, Some(has_more))
     } else {
         (None, None, None)
@@ -1509,6 +1521,7 @@ pub async fn search_paths_handler(
     Query(params): Query<PathSearchParams>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (_repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
+    let _slot = state.guards.heavy_slot().await?;
 
     let ref_name = params.ref_name.as_deref().unwrap_or("");
     let oid = resolve_ref(&git_repo, ref_name)?;
@@ -1516,11 +1529,13 @@ pub async fn search_paths_handler(
     let tree = get_tree(&git_repo, &commit)?;
 
     let limit = params.limit.unwrap_or(100).min(1000) as usize;
-    let matches = if params.mode.as_deref() == Some("files") {
-        find_files(&git_repo, &tree, &params.q, limit)
-    } else {
-        search_paths(&git_repo, &tree, &params.q, limit)?
-    };
+    let matches = blocking(|| {
+        if params.mode.as_deref() == Some("files") {
+            Ok(find_files(&git_repo, &tree, &params.q, limit))
+        } else {
+            search_paths(&git_repo, &tree, &params.q, limit)
+        }
+    })?;
 
     Ok(Json(ApiResponse::success(PathSearchResponse { matches })))
 }

@@ -58,6 +58,27 @@ pub struct Limits {
     /// Most connections the web listener keeps open at once; beyond it new ones wait.
     /// (`GIRUST_MAX_CONNECTIONS`)
     pub max_connections: usize,
+    /// Requests per minute from one client address without credentials (a visitor, a scraper)
+    /// to `/api` and `/git`. LFS object transfers are not counted here. (`GIRUST_ANONYMOUS_REQUESTS_PER_MINUTE`)
+    pub anonymous_requests_per_minute: usize,
+    /// Requests per minute from one client address in total, with or without credentials.
+    /// (`GIRUST_REQUESTS_PER_MINUTE`)
+    pub requests_per_minute: usize,
+    /// Git fetches and pushes running at once; more wait a few seconds, then get 503.
+    /// 0 = twice the number of CPU cores, at least 4. (`GIRUST_MAX_CONCURRENT_GIT`)
+    pub max_concurrent_git: usize,
+    /// Archive downloads (ZIP / tar.gz) at once. (`GIRUST_MAX_CONCURRENT_ARCHIVES`)
+    pub max_concurrent_archives: usize,
+    /// Expensive history and diff computations at once. 0 = the number of CPU cores, at least 2.
+    /// (`GIRUST_MAX_CONCURRENT_HEAVY`)
+    pub max_concurrent_heavy: usize,
+    /// Pushes, uploads and new repositories are refused while less than this many MiB are free on
+    /// the data directory's disk, so a full disk cannot corrupt the database. 0 = no check.
+    /// (`GIRUST_MIN_FREE_DISK_MB`)
+    pub min_free_disk_mb: u64,
+    /// Longest an ordinary API call may take, request body included, in seconds. Git, uploads,
+    /// LFS and archives are exempt. (`GIRUST_API_CALL_TIMEOUT_SECS`)
+    pub api_call_timeout_secs: u64,
     /// Number of database connections. Unset = one per core, between 2 and 8. (`GIRUST_DB_POOL_SIZE`)
     pub db_pool_size: Option<usize>,
 }
@@ -84,6 +105,13 @@ impl Default for Limits {
             signups_per_day: 500,
             header_read_timeout_secs: 30,
             max_connections: 10_000,
+            anonymous_requests_per_minute: 600,
+            requests_per_minute: 3000,
+            max_concurrent_git: 0,
+            max_concurrent_archives: 4,
+            max_concurrent_heavy: 0,
+            min_free_disk_mb: 512,
+            api_call_timeout_secs: 120,
             db_pool_size: None,
         }
     }
@@ -156,6 +184,19 @@ impl Limits {
             self.header_read_timeout_secs
         );
         set!("GIRUST_MAX_CONNECTIONS", self.max_connections);
+        set!(
+            "GIRUST_ANONYMOUS_REQUESTS_PER_MINUTE",
+            self.anonymous_requests_per_minute
+        );
+        set!("GIRUST_REQUESTS_PER_MINUTE", self.requests_per_minute);
+        set!("GIRUST_MAX_CONCURRENT_GIT", self.max_concurrent_git);
+        set!(
+            "GIRUST_MAX_CONCURRENT_ARCHIVES",
+            self.max_concurrent_archives
+        );
+        set!("GIRUST_MAX_CONCURRENT_HEAVY", self.max_concurrent_heavy);
+        set!("GIRUST_MIN_FREE_DISK_MB", self.min_free_disk_mb);
+        set!("GIRUST_API_CALL_TIMEOUT_SECS", self.api_call_timeout_secs);
         if let Some(v) = get("GIRUST_DB_POOL_SIZE") {
             self.db_pool_size = Some(parse_var("GIRUST_DB_POOL_SIZE", &v)?);
         }
@@ -227,6 +268,28 @@ impl Limits {
             600,
         )?;
         within("max_connections", self.max_connections, 1, 1_000_000)?;
+        within(
+            "anonymous_requests_per_minute",
+            self.anonymous_requests_per_minute,
+            1,
+            10_000_000,
+        )?;
+        within(
+            "requests_per_minute",
+            self.requests_per_minute,
+            1,
+            10_000_000,
+        )?;
+        within("max_concurrent_git", self.max_concurrent_git, 0, 10_000)?;
+        within(
+            "max_concurrent_archives",
+            self.max_concurrent_archives,
+            1,
+            10_000,
+        )?;
+        within("max_concurrent_heavy", self.max_concurrent_heavy, 0, 10_000)?;
+        within("min_free_disk_mb", self.min_free_disk_mb, 0, 100_000_000)?;
+        within("api_call_timeout_secs", self.api_call_timeout_secs, 1, 3600)?;
         within(
             "ssh_connections_per_minute",
             self.ssh_connections_per_minute,
@@ -331,6 +394,13 @@ mod tests {
             "GIRUST_SIGNUPS_PER_DAY",
             "GIRUST_HEADER_READ_TIMEOUT_SECS",
             "GIRUST_MAX_CONNECTIONS",
+            "GIRUST_ANONYMOUS_REQUESTS_PER_MINUTE",
+            "GIRUST_REQUESTS_PER_MINUTE",
+            "GIRUST_MAX_CONCURRENT_GIT",
+            "GIRUST_MAX_CONCURRENT_ARCHIVES",
+            "GIRUST_MAX_CONCURRENT_HEAVY",
+            "GIRUST_MIN_FREE_DISK_MB",
+            "GIRUST_API_CALL_TIMEOUT_SECS",
             "GIRUST_DB_POOL_SIZE",
         ] {
             assert!(
@@ -400,6 +470,13 @@ mod tests {
             ("GIRUST_SIGNUPS_PER_DAY", "18"),
             ("GIRUST_HEADER_READ_TIMEOUT_SECS", "19"),
             ("GIRUST_MAX_CONNECTIONS", "20"),
+            ("GIRUST_ANONYMOUS_REQUESTS_PER_MINUTE", "21"),
+            ("GIRUST_REQUESTS_PER_MINUTE", "22"),
+            ("GIRUST_MAX_CONCURRENT_GIT", "23"),
+            ("GIRUST_MAX_CONCURRENT_ARCHIVES", "24"),
+            ("GIRUST_MAX_CONCURRENT_HEAVY", "25"),
+            ("GIRUST_MIN_FREE_DISK_MB", "26"),
+            ("GIRUST_API_CALL_TIMEOUT_SECS", "27"),
             ("GIRUST_DB_POOL_SIZE", "10"),
         ]))
         .unwrap();
@@ -425,6 +502,13 @@ mod tests {
                 signups_per_day: 18,
                 header_read_timeout_secs: 19,
                 max_connections: 20,
+                anonymous_requests_per_minute: 21,
+                requests_per_minute: 22,
+                max_concurrent_git: 23,
+                max_concurrent_archives: 24,
+                max_concurrent_heavy: 25,
+                min_free_disk_mb: 26,
+                api_call_timeout_secs: 27,
                 db_pool_size: Some(10),
             }
         );

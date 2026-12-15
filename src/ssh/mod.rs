@@ -627,6 +627,12 @@ async fn run_exec(
             .map_err(|e| internal("repo init", &e))?;
     }
 
+    if is_write {
+        state.guards.disk_ok().map_err(|e| e.message)?;
+    }
+    // one of the places for git transfers, held until this exchange ends
+    let _slot = state.guards.git_slot().await.map_err(|e| e.message)?;
+
     let limits = state.git_limits;
     let mut child = {
         let mut c = git_command(service, git_protocol.as_deref());

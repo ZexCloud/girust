@@ -163,6 +163,29 @@ impl LoginLimits {
     }
 }
 
+/// Limits on the number of requests one client address may make to the API and git.
+pub struct RequestLimits {
+    /// Requests without credentials (visitors, scrapers).
+    pub anonymous: RateLimiter,
+    /// All requests, with or without credentials.
+    pub total: RateLimiter,
+}
+
+impl RequestLimits {
+    #[must_use]
+    pub fn from_limits(limits: &crate::config::Limits) -> Self {
+        let minute = Duration::from_secs(60);
+        Self {
+            anonymous: RateLimiter::new(limits.anonymous_requests_per_minute, minute),
+            total: RateLimiter::new(limits.requests_per_minute, minute),
+        }
+    }
+
+    pub fn purge(&self, now: Instant) -> usize {
+        self.anonymous.purge(now) + self.total.purge(now)
+    }
+}
+
 /// Limits on creating accounts through sign-up.
 pub struct SignupLimits {
     /// Per client address, per hour. Every attempt counts, valid or not, so that the CPU spent on

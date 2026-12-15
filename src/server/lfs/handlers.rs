@@ -419,6 +419,10 @@ pub async fn download(
         return lfs_auth_error_response(e);
     }
 
+    if let Err(e) = state.guards.disk_ok() {
+        return lfs_error_response(StatusCode::INSUFFICIENT_STORAGE, &e.message);
+    }
+
     if !is_valid_oid(&params.oid) {
         return lfs_error_response(StatusCode::BAD_REQUEST, "Invalid OID format");
     }

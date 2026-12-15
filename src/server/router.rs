@@ -34,6 +34,10 @@ pub struct AppState {
     pub noindex: bool,
     /// Limits on account creation through sign-up.
     pub signup_limits: super::ratelimit::SignupLimits,
+    /// Per-client request limits for `/api` and `/git`.
+    pub request_limits: super::ratelimit::RequestLimits,
+    /// Caps on expensive concurrent work and the disk-space check.
+    pub guards: Arc<super::guards::Guards>,
     /// Largest Git LFS object accepted, in bytes, 0 = unlimited (derived from `limits`).
     pub lfs_max_object_bytes: u64,
     /// Reverse proxies whose `X-Forwarded-For` header is believed (empty = trust nobody).
@@ -97,6 +101,8 @@ impl AppState {
         self.lfs_max_object_bytes = limits.lfs_max_object_bytes;
         self.login_limits = super::ratelimit::LoginLimits::from_limits(&limits);
         self.signup_limits = super::ratelimit::SignupLimits::from_limits(&limits);
+        self.request_limits = super::ratelimit::RequestLimits::from_limits(&limits);
+        self.guards = Arc::new(super::guards::Guards::new(&limits, &self.data_dir));
         self.limits = limits;
         self
     }
@@ -127,6 +133,7 @@ impl AppState {
     #[must_use]
     pub fn new(store: Arc<dyn Store>, data_dir: PathBuf, public_base_url: Option<String>) -> Self {
         let limits = crate::config::Limits::default();
+        let guards = Arc::new(super::guards::Guards::new(&limits, &data_dir));
         Self {
             store,
             data_dir,
@@ -139,6 +146,8 @@ impl AppState {
             email_verification: crate::config::EmailVerification::Off,
             noindex: false,
             signup_limits: super::ratelimit::SignupLimits::from_limits(&limits),
+            request_limits: super::ratelimit::RequestLimits::from_limits(&limits),
+            guards,
             limits,
             trusted_proxies: Vec::new(),
             storage: Arc::default(),
@@ -206,6 +215,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .nest("/git", git_router())
         // anything else is the web app (or its "not built" page); API and git addresses never are
         .fallback(super::web::fallback)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            super::loadguard::limit_requests,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             super::web::security_headers,

@@ -20,9 +20,21 @@ const STALE_UPLOAD_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 pub async fn run_once(state: &Arc<AppState>) -> usize {
     // forget rate-limit entries whose window has passed (keeps the tables small)
     let now = std::time::Instant::now();
-    let dropped = state.login_limits.purge(now) + state.signup_limits.purge(now);
+    let dropped = state.login_limits.purge(now)
+        + state.signup_limits.purge(now)
+        + state.request_limits.purge(now);
     if dropped > 0 {
         tracing::debug!("maintenance: dropped {dropped} idle rate-limit entries");
+    }
+
+    // a nearly full disk is the kind of problem that is easy to fix early and hard to fix late
+    if let Some(free) = state.guards.free_now()
+        && free < 2 * 1024 * 1024 * 1024
+    {
+        tracing::warn!(
+            "only {} MiB are free on the data disk",
+            free / (1024 * 1024)
+        );
     }
 
     // partial LFS uploads left behind by a crash (finished or failed uploads clean up after themselves)

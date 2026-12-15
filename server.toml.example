@@ -82,4 +82,11 @@ signups_per_hour_per_client = 5       # GIRUST_SIGNUPS_PER_HOUR_PER_CLIENT: acco
 signups_per_day = 500                 # GIRUST_SIGNUPS_PER_DAY: accounts the whole server accepts per day through sign-up, 0 = no cap
 header_read_timeout_secs = 30         # GIRUST_HEADER_READ_TIMEOUT_SECS: slower clients are disconnected (also the TLS handshake limit)
 max_connections = 10000               # GIRUST_MAX_CONNECTIONS: web connections open at once
+anonymous_requests_per_minute = 600  # GIRUST_ANONYMOUS_REQUESTS_PER_MINUTE: per address, no credentials (visitors, scrapers), /api and /git
+requests_per_minute = 3000            # GIRUST_REQUESTS_PER_MINUTE: per address in total
+max_concurrent_git = 0                # GIRUST_MAX_CONCURRENT_GIT: fetches/pushes at once, 0 = twice the CPU cores (at least 4)
+max_concurrent_archives = 4           # GIRUST_MAX_CONCURRENT_ARCHIVES: ZIP / tar.gz downloads at once
+max_concurrent_heavy = 0              # GIRUST_MAX_CONCURRENT_HEAVY: history/diff/search computations at once, 0 = CPU cores
+min_free_disk_mb = 512                # GIRUST_MIN_FREE_DISK_MB: refuse pushes/uploads below this much free disk, 0 = no check
+api_call_timeout_secs = 120           # GIRUST_API_CALL_TIMEOUT_SECS: longest an ordinary API call may take, body included (git, uploads, LFS, archives exempt)
 # db_pool_size = 4                    # GIRUST_DB_POOL_SIZE: unset = one per core, between 2 and 8

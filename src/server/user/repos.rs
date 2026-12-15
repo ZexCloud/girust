@@ -117,6 +117,7 @@ pub async fn create_repo(
     let principal = &auth.principal;
     let store = state.store.as_ref();
 
+    state.guards.disk_ok()?;
     validate_repo_name(&req.name)?;
 
     let ns_id = resolve_namespace_id(store, principal, req.namespace.as_deref()).await?;

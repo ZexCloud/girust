@@ -260,6 +260,12 @@ pub async fn git_upload_pack(
         return resp;
     }
 
+    // one of the places for git transfers; given back when the transfer has ended
+    let slot = match state.guards.git_slot().await {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+
     match stream_git_service(
         &path,
         GitService::UploadPack,
@@ -267,7 +273,9 @@ pub async fn git_upload_pack(
         body,
         is_gzip(&headers),
         state.git_limits,
-        |_ok| async {},
+        move |_ok| async move {
+            drop(slot);
+        },
     ) {
         Ok(out) => build_git_response(out, GitService::UploadPack.content_type()),
         Err(e) => {
@@ -303,6 +311,15 @@ pub async fn git_receive_pack(
     if let Some(resp) = reject_if_declared_too_large(&state, &headers) {
         return resp;
     }
+
+    // a nearly full disk takes no new data, rather than risk the database
+    if let Err(e) = state.guards.disk_ok() {
+        return e.into_response();
+    }
+    let slot = match state.guards.git_slot().await {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
 
     // pushes to a namespace with a storage limit take turns; held until the size is recorded
     let push_guard = state
@@ -350,6 +367,7 @@ pub async fn git_receive_pack(
         state.git_limits,
         move |ok| async move {
             let _push_guard = push_guard;
+            let _slot = slot;
             if !ok {
                 return;
             }

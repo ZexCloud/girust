@@ -78,6 +78,10 @@ rust-embed = "8"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 ammonia = "4"
 
+[target.'cfg(unix)'.dependencies]
+# free disk space, through a safe interface
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 tempfile = "3"

@@ -763,6 +763,19 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
         let _ = stop_tx.send(true);
     });
 
+    // behind a reverse proxy every visitor looks like the proxy unless it is declared as trusted,
+    // and then the per-client limits would apply to everybody together
+    if config.tls.is_none()
+        && config.trusted_proxies.is_empty()
+        && config
+            .public_base_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("https://"))
+    {
+        tracing::warn!(
+            "public_base_url is https but TLS is not served here and no trusted_proxies are set: if a reverse proxy sits in front, set trusted_proxies (or every visitor shares one rate-limit allowance)"
+        );
+    }
     let limits = girust::server::listener::ListenerLimits {
         header_read_timeout: std::time::Duration::from_secs(config.limits.header_read_timeout_secs),
         max_connections: config.limits.max_connections,

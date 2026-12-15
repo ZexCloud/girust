@@ -1582,6 +1582,7 @@ dependencies = [
  "rusqlite",
  "russh",
  "rust-embed",
+ "rustix",
  "rustls",
  "serde",
  "serde-saphyr",
