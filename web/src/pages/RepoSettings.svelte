@@ -4,9 +4,10 @@
   import Page from '../components/Page.svelte';
   import RepoHeader from '../components/RepoHeader.svelte';
   import { ApiError, api } from '../lib/api';
+  import Avatar from '../components/Avatar.svelte';
   import { dateOnly } from '../lib/format';
   import { lookupRepo, repoUrl } from '../lib/repo';
-  import { navigate } from '../lib/router.svelte';
+  import { link, navigate } from '../lib/router.svelte';
   import { setTitle } from '../lib/title';
   import type { Lookup, Repo } from '../lib/types';
 
@@ -24,7 +25,23 @@
     read_only?: boolean;
   }
 
+  type Role = 'read' | 'write' | 'admin';
+  interface Collaborator {
+    username: string;
+    display_name: string;
+    role: Role;
+    added_at: string;
+  }
+  const ROLES: { value: Role; label: string; hint: string }[] = [
+    { value: 'read', label: 'Read', hint: 'can see and clone the repository' },
+    { value: 'write', label: 'Write', hint: 'can also push' },
+    { value: 'admin', label: 'Admin', hint: 'can also change settings and share it' },
+  ];
+
   let info = $state<Lookup | null>(null);
+  let collabs = $state<Collaborator[]>([]);
+  let collabName = $state('');
+  let collabRole = $state<Role>('read');
   let loading = $state(true);
   let err = $state('');
   let msg = $state('');
@@ -44,6 +61,49 @@
     e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401 ? e.message : fallback;
   const id = $derived(encodeURIComponent(info?.repo.id ?? ''));
 
+  async function loadCollabs() {
+    try {
+      collabs = (await api.request<Collaborator[]>('GET', `/repos/${id}/collaborators`)) ?? [];
+    } catch {
+      err = 'The collaborators could not be loaded.';
+    }
+  }
+
+  async function addCollab(e: SubmitEvent) {
+    e.preventDefault();
+    err = msg = '';
+    try {
+      await api.request('PUT', `/repos/${id}/collaborators/${encodeURIComponent(collabName.trim())}`, { role: collabRole });
+      msg = `${collabName.trim().toLowerCase()} can now use this repository.`;
+      collabName = '';
+      await loadCollabs();
+    } catch (x) {
+      err = fail(x, 'The collaborator could not be added.');
+    }
+  }
+
+  async function changeRole(c: Collaborator, role: Role) {
+    err = msg = '';
+    try {
+      await api.request('PUT', `/repos/${id}/collaborators/${encodeURIComponent(c.username)}`, { role });
+      msg = `${c.username} is now ${role === 'admin' ? 'an admin' : `allowed to ${role}`}.`;
+    } catch (x) {
+      err = fail(x, 'The role could not be changed.');
+    }
+    await loadCollabs();
+  }
+
+  async function removeCollab(c: Collaborator) {
+    err = msg = '';
+    try {
+      await api.request('DELETE', `/repos/${id}/collaborators/${encodeURIComponent(c.username)}`);
+      msg = `${c.username} no longer has access.`;
+      await loadCollabs();
+    } catch (x) {
+      err = fail(x, 'The collaborator could not be removed.');
+    }
+  }
+
   async function loadKeys() {
     try {
       keys = (await api.request<DeployKey[]>('GET', `/repos/${id}/keys`)) ?? [];
@@ -61,7 +121,7 @@
           newName = l.repo.name;
           description = l.repo.description ?? '';
           isPublic = l.repo.public;
-          await loadKeys();
+          await Promise.all([loadKeys(), loadCollabs()]);
         }
       })
       .catch(() => (err = 'The repository could not be loaded.'))
@@ -184,6 +244,39 @@
             {/if}
           </div>
         </div>
+
+        <h2>Collaborators</h2>
+        <p class="muted">People who can use this repository besides you. A private repository is visible only to you and them.</p>
+        <div class="box" data-testid="collaborators">
+          {#each collabs as c (c.username)}
+            <div class="box-row" data-testid="collaborator">
+              <Avatar name={c.username} size={28} />
+              <div class="collab-name">
+                <a href={`/${encodeURIComponent(c.username)}`} use:link>{c.username}</a>
+                {#if c.display_name}<span class="hint">{c.display_name}</span>{/if}
+              </div>
+              <select class="collab-role" aria-label={`Role of ${c.username}`} value={c.role} onchange={(e) => changeRole(c, (e.currentTarget as HTMLSelectElement).value as Role)}>
+                {#each ROLES as r (r.value)}<option value={r.value}>{r.label}</option>{/each}
+              </select>
+              <button class="btn small danger" type="button" onclick={() => removeCollab(c)} aria-label={`Remove ${c.username}`}>Remove</button>
+            </div>
+          {:else}
+            <p class="empty">Nobody else has access yet.</p>
+          {/each}
+        </div>
+        <form onsubmit={addCollab} aria-label="Add collaborator" class="inline-form u-margin-bottom-2rem">
+          <div class="field collab-grow">
+            <label for="co-name">Username</label>
+            <input id="co-name" type="text" bind:value={collabName} required autocapitalize="none" spellcheck="false" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="co-role">Role</label>
+            <select id="co-role" bind:value={collabRole}>
+              {#each ROLES as r (r.value)}<option value={r.value}>{r.label}: {r.hint}</option>{/each}
+            </select>
+          </div>
+          <div class="field"><button class="btn primary" type="submit">Add collaborator</button></div>
+        </form>
 
         <h2>Deploy keys</h2>
         <p class="muted">An SSH key that can reach only this repository, for servers and CI. Read-only unless you allow writing.</p>

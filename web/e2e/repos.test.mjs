@@ -481,3 +481,57 @@ describe('the file viewer', () => {
     await context.close();
   });
 });
+
+describe('sharing a repository', () => {
+  it('lets the owner add, change and remove collaborators, who then see (or lose) the repository', async () => {
+    const made = await api('POST', '/repos', { name: 'shared', public: false });
+    assert.equal(made.status, 201);
+    const rae = await newPage(browser, server);
+    await signedIn(rae);
+    await rae.page.goto('/rae/shared/settings');
+    const list = rae.page.getByTestId('collaborators');
+    await list.getByText('Nobody else has access yet.').waitFor();
+
+    // mistakes are explained
+    await rae.page.locator('#co-name').fill('nobody-here');
+    await rae.page.getByRole('button', { name: 'Add collaborator' }).click();
+    await rae.page.getByRole('alert').getByText(/No such user/).waitFor();
+    await rae.page.locator('#co-name').fill('rae');
+    await rae.page.getByRole('button', { name: 'Add collaborator' }).click();
+    await rae.page.getByRole('alert').getByText(/owns this repository already/).waitFor();
+
+    // zed is given read access
+    await rae.page.locator('#co-name').fill('Zed');
+    await rae.page.locator('#co-role').selectOption('read');
+    await rae.page.getByRole('button', { name: 'Add collaborator' }).click();
+    await rae.page.getByText('zed can now use this repository.').waitFor();
+    await list.getByTestId('collaborator').getByRole('link', { name: 'zed' }).waitFor();
+
+    // zed sees it on the dashboard and can open it, but has no settings
+    const zed = await newPage(browser, server);
+    await signedIn(zed, 'zed');
+    await zed.page.getByTestId('your-repos').getByRole('link', { name: 'rae/shared' }).click();
+    await zed.page.getByTestId('empty-repo').waitFor();
+    assert.equal(await zed.page.getByRole('link', { name: 'Settings' }).count(), 0, 'a reader has no settings tab');
+    await zed.page.goto('/rae/shared/settings');
+    await zed.page.getByText('You need admin access to this repository to change its settings.').waitFor();
+
+    // promoted to admin, zed gets the settings (and can share further); the role change is remembered
+    await rae.page.getByLabel('Role of zed').selectOption('admin');
+    await rae.page.getByText('zed is now an admin.').waitFor();
+    await rae.page.reload();
+    assert.equal(await rae.page.getByLabel('Role of zed').inputValue(), 'admin');
+    await zed.page.reload();
+    await zed.page.getByTestId('collaborators').waitFor();
+
+    // removed, zed loses it: the repository now looks like any missing one
+    await rae.page.getByRole('button', { name: 'Remove zed' }).click();
+    await rae.page.getByText('zed no longer has access.').waitFor();
+    await rae.page.getByText('Nobody else has access yet.').waitFor();
+    await zed.page.goto('/rae/shared');
+    await zed.page.getByTestId('not-found').waitFor();
+    await noCsp(rae.page);
+    await rae.context.close();
+    await zed.context.close();
+  });
+});

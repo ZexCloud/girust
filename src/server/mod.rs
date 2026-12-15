@@ -2,6 +2,7 @@ pub mod account_mail;
 pub mod accounts;
 mod admin;
 pub mod audit;
+pub mod collaborators;
 pub mod content;
 pub mod discovery;
 pub mod dto;

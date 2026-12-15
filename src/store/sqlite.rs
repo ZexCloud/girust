@@ -1418,6 +1418,26 @@ impl BlockingStore for SqliteStore {
             .map_err(Error::from)
     }
 
+    fn list_repo_grants_for_repo(&self, repo_id: &str) -> Result<Vec<RepoGrant>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT principal_id, repo_id, allow_bits, deny_bits, created_at, updated_at
+             FROM principal_repo_grants WHERE repo_id = ?1 ORDER BY created_at, principal_id",
+        )?;
+        let rows = stmt.query_map(params![repo_id], |row| {
+            Ok(RepoGrant {
+                principal_id: row.get(0)?,
+                repo_id: row.get(1)?,
+                allow_bits: Permission::from(row.get::<_, i64>(2)?),
+                deny_bits: Permission::from(row.get::<_, i64>(3)?),
+                created_at: parse_datetime(&row.get::<_, String>(4)?),
+                updated_at: parse_datetime(&row.get::<_, String>(5)?),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
     fn list_principal_repos_with_grants(
         &self,
         principal_id: &str,

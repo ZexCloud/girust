@@ -509,3 +509,8 @@ pre.code .tx:empty::after { content: ' '; }
 
 .banner { background: var(--warn-soft); border-bottom: 1px solid var(--warn); color: var(--fg); padding: 0.5rem 0; }
 .banner .row { gap: 0.6rem; }
+
+.collab-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.collab-name .hint { margin: 0; }
+.collab-role { width: auto; min-width: 7rem; }
+.collab-grow { flex: 1 1 12rem; }

@@ -90,6 +90,13 @@ See [`docs/DEPLOY.md`](docs/DEPLOY.md): HTTPS either from girust itself (`[tls]`
 reloaded when they change, optional port-80 redirect) or behind Caddy/nginx; the systemd unit, the mail and sign-up
 settings, connection limits, and a checklist before going public.
 
+## Backups and checks
+
+`girust admin backup --out FILE.tar.gz` (safe while the server runs), `girust admin restore --in FILE --data-dir DIR`
+(into a new directory; never overwrites) and `girust admin check [--git]`. See [`docs/DEPLOY.md`](docs/DEPLOY.md) for
+a daily timer, what a backup contains, and the limits that keep a public server up (request limits, caps on heavy
+work, a disk-space guard).
+
 ## Email
 
 Set `[smtp]` in `server.toml` (host, port, `tls = "starttls"`, username, `from`, and the password in

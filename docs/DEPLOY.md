@@ -159,27 +159,95 @@ account on the Admin page or with `girust admin`, and keep the bootstrap token s
 - [ ] Sign in; check the cookie names start with `__Host-` and are `Secure` (browser developer tools).
 - [ ] `signup` is what you want. `closed` is the safe default.
 - [ ] Mail works (`girust admin test-mail`), if you use confirmation or resets.
-- [ ] A **backup** of the data directory exists and you have tried restoring it (see below).
+- [ ] A **backup** exists (`girust admin backup`), a copy is **off this machine**, and you have tried a restore.
+- [ ] `girust admin check --data-dir …` is clean; `trusted_proxies` is set if you use a reverse proxy.
 - [ ] Only the ports you mean to expose are open (SSH git is off unless you set `ssh_port`).
 - [ ] You know how to read the log: `journalctl -u girust`.
 - [ ] If you host content that may be unlawful or unwelcome where you live or where your host is: that is
       your responsibility. girust has no moderation tooling yet (repository-level "report" or takedown
       features do not exist; you can disable an account or delete a repository from the Admin page / API).
 
-## 5. Backups and upgrades
+## 5. Backups, checks and upgrades
 
-* **Everything is in the data directory** (`--data-dir`): the SQLite database (`girust.db`, WAL files),
-  the bare git repositories under `repos/`, LFS objects, and the keys (`secret.key`, the SSH host key,
-  `.admin_token`). Stop the service (or use SQLite's online backup for the database) and copy the directory.
-  Keep `secret.key` with the database: it seals the two-factor secrets.
-* **Upgrading:** build or download the new binary, restart. The database is migrated forward
-  automatically and a copy (`girust.db.pre-migration-N.bak`) is taken first. Migrations only go forward:
-  keep the backup if you may want to go back.
+```sh
+# a consistent backup, safe while the server is running (one .tar.gz, readable by its owner only)
+girust admin backup --data-dir /var/lib/girust --out /backups/girust-$(date +%F).tar.gz
+
+# restore into a NEW (or empty) directory; it never overwrites an existing data directory
+girust admin restore --in /backups/girust-2026-12-15.tar.gz --data-dir /var/lib/girust-restored
+
+# look for trouble: database integrity, missing or damaged repository files, key file permissions
+girust admin check --data-dir /var/lib/girust          # add --git to run `git fsck` on every repository
+```
+
+* **What a backup contains:** a snapshot of the SQLite database (taken with `VACUUM INTO`, which is
+  consistent while the server writes), every repository, LFS objects (leave them out with `--no-lfs`), the key
+  that seals two-factor secrets (`secret.key`), the SSH host key and the bootstrap admin token. **The file contains
+  secrets** (password hashes, the sealing key, the admin token): keep it as private as the data directory.
+  A key that comes from `GIRUST_SECRET_KEY` instead of the file is not in the backup; keep it yourself.
+* **Consistency:** each repository is copied with its refs before its objects, so every ref in the backup
+  points at objects that are also in it. A push that lands during the backup may be missing from it. The
+  database snapshot and the repositories are taken a moment apart, so back up when it is quiet if you can.
+* **Restore is checked:** the archive's database must match its checksum and pass SQLite's integrity check, the
+  archive may only contain the expected names (no `..`, no absolute paths, no links), and a backup from a newer
+  girust is refused. Nothing is placed in the target until all of that passed.
+* **Try a restore before you need one:** restore into a scratch directory, start a second server on it
+  (`girust serve --data-dir … --port 8081`), sign in and clone something.
+* **Schedule it** (systemd timer, daily, keep the last 14):
+
+  ```ini
+  # /etc/systemd/system/girust-backup.service
+  [Service]
+  Type=oneshot
+  User=girust
+  ExecStart=/bin/sh -c 'girust admin backup --data-dir /var/lib/girust --out /var/backups/girust/girust-$(date +%%F).tar.gz && find /var/backups/girust -name "girust-*.tar.gz" -mtime +14 -delete'
+  # /etc/systemd/system/girust-backup.timer
+  [Timer]
+  OnCalendar=daily
+  Persistent=true
+  [Install]
+  WantedBy=timers.target
+  ```
+
+  Copy the backups **off the machine** too (another disk, another host); a backup next to the data does not
+  survive the disk.
+* **Upgrading:** build or download the new binary, restart. The database is migrated forward automatically and
+  a copy (`girust.db.pre-migration-N.bak`) is taken first. Migrations only go forward: keep a backup if you may
+  want to go back.
 * Repositories are ordinary bare git repositories: if girust is ever gone, `git clone` from the files works.
+
+## 5b. Staying up under load
+
+The server protects itself so that visitors and scrapers cannot take it down (all in `[limits]`, see
+`server.toml.example`):
+
+* **Per-client request limits** on `/api` and `/git`: `anonymous_requests_per_minute` (default 600, requests
+  without credentials) and `requests_per_minute` (default 3000, everything). Over the limit: `429` with
+  `Retry-After`. Git LFS object transfers only count against the total. **Behind a reverse proxy you must set
+  `trusted_proxies`**, or every visitor looks like the proxy and shares one allowance (the server warns at
+  start-up when it looks like this).
+* **Caps on expensive work:** `max_concurrent_git` (fetches and pushes), `max_concurrent_archives` (ZIP/tar.gz),
+  `max_concurrent_heavy` (history, diff, blame and search). A request that cannot get a place within 10 seconds
+  gets `503` with `Retry-After`. Archives are streamed, never built in memory, and stop when the client leaves.
+* **Slow clients:** `header_read_timeout_secs` (a request header or a TLS handshake that takes longer is
+  dropped), `api_call_timeout_secs` (an ordinary API call, body included, that takes longer gets `408`), and
+  `max_connections`.
+* **A nearly full disk:** below `min_free_disk_mb` (default 512) pushes, uploads and new repositories are refused
+  with `507` and a clear message, so the database is never left half-written; reading and signing in go on. The
+  hourly maintenance logs a warning when less than 2 GiB are free.
+
+## 5c. Sharing repositories
+
+On a repository's Settings page the owner (or any admin of that repository) can add collaborators by username
+with a role: **read** (see and clone), **write** (also push) or **admin** (also change settings and share it).
+Collaborators see the repository on their dashboard; a private repository stays invisible to everyone else (it
+looks exactly like a missing one). Anyone can leave a repository they were given through the API
+(`DELETE /api/v1/repos/{id}/collaborators/{their username}`).
 
 ## 6. What this does not protect against (yet)
 
 No web application firewall, no intrusion detection, no account-takeover alerts beyond the "password
-changed" email, no audit of non-admin actions, no automatic certificate issuance. The server has been
+changed" email, no audit of non-admin actions, no automatic certificate issuance, no per-user (as opposed to
+per-address) limits and no abuse reporting. The server has been
 tested hard (see `docs/ARCHITECTURE.md` for what was run) but has had **no independent security review**; treat
 a public instance accordingly: keep it updated, keep signup closed or confirmed, watch the log.

@@ -134,6 +134,8 @@ pub trait BlockingStore: Send + Sync {
     fn delete_repo_grant(&self, principal_id: &str, repo_id: &str) -> Result<bool>;
     fn get_repo_grant(&self, principal_id: &str, repo_id: &str) -> Result<Option<RepoGrant>>;
     fn list_principal_repo_grants(&self, principal_id: &str) -> Result<Vec<RepoGrant>>;
+    /// Every grant on one repository (who was given access to it), oldest first.
+    fn list_repo_grants_for_repo(&self, repo_id: &str) -> Result<Vec<RepoGrant>>;
     fn list_principal_repos_with_grants(
         &self,
         principal_id: &str,

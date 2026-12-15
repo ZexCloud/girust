@@ -118,6 +118,7 @@ pub trait Store: Send + Sync {
     async fn delete_repo_grant(&self, principal_id: &str, repo_id: &str) -> Result<bool>;
     async fn get_repo_grant(&self, principal_id: &str, repo_id: &str) -> Result<Option<RepoGrant>>;
     async fn list_principal_repo_grants(&self, principal_id: &str) -> Result<Vec<RepoGrant>>;
+    async fn list_repo_grants_for_repo(&self, repo_id: &str) -> Result<Vec<RepoGrant>>;
     async fn list_principal_repos_with_grants(
         &self,
         principal_id: &str,
@@ -448,6 +449,9 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn list_principal_repo_grants(&self, principal_id: &str) -> Result<Vec<RepoGrant>> {
         blocking(|| BlockingStore::list_principal_repo_grants(self, principal_id))
+    }
+    async fn list_repo_grants_for_repo(&self, repo_id: &str) -> Result<Vec<RepoGrant>> {
+        blocking(|| BlockingStore::list_repo_grants_for_repo(self, repo_id))
     }
     async fn list_principal_repos_with_grants(
         &self,
