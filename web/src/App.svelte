@@ -13,6 +13,8 @@
   import Repo from './pages/Repo.svelte';
   import RepoSettings from './pages/RepoSettings.svelte';
   import Settings from './pages/Settings.svelte';
+  import Signup from './pages/Signup.svelte';
+  import { instance, loadInstance } from './lib/instance.svelte';
   import { navigate, router } from './lib/router.svelte';
   import { NEEDS_LOGIN, matchRoute, safeNext } from './lib/routes';
   import { loadSession, session } from './lib/session.svelte';
@@ -21,6 +23,7 @@
   const p = (k: string) => route.params[k] ?? '';
 
   loadSession();
+  loadInstance();
 
   // Public pages (home, explore, profiles, repositories) need no account; settings, admin and
   // "new repository" send a signed-out visitor to sign in and bring them back afterwards.
@@ -28,6 +31,8 @@
     if (!session.ready) return;
     if (!session.user && NEEDS_LOGIN.has(route.name)) {
       navigate(`/login?next=${encodeURIComponent(router.path + router.search)}`, true);
+    } else if (session.user && route.name === 'signup') {
+      navigate('/', true); // already has an account
     } else if (session.user && route.name === 'login') {
       // signed in (just now, or already): go where they were headed, if that is inside the app
       navigate(safeNext(new URLSearchParams(router.search).get('next')), true);
@@ -39,6 +44,8 @@
   <p class="loading">Loading…</p>
 {:else if route.name === 'login'}
   <main><div class="container"><Login /></div></main>
+{:else if route.name === 'signup' && !session.user}
+  <main><div class="container"><Signup /></div></main>
 {:else if NEEDS_LOGIN.has(route.name) && !session.user}
   <p class="loading">Loading…</p>
 {:else}

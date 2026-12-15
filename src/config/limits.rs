@@ -45,6 +45,12 @@ pub struct Limits {
     /// Admin audit log entries older than this many days are deleted by the hourly maintenance.
     /// 0 keeps them forever. (`GIRUST_AUDIT_RETENTION_DAYS`)
     pub audit_retention_days: i64,
+    /// Accounts one client address may create per hour when sign-up is open.
+    /// (`GIRUST_SIGNUPS_PER_HOUR_PER_CLIENT`)
+    pub signups_per_hour_per_client: usize,
+    /// Accounts the whole server accepts per day through sign-up; 0 = no cap.
+    /// (`GIRUST_SIGNUPS_PER_DAY`)
+    pub signups_per_day: usize,
     /// Number of database connections. Unset = one per core, between 2 and 8. (`GIRUST_DB_POOL_SIZE`)
     pub db_pool_size: Option<usize>,
 }
@@ -67,6 +73,8 @@ impl Default for Limits {
             ssh_auth_timeout_secs: 60,
             token_unlock_minutes: 720,
             audit_retention_days: 0,
+            signups_per_hour_per_client: 5,
+            signups_per_day: 500,
             db_pool_size: None,
         }
     }
@@ -129,6 +137,11 @@ impl Limits {
         set!("GIRUST_SSH_AUTH_TIMEOUT_SECS", self.ssh_auth_timeout_secs);
         set!("GIRUST_TOKEN_UNLOCK_MINUTES", self.token_unlock_minutes);
         set!("GIRUST_AUDIT_RETENTION_DAYS", self.audit_retention_days);
+        set!(
+            "GIRUST_SIGNUPS_PER_HOUR_PER_CLIENT",
+            self.signups_per_hour_per_client
+        );
+        set!("GIRUST_SIGNUPS_PER_DAY", self.signups_per_day);
         if let Some(v) = get("GIRUST_DB_POOL_SIZE") {
             self.db_pool_size = Some(parse_var("GIRUST_DB_POOL_SIZE", &v)?);
         }
@@ -186,6 +199,13 @@ impl Limits {
             7 * 24 * 60,
         )?;
         within("audit_retention_days", self.audit_retention_days, 0, 36_500)?;
+        within(
+            "signups_per_hour_per_client",
+            self.signups_per_hour_per_client,
+            1,
+            10_000,
+        )?;
+        within("signups_per_day", self.signups_per_day, 0, 1_000_000)?;
         within(
             "ssh_connections_per_minute",
             self.ssh_connections_per_minute,
@@ -286,6 +306,8 @@ mod tests {
             "GIRUST_SSH_AUTH_TIMEOUT_SECS",
             "GIRUST_TOKEN_UNLOCK_MINUTES",
             "GIRUST_AUDIT_RETENTION_DAYS",
+            "GIRUST_SIGNUPS_PER_HOUR_PER_CLIENT",
+            "GIRUST_SIGNUPS_PER_DAY",
             "GIRUST_DB_POOL_SIZE",
         ] {
             assert!(
@@ -351,6 +373,8 @@ mod tests {
             ("GIRUST_SSH_AUTH_TIMEOUT_SECS", "14"),
             ("GIRUST_TOKEN_UNLOCK_MINUTES", "15"),
             ("GIRUST_AUDIT_RETENTION_DAYS", "16"),
+            ("GIRUST_SIGNUPS_PER_HOUR_PER_CLIENT", "17"),
+            ("GIRUST_SIGNUPS_PER_DAY", "18"),
             ("GIRUST_DB_POOL_SIZE", "10"),
         ]))
         .unwrap();
@@ -372,6 +396,8 @@ mod tests {
                 ssh_auth_timeout_secs: 14,
                 token_unlock_minutes: 15,
                 audit_retention_days: 16,
+                signups_per_hour_per_client: 17,
+                signups_per_day: 18,
                 db_pool_size: Some(10),
             }
         );

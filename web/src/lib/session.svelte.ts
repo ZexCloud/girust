@@ -44,3 +44,16 @@ export async function signInWithPasskey(): Promise<void> {
   });
   session.user = res.user;
 }
+
+export interface SignUpData {
+  username: string;
+  email: string;
+  password: string;
+  display_name?: string;
+}
+
+/** Makes an account and signs the browser in (the server sets the session cookies). */
+export async function signUp(data: SignUpData): Promise<void> {
+  const res = await api.request<{ user: User }>('POST', '/web/register', data);
+  session.user = res.user;
+}

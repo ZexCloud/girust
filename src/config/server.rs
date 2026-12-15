@@ -54,6 +54,10 @@ pub struct ServerConfig {
     /// `mail_outbox_dir`.
     #[serde(default)]
     pub smtp: Option<super::SmtpConfig>,
+    /// Who may create an account: `"closed"` (administrators only, the default) or `"open"`
+    /// (anyone, with a username, email and password). Overridden by `GIRUST_SIGNUP`.
+    #[serde(default)]
+    pub signup: super::SignupMode,
     /// Tunable limits (`[limits]` table). See [`super::Limits`].
     #[serde(default)]
     pub limits: super::Limits,
@@ -71,6 +75,7 @@ pub struct ServerConfigOverrides {
     pub trusted_proxies: Vec<String>,
     pub mail_outbox_dir: Option<PathBuf>,
     pub web_dir: Option<PathBuf>,
+    pub signup: Option<super::SignupMode>,
 }
 
 impl ServerConfig {
@@ -178,6 +183,14 @@ impl ServerConfig {
         if !overrides.trusted_proxies.is_empty() {
             config.trusted_proxies = overrides.trusted_proxies;
         }
+        // flag > environment > file
+        if let Some(mode) = overrides.signup {
+            config.signup = mode;
+        } else if let Ok(v) = std::env::var(super::signup::SIGNUP_ENV) {
+            config.signup = v
+                .parse()
+                .map_err(|e: String| anyhow::anyhow!("{}: {e}", super::signup::SIGNUP_ENV))?;
+        }
 
         // file values, then GIRUST_* environment variables on top, then validation
         config.limits = config.limits.resolve()?;
@@ -210,6 +223,7 @@ impl Default for ServerConfig {
             smtp: None,
             web_dir: None,
             webauthn_rp_id: None,
+            signup: super::SignupMode::Closed,
             limits: super::Limits::default(),
         }
     }

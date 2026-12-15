@@ -4,6 +4,7 @@
   import Dropdown from './Dropdown.svelte';
   import Icon from './Icon.svelte';
   import { link, navigate, router } from '../lib/router.svelte';
+  import { instance } from '../lib/instance.svelte';
   import { session, signOut } from '../lib/session.svelte';
   import { applyTheme, nextTheme, setTheme, storedTheme } from '../lib/theme';
 
@@ -96,7 +97,8 @@
         </Dropdown>
       {:else}
         <button class="hdr-btn" type="button" onclick={toggleTheme} aria-label="Switch between light and dark theme"><Icon name={dark ? 'sun' : 'moon'} /></button>
-        <a class="hdr-btn outline" href="/login" use:link>Sign in</a>
+        <a class="hdr-btn" href="/login" use:link>Sign in</a>
+        {#if instance.signupOpen}<a class="hdr-btn outline" href="/signup" use:link>Sign up</a>{/if}
       {/if}
     </div>
   </div>

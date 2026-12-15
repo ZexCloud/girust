@@ -5,6 +5,7 @@
   import { dateTime } from '../lib/format';
   import Alert from '../components/Alert.svelte';
   import { ApiError, api } from '../lib/api';
+  import { instance } from '../lib/instance.svelte';
   import { session } from '../lib/session.svelte';
   import type { AdminUser, AuditEntry } from '../lib/types';
   import { setTitle } from '../lib/title';
@@ -93,6 +94,11 @@
   {:else}
     {#if err}<Alert message={err} />{/if}
     {#if msg}<Alert kind="info" message={msg} />{/if}
+    <p class="muted" data-testid="signup-mode">
+      <Icon name={instance.signupOpen ? 'globe' : 'lock'} />
+      Sign-up is <strong>{instance.signupOpen ? 'open: anyone can create an account' : 'closed: only administrators create accounts'}</strong>.
+      <span class="hint">It is set in <code>server.toml</code> (<code>signup</code>), <code>GIRUST_SIGNUP</code> or <code>--signup</code>.</span>
+    </p>
 
     <div class="layout-side">
       <div class="u-min-width-0">

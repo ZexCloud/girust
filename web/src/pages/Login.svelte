@@ -2,6 +2,8 @@
   import Alert from '../components/Alert.svelte';
   import { ApiError } from '../lib/api';
   import { passkeysSupported } from '../lib/passkey';
+  import { instance } from '../lib/instance.svelte';
+  import { link } from '../lib/router.svelte';
   import { signIn, signInWithPasskey } from '../lib/session.svelte';
   import { setTitle } from '../lib/title';
 
@@ -83,5 +85,8 @@
   {#if !needCode && passkeysSupported()}
     <hr />
     <button class="btn u-width-100" type="button" onclick={usePasskey} disabled={busy}>Sign in with a passkey</button>
+  {/if}
+  {#if instance.signupOpen && !needCode}
+    <p class="center signup-foot">New here? <a href="/signup" use:link>Create an account</a></p>
   {/if}
 </section>

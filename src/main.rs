@@ -115,6 +115,11 @@ enum Commands {
         /// reset need it; there is no SMTP delivery yet)
         #[arg(long)]
         mail_outbox_dir: Option<String>,
+
+        /// Who may create an account: "closed" (administrators only, the default) or "open"
+        /// (anyone can register with a username, email and password)
+        #[arg(long)]
+        signup: Option<String>,
     },
 
     /// Authentication commands
@@ -426,8 +431,14 @@ fn main() -> anyhow::Result<()> {
             trusted_proxies,
             mail_outbox_dir,
             web_dir,
+            signup,
         } => {
+            let signup = signup
+                .map(|v| v.parse::<girust::config::SignupMode>())
+                .transpose()
+                .map_err(|e| anyhow::anyhow!("--signup: {e}"))?;
             let overrides = ServerConfigOverrides {
+                signup,
                 host,
                 port,
                 data_dir: data_dir.map(Into::into),
@@ -622,7 +633,16 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
         config.public_base_url.clone(),
     )
     .with_limits(config.limits.clone())
+    .with_signup(config.signup.is_open())
     .with_trusted_proxies(config.trusted_proxy_nets()?);
+    info!(
+        "Sign-up is {}",
+        if config.signup.is_open() {
+            "OPEN: anyone can register"
+        } else {
+            "closed: administrators create accounts"
+        }
+    );
     {
         use girust::auth::secretbox::{KEY_ENV, KeySource, SecretBox};
         let env_key = std::env::var(KEY_ENV).ok();

@@ -77,6 +77,13 @@ cd .. && cargo build --release       # embeds it (rebuild after changing the app
   needs `npx playwright-core install chromium` once). `BROWSER=firefox npm run e2e` runs the same suite in Firefox
   (`npx playwright-core install firefox` once); the passkey test is Chromium-only (Playwright has no virtual authenticator for Firefox).
 
+## Who can create an account
+
+`signup = "closed"` (the default, in `server.toml`; or `GIRUST_SIGNUP`, or `girust serve --signup closed`): only an
+administrator creates accounts (the Admin page, `girust admin`, or the API). `signup = "open"`: anyone can register at
+`/signup` with a username, an email and a password, and sign in with either the username or the email, like on a public
+forge. The email is not verified yet. Per-address and daily limits apply (`[limits]`, see `server.toml.example`).
+
 ## Cargo features
 
 `sqlite` (default) enables the SQLite storage backend; `cli` (default) builds the command-line tool and implies `sqlite`. The library

@@ -26,6 +26,10 @@ pub struct AppState {
     pub session_ttl: jiff::SignedDuration,
     /// Rate limits for password logins (per client address).
     pub login_limits: super::ratelimit::LoginLimits,
+    /// Whether anyone may create an account (`signup = "open"`).
+    pub signup_open: bool,
+    /// Limits on account creation through sign-up.
+    pub signup_limits: super::ratelimit::SignupLimits,
     /// Largest Git LFS object accepted, in bytes, 0 = unlimited (derived from `limits`).
     pub lfs_max_object_bytes: u64,
     /// Reverse proxies whose `X-Forwarded-For` header is believed (empty = trust nobody).
@@ -88,7 +92,15 @@ impl AppState {
         self.session_ttl = crate::time::days(limits.session_days);
         self.lfs_max_object_bytes = limits.lfs_max_object_bytes;
         self.login_limits = super::ratelimit::LoginLimits::from_limits(&limits);
+        self.signup_limits = super::ratelimit::SignupLimits::from_limits(&limits);
         self.limits = limits;
+        self
+    }
+
+    /// Opens (or closes) sign-up.
+    #[must_use]
+    pub fn with_signup(mut self, open: bool) -> Self {
+        self.signup_open = open;
         self
     }
 
@@ -105,6 +117,8 @@ impl AppState {
             session_ttl: crate::time::days(limits.session_days),
             lfs_max_object_bytes: limits.lfs_max_object_bytes,
             login_limits: super::ratelimit::LoginLimits::from_limits(&limits),
+            signup_open: false,
+            signup_limits: super::ratelimit::SignupLimits::from_limits(&limits),
             limits,
             trusted_proxies: Vec::new(),
             storage: Arc::default(),
@@ -160,6 +174,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/api/v1",
             super::accounts::public_router()
                 .merge(super::discovery::router())
+                .merge(super::signup::router())
                 .merge(super::ssh_keys::router())
                 .merge(super::user_tokens::router())
                 .merge(super::account_mail::router())

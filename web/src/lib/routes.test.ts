@@ -14,6 +14,9 @@ describe('matchRoute', () => {
     expect(matchRoute('/alice').name).toBe('profile');
     expect(matchRoute('/alice/').params.owner).toBe('alice');
     expect(matchRoute('/explore').name).toBe('explore');
+    expect(matchRoute('/signup').name).toBe('signup');
+    expect(matchRoute('/signup/').name).toBe('signup');
+    expect(matchRoute('/signup/x').name).toBe('not-found');
     expect(matchRoute('/new').name).toBe('new');
     expect(matchRoute('/settings').params.tab).toBeUndefined();
     expect(matchRoute('/settings/tokens').params.tab).toBe('tokens');

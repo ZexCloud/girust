@@ -501,3 +501,8 @@ pre.code .tx:empty::after { content: ' '; }
 .hdr-search input:focus ~ kbd { display: none; }
 @media (pointer: coarse), (max-width: 40rem) { .hdr-search kbd { display: none; } }
 .finder-note { padding: 1rem; }
+.center { text-align: center; }
+.mb-1 { margin-bottom: 1rem; }
+.w-full { width: 100%; }
+.signin-title { font-size: 1.4rem; }
+.signup-foot { margin: 1rem 0 0; }

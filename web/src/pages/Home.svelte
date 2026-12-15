@@ -4,6 +4,7 @@
   import Page from '../components/Page.svelte';
   import RepoRow from '../components/RepoRow.svelte';
   import { api } from '../lib/api';
+  import { instance } from '../lib/instance.svelte';
   import { link } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
   import type { ExploreItem, Namespace, Repo } from '../lib/types';
@@ -58,10 +59,15 @@
       <h1>Your code, on your own server.</h1>
       <p>girust is a self-hosted Git forge written in Rust. Browse public repositories below, or sign in to see your own.</p>
       <div class="row u-justify-content-center">
-        <a class="btn primary" href="/login" use:link>Sign in</a>
+        {#if instance.signupOpen}
+          <a class="btn primary" href="/signup" use:link>Create an account</a>
+          <a class="btn" href="/login" use:link>Sign in</a>
+        {:else}
+          <a class="btn primary" href="/login" use:link>Sign in</a>
+        {/if}
         <a class="btn" href="/explore" use:link><Icon name="compass" /> Explore repositories</a>
       </div>
-      <p class="hint u-margin-top-1rem">Accounts are created by this server's administrator.</p>
+      {#if !instance.signupOpen}<p class="hint">Accounts are created by this server's administrator.</p>{/if}
     </section>
     {#if error}<Alert message={error} />{/if}
     <div class="box" data-testid="discover">

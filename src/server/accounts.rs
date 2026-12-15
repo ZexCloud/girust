@@ -527,21 +527,43 @@ pub async fn admin_create_user(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateUserRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    validate_namespace_name(&req.username).map_err(ApiError::bad_request)?;
-    let email = req.email.trim().to_string();
-    validate_email(&email).map_err(ApiError::bad_request)?;
-    let display_name = req.display_name.trim().to_string();
-    validate_display_name(&display_name).map_err(ApiError::bad_request)?;
-    validate_password_policy(&req.password).map_err(ApiError::bad_request)?;
+    let user = create_user_core(
+        &state,
+        req.username,
+        &req.email,
+        &req.display_name,
+        req.password,
+        req.is_admin,
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(ApiResponse::success(user))))
+}
 
-    let password_hash = hash_password_async(req.password)
+/// Validates and creates an account (namespace, principal and user in one transaction). Used by the
+/// administrator's create-user call and by sign-up, so both follow the very same rules.
+pub(crate) async fn create_user_core(
+    state: &Arc<AppState>,
+    username: String,
+    email: &str,
+    display_name: &str,
+    password: String,
+    is_admin: bool,
+) -> Result<User, ApiError> {
+    validate_namespace_name(&username).map_err(ApiError::bad_request)?;
+    let email = email.trim().to_string();
+    validate_email(&email).map_err(ApiError::bad_request)?;
+    let display_name = display_name.trim().to_string();
+    validate_display_name(&display_name).map_err(ApiError::bad_request)?;
+    validate_password_policy(&password).map_err(ApiError::bad_request)?;
+
+    let password_hash = hash_password_async(password)
         .await
         .map_err(store_err("Failed to hash password"))?;
 
     let now = Timestamp::now();
     let ns = Namespace {
         id: Uuid::new_v4().to_string(),
-        name: req.username.clone(),
+        name: username.clone(),
         created_at: now,
         repo_limit: None,
         storage_limit_bytes: None,
@@ -556,12 +578,12 @@ pub async fn admin_create_user(
     let user = User {
         id: Uuid::new_v4().to_string(),
         principal_id: principal.id.clone(),
-        username: req.username,
+        username,
         email,
         display_name,
         password_hash: Some(password_hash),
         is_active: true,
-        is_admin: req.is_admin,
+        is_admin,
         email_verified: false,
         failed_login_count: 0,
         locked_until: None,
@@ -581,8 +603,7 @@ pub async fn admin_create_user(
         }
         Err(e) => return Err(store_err("Failed to create user")(e)),
     }
-
-    Ok((StatusCode::CREATED, Json(ApiResponse::success(user))))
+    Ok(user)
 }
 
 #[derive(Deserialize)]

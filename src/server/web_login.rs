@@ -49,7 +49,7 @@ fn with_cookies(mut resp: Response, cookies: &[String]) -> Response {
 }
 
 /// The response to a successful web sign-in: cookies set, the user in the body, **no token**.
-fn session_response(state: &AppState, login: LoginResponse) -> Response {
+pub(crate) fn session_response(state: &AppState, login: LoginResponse) -> Response {
     let secure = web_session::is_secure(state);
     let max_age = login
         .expires_at

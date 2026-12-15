@@ -30,7 +30,7 @@ function freePort() {
   });
 }
 
-export async function startServer(extraArgs = [], { embedded = false } = {}) {
+export async function startServer(extraArgs = [], { embedded = false, env = {} } = {}) {
   if (!fs.existsSync(path.join(DIST, 'index.html'))) throw new Error('web/dist is not built: run `npm run build` first');
   if (!fs.existsSync(BIN)) throw new Error(`${BIN} not found: run \`cargo build --release\` first`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'girust-e2e-'));
@@ -43,6 +43,7 @@ export async function startServer(extraArgs = [], { embedded = false } = {}) {
   const webArgs = embedded ? [] : ['--web-dir', DIST];
   const proc = spawn(BIN, ['serve', '--data-dir', dir, '--host', '127.0.0.1', '--port', String(port), ...webArgs, ...extraArgs.map((a) => a.replaceAll('{PORT}', String(port)))], {
     stdio: 'ignore',
+    env: { ...process.env, ...env },
   });
   for (let i = 0; i < 100; i++) {
     try {

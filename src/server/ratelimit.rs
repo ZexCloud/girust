@@ -163,6 +163,33 @@ impl LoginLimits {
     }
 }
 
+/// Limits on creating accounts through sign-up.
+pub struct SignupLimits {
+    /// Per client address, per hour. Every attempt counts, valid or not, so that the CPU spent on
+    /// password hashing and the database writes stay bounded.
+    pub per_client: RateLimiter,
+    /// The whole server, per day (`None`: no cap).
+    pub per_day: Option<RateLimiter>,
+}
+
+impl SignupLimits {
+    #[must_use]
+    pub fn from_limits(limits: &crate::config::Limits) -> Self {
+        Self {
+            per_client: RateLimiter::new(
+                limits.signups_per_hour_per_client,
+                Duration::from_secs(3600),
+            ),
+            per_day: (limits.signups_per_day > 0)
+                .then(|| RateLimiter::new(limits.signups_per_day, Duration::from_secs(24 * 3600))),
+        }
+    }
+
+    pub fn purge(&self, now: Instant) -> usize {
+        self.per_client.purge(now) + self.per_day.as_ref().map_or(0, |d| d.purge(now))
+    }
+}
+
 /// Determines the client address.
 ///
 /// The socket peer is the client unless it is a trusted proxy. For a trusted peer the
