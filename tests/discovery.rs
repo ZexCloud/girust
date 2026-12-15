@@ -220,11 +220,24 @@ async fn explore_lists_public_repositories_only_searches_and_pages() {
         ],
         "newest activity first, no private ones: {b}"
     );
-    // signed in or not, the same list: it is the public one
-    assert_eq!(
-        get(&e, Some(&alice), "/api/v1/explore/repos").await.1["data"],
-        b["data"]
-    );
+    // signed in or not, the same list: it is the public one (compared by what is listed and in
+    // what order; fields such as the size are updated in the background after a push)
+    let names = |v: &Value| -> Vec<String> {
+        v["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                format!(
+                    "{}/{}",
+                    r["owner"].as_str().unwrap(),
+                    r["name"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    let signed_in = get(&e, Some(&alice), "/api/v1/explore/repos").await.1;
+    assert_eq!(names(&signed_in), names(&b));
 
     // search by name, description and owner; never finds the private one
     for (q, want) in [
