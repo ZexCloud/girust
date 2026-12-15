@@ -51,6 +51,7 @@ async-compression = { version = "0.4", features = ["tokio", "gzip"] }
 bytes = "1"
 git2 = "0.21"
 flate2 = "1"
+tar = { version = "0.4", default-features = false }
 urlencoding = "2"
 sha2 = "0.10"
 hmac = "0.13"

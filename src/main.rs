@@ -439,6 +439,19 @@ fn main() -> anyhow::Result<()> {
             AdminCommands::TestMail { to, config } => {
                 run_test_mail(config, to)?;
             }
+            AdminCommands::Backup {
+                data_dir,
+                out,
+                no_lfs,
+            } => {
+                girust::cli::run_backup(data_dir, out, no_lfs)?;
+            }
+            AdminCommands::Restore { input, data_dir } => {
+                girust::cli::run_restore(input, data_dir)?;
+            }
+            AdminCommands::Check { data_dir, git } => {
+                girust::cli::run_check(data_dir, git)?;
+            }
             AdminCommands::Info { data_dir, json } => {
                 run_info(data_dir, json)?;
             }

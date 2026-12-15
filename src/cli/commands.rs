@@ -69,6 +69,44 @@ pub enum AdminCommands {
         data_dir: String,
     },
 
+    /// Write a backup of the data directory (database, repositories, LFS, keys) to one file.
+    /// Safe while the server runs. The file contains secrets: keep it private.
+    Backup {
+        /// Data directory for database and repositories
+        #[arg(long, default_value = "./data")]
+        data_dir: String,
+
+        /// The backup file to create (a .tar.gz; an existing file is never overwritten)
+        #[arg(long)]
+        out: String,
+
+        /// Leave LFS objects out (they can be large)
+        #[arg(long)]
+        no_lfs: bool,
+    },
+
+    /// Restore a backup into a new (or empty) data directory. Never overwrites an existing one.
+    Restore {
+        /// The backup file
+        #[arg(long = "in")]
+        input: String,
+
+        /// The data directory to create
+        #[arg(long)]
+        data_dir: String,
+    },
+
+    /// Check the data directory: database integrity, repository files, permissions
+    Check {
+        /// Data directory for database and repositories
+        #[arg(long, default_value = "./data")]
+        data_dir: String,
+
+        /// Also run `git fsck` on every repository (slow on big repositories)
+        #[arg(long)]
+        git: bool,
+    },
+
     /// Show server status information
     Info {
         /// Data directory for database and repositories

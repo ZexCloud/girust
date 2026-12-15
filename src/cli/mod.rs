@@ -1,4 +1,5 @@
 mod auth;
+pub mod backup;
 mod commands;
 mod credential;
 pub mod credentials;
@@ -17,6 +18,7 @@ mod token;
 mod user;
 
 pub use auth::{run_auth_login, run_auth_logout};
+pub use backup::{run_backup, run_check, run_restore};
 pub use commands::{
     AdminCommands, AuthCommands, CredentialCommands, FolderCommands, NamespaceCommands,
     PermissionCommands, PrincipalCommands, RepoCommands, TagCommands, TokenCommands, UserCommands,
