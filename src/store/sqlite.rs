@@ -31,13 +31,51 @@ fn default_pool_size() -> usize {
         .clamp(2, 8)
 }
 
+/// Makes the database file (and its WAL files, if they exist) private to the owner (Unix).
+fn restrict_db_files(db: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        if !db.exists() {
+            // created private from the start, so there is no moment when it is readable by others
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(db)
+                .map_err(Error::from)?;
+        }
+        let name = db
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        for suffix in ["", "-wal", "-shm"] {
+            let p = db.with_file_name(format!("{name}{suffix}"));
+            if let Ok(m) = std::fs::metadata(&p)
+                && m.permissions().mode() & 0o077 != 0
+            {
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
+                    .map_err(Error::from)?;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = db;
+    Ok(())
+}
+
 impl SqliteStore {
     pub fn new<P: AsRef<Path>>(db_path: P) -> Result<Self> {
         Self::with_pool_size(db_path, default_pool_size())
     }
 
     /// Opens the database with `pool_size` connections (WAL mode, foreign keys on, busy timeout).
+    ///
+    /// The database holds password hashes, so its files are made readable by their owner only: a
+    /// new file is created that way, and one that was created with a looser mode (an operator's
+    /// umask) is tightened.
     pub fn with_pool_size<P: AsRef<Path>>(db_path: P, pool_size: usize) -> Result<Self> {
+        restrict_db_files(db_path.as_ref())?;
         let pool_size = pool_size.max(1);
         let mut connections = Vec::with_capacity(pool_size);
         for i in 0..pool_size {
@@ -2593,6 +2631,28 @@ mod user_tests {
             s.create_user_account(&ns3, &p3, &u3),
             Err(Error::AlreadyExists)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_database_files_are_private_to_their_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("girust.db");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        {
+            let s = SqliteStore::new(&db).unwrap();
+            s.initialize().unwrap();
+            assert_eq!(mode(&db), 0o600, "a new database is created private");
+        }
+        // one that an operator's umask left open is tightened at the next start
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let wal = dir.path().join("girust.db-wal");
+        std::fs::write(&wal, b"").unwrap();
+        std::fs::set_permissions(&wal, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let _s = SqliteStore::new(&db).unwrap();
+        assert_eq!(mode(&db), 0o600);
+        assert_eq!(mode(&wal), 0o600);
     }
 
     #[test]
