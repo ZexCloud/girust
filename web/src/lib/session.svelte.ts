@@ -52,8 +52,19 @@ export interface SignUpData {
   display_name?: string;
 }
 
-/** Makes an account and signs the browser in (the server sets the session cookies). */
-export async function signUp(data: SignUpData): Promise<void> {
-  const res = await api.request<{ user: User }>('POST', '/web/register', data);
-  session.user = res.user;
+/** What signing up led to: signed in, or "check your inbox" when the address must be confirmed. */
+export type SignUpResult = { verificationRequired: false } | { verificationRequired: true; email: string };
+
+/** Makes an account. The server signs the browser in (cookies) unless the address must be confirmed first. */
+export async function signUp(data: SignUpData): Promise<SignUpResult> {
+  const res = await api.request<{ user?: User; verification_required?: boolean; email?: string }>('POST', '/web/register', data);
+  if (res?.verification_required) return { verificationRequired: true, email: res.email ?? data.email };
+  if (res?.user) session.user = res.user;
+  return { verificationRequired: false };
+}
+
+/** Asks for the confirmation link again (the password proves who is asking). */
+export async function resendConfirmation(login: string, password: string): Promise<'sent' | 'already'> {
+  const res = await api.request<{ sent?: boolean; already_verified?: boolean }>('POST', '/auth/verify-email/resend', { login, password });
+  return res?.already_verified ? 'already' : 'sent';
 }

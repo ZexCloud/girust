@@ -159,3 +159,33 @@ export async function newPage(browser, server, baseURL = server.base) {
   });
   return { context, page, problems };
 }
+
+/** Mails the server wrote to its outbox directory (`--mail-outbox-dir`), oldest first. */
+export function readMails(dir) {
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith('.eml'))
+    .sort()
+    .map((f) => {
+      const text = fs.readFileSync(path.join(dir, f), 'utf8');
+      return { to: /^To: (.*)$/m.exec(text)?.[1] ?? '', subject: /^Subject: (.*)$/m.exec(text)?.[1] ?? '', text };
+    });
+}
+
+/** Waits until at least `n` mails exist for `to`, returns them. */
+export async function waitForMails(dir, to, n = 1) {
+  for (let i = 0; i < 100; i++) {
+    const m = readMails(dir).filter((x) => x.to === to);
+    if (m.length >= n) return m;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`no mail #${n} for ${to}; got ${JSON.stringify(readMails(dir).map((m) => m.to))}`);
+}
+
+/** The first web address in a mail. */
+export function linkIn(mail) {
+  const m = /https?:\/\/\S+/.exec(mail.text);
+  if (!m) throw new Error(`no link in: ${mail.text}`);
+  return m[0];
+}

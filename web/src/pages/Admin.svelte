@@ -24,6 +24,7 @@
   let email = $state('');
   let password = $state('');
   let makeAdmin = $state(false);
+  let confirmed = $state(true); // the administrator vouches for the address by default
 
   const fail = (e: unknown, fallback: string) =>
     e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401 ? e.message : fallback;
@@ -62,7 +63,7 @@
     e.preventDefault();
     err = msg = '';
     try {
-      await api.request('POST', '/admin/users', { username: username.trim(), email: email.trim(), password, is_admin: makeAdmin });
+      await api.request('POST', '/admin/users', { username: username.trim(), email: email.trim(), password, is_admin: makeAdmin, email_verified: confirmed });
       msg = `User ${username.trim()} created.`;
       username = email = password = '';
       makeAdmin = false;
@@ -99,6 +100,11 @@
       Sign-up is <strong>{instance.signupOpen ? 'open: anyone can create an account' : 'closed: only administrators create accounts'}</strong>.
       <span class="hint">It is set in <code>server.toml</code> (<code>signup</code>), <code>GIRUST_SIGNUP</code> or <code>--signup</code>.</span>
     </p>
+    <p class="muted" data-testid="verification-mode">
+      <Icon name="mail" />
+      Email confirmation is <strong>{instance.emailVerification === 'off' ? 'off: addresses are not checked' : instance.emailVerification === 'optional' ? 'optional: a link is mailed, accounts work meanwhile' : 'required: new accounts cannot sign in until confirmed (administrators are exempt)'}</strong>.
+      <span class="hint">Setting: <code>email_verification</code>.</span>
+    </p>
 
     <div class="layout-side">
       <div class="u-min-width-0">
@@ -113,6 +119,7 @@
                   <span class="hint u-margin-0">{u.email}</span>
                   {#if u.is_admin}<span class="badge ok">Admin</span>{/if}
                   {#if !u.is_active}<span class="badge warn">Disabled</span>{/if}
+                  {#if instance.emailVerification !== 'off' && !u.email_verified}<span class="badge warn">Email unconfirmed</span>{/if}
                   {#if locked(u)}<span class="badge warn">Locked</span>{/if}
                 </div>
                 <div class="row u-margin-top-0p5rem">
@@ -126,6 +133,9 @@
                   {/if}
                   {#if locked(u)}
                     <button class="btn small" type="button" onclick={() => patch(u, { unlock: true }, 'unlocked.')}>Unlock {u.username}</button>
+                  {/if}
+                  {#if !u.email_verified}
+                    <button class="btn small" type="button" onclick={() => patch(u, { email_verified: true }, 'email address marked as confirmed.')}>Confirm email of {u.username}</button>
                   {/if}
                 </div>
               </li>
@@ -168,6 +178,7 @@
                 <input id="nu-pw" type="password" bind:value={password} required minlength="8" autocomplete="new-password" />
               </div>
               <label class="check"><input type="checkbox" bind:checked={makeAdmin} /> Administrator</label>
+              <label class="check"><input type="checkbox" bind:checked={confirmed} /> Email address already confirmed</label>
               <button class="btn primary" type="submit">Create user</button>
             </form>
           </div>

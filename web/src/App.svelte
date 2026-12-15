@@ -14,6 +14,9 @@
   import RepoSettings from './pages/RepoSettings.svelte';
   import Settings from './pages/Settings.svelte';
   import Signup from './pages/Signup.svelte';
+  import VerifyEmail from './pages/VerifyEmail.svelte';
+  import ForgotPassword from './pages/ForgotPassword.svelte';
+  import ResetPassword from './pages/ResetPassword.svelte';
   import { instance, loadInstance } from './lib/instance.svelte';
   import { navigate, router } from './lib/router.svelte';
   import { NEEDS_LOGIN, matchRoute, safeNext } from './lib/routes';
@@ -31,7 +34,7 @@
     if (!session.ready) return;
     if (!session.user && NEEDS_LOGIN.has(route.name)) {
       navigate(`/login?next=${encodeURIComponent(router.path + router.search)}`, true);
-    } else if (session.user && route.name === 'signup') {
+    } else if (session.user && (route.name === 'signup' || route.name === 'forgot-password')) {
       navigate('/', true); // already has an account
     } else if (session.user && route.name === 'login') {
       // signed in (just now, or already): go where they were headed, if that is inside the app
@@ -46,6 +49,12 @@
   <main><div class="container"><Login /></div></main>
 {:else if route.name === 'signup' && !session.user}
   <main><div class="container"><Signup /></div></main>
+{:else if route.name === 'verify-email'}
+  <main><div class="container"><VerifyEmail /></div></main>
+{:else if route.name === 'forgot-password' && !session.user}
+  <main><div class="container"><ForgotPassword /></div></main>
+{:else if route.name === 'reset-password'}
+  <main><div class="container"><ResetPassword /></div></main>
 {:else if NEEDS_LOGIN.has(route.name) && !session.user}
   <p class="loading">Loading…</p>
 {:else}

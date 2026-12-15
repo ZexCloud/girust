@@ -84,6 +84,15 @@ administrator creates accounts (the Admin page, `girust admin`, or the API). `si
 `/signup` with a username, an email and a password, and sign in with either the username or the email, like on a public
 forge. The email is not verified yet. Per-address and daily limits apply (`[limits]`, see `server.toml.example`).
 
+## Email
+
+Set `[smtp]` in `server.toml` (host, port, `tls = "starttls"`, username, `from`, and the password in
+`GIRUST_SMTP_PASSWORD`) and check it with `girust admin test-mail you@example.org`. With mail working:
+password resets by email (`/forgot-password`) and `email_verification = "optional"` (a confirmation link is mailed at
+sign-up) or `"required"` (new accounts cannot sign in until their address is confirmed; administrators are exempt).
+Set `public_base_url` so the mails contain links to the web app. Delivery has been tested against a fake SMTP server
+only, not yet a real provider.
+
 ## Cargo features
 
 `sqlite` (default) enables the SQLite storage backend; `cli` (default) builds the command-line tool and implies `sqlite`. The library

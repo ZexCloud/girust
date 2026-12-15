@@ -3,7 +3,7 @@
   import { ApiError } from '../lib/api';
   import { instance } from '../lib/instance.svelte';
   import { link } from '../lib/router.svelte';
-  import { signUp } from '../lib/session.svelte';
+  import { resendConfirmation, signUp } from '../lib/session.svelte';
   import { setTitle } from '../lib/title';
 
   setTitle('Create an account');
@@ -15,6 +15,19 @@
   let again = $state('');
   let error = $state('');
   let busy = $state(false);
+  // set when the address must be confirmed before the account can be used
+  let pendingEmail = $state('');
+  let resendMsg = $state('');
+
+  async function resend() {
+    resendMsg = '';
+    try {
+      const r = await resendConfirmation(username.trim().toLowerCase(), password);
+      resendMsg = r === 'already' ? 'Your address is already confirmed. You can sign in.' : 'We sent the link again.';
+    } catch (err) {
+      resendMsg = err instanceof ApiError && err.status === 429 ? 'Too many mails for this account. Try again later.' : 'The link could not be sent. Try again later.';
+    }
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -26,7 +39,8 @@
     busy = true;
     try {
       // no navigation here: once the session is set, App.svelte sends the new user on
-      await signUp({ username: username.trim(), email: email.trim(), password, display_name: displayName.trim() });
+      const r = await signUp({ username: username.trim(), email: email.trim(), password, display_name: displayName.trim() });
+      if (r.verificationRequired) pendingEmail = r.email;
     } catch (err) {
       if (err instanceof ApiError && err.code === 'signup_disabled') {
         instance.signupOpen = false;
@@ -47,7 +61,14 @@
   <div class="center mb-1"><img src="/favicon.svg" alt="" width="48" height="48" /></div>
   <h1 class="center signin-title">Create your account</h1>
 
-  {#if instance.ready && !instance.signupOpen}
+  {#if pendingEmail}
+    <Alert kind="info" message={`We sent a confirmation link to ${pendingEmail}. Open it to finish creating your account, then sign in.`} />
+    {#if resendMsg}<p class="center" role="status">{resendMsg}</p>{/if}
+    <p class="center">
+      <button class="btn" type="button" onclick={resend}>Send the link again</button>
+    </p>
+    <p class="center signup-foot"><a href="/login" use:link>Go to sign in</a></p>
+  {:else if instance.ready && !instance.signupOpen}
     <Alert kind="info" message="Sign-up is closed on this server. Ask an administrator for an account." />
     <p class="center"><a href="/login" use:link>Sign in</a> · <a href="/explore" use:link>Browse public repositories</a></p>
   {:else}

@@ -128,6 +128,7 @@ describe('sign-up, closed (the default)', () => {
     await page.goto('/login');
     await page.getByLabel('Username or email').waitFor();
     assert.equal(await page.getByRole('link', { name: 'Create an account' }).count(), 0);
+    assert.equal(await page.getByRole('link', { name: 'Forgot your password?' }).count(), 0, 'no reset link on a server that cannot send mail');
 
     // typing the address anyway gives a clear message and no form
     await page.goto('/signup');

@@ -506,3 +506,6 @@ pre.code .tx:empty::after { content: ' '; }
 .w-full { width: 100%; }
 .signin-title { font-size: 1.4rem; }
 .signup-foot { margin: 1rem 0 0; }
+
+.banner { background: var(--warn-soft); border-bottom: 1px solid var(--warn); color: var(--fg); padding: 0.5rem 0; }
+.banner .row { gap: 0.6rem; }

@@ -17,6 +17,10 @@ describe('matchRoute', () => {
     expect(matchRoute('/signup').name).toBe('signup');
     expect(matchRoute('/signup/').name).toBe('signup');
     expect(matchRoute('/signup/x').name).toBe('not-found');
+    for (const n of ['verify-email', 'forgot-password', 'reset-password']) {
+      expect(matchRoute(`/${n}`).name).toBe(n);
+      expect(matchRoute(`/${n}/x`).name).toBe('not-found');
+    }
     expect(matchRoute('/new').name).toBe('new');
     expect(matchRoute('/settings').params.tab).toBeUndefined();
     expect(matchRoute('/settings/tokens').params.tab).toBe('tokens');

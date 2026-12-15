@@ -5,6 +5,7 @@
   import Tokens from '../components/Tokens.svelte';
   import Icon from '../components/Icon.svelte';
   import Page from '../components/Page.svelte';
+  import { instance } from '../lib/instance.svelte';
   import { link } from '../lib/router.svelte';
   import { dateTime } from '../lib/format';
   import Alert from '../components/Alert.svelte';
@@ -117,6 +118,12 @@
           <div class="field">
             <label for="email">Email</label>
             <input id="email" type="email" bind:value={email} required />
+            {#if instance.emailVerification !== 'off'}
+              <div class="hint" data-testid="email-status">
+                {#if session.user?.email_verified}<Icon name="check" size={14} /> Confirmed.{:else}Not confirmed yet: use the link we mailed you.{/if}
+                Changing the address means confirming the new one.
+              </div>
+            {/if}
           </div>
           <div class="field">
             <label for="display">Display name</label>

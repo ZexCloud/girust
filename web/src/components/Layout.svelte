@@ -3,6 +3,7 @@
   import Avatar from './Avatar.svelte';
   import Dropdown from './Dropdown.svelte';
   import Icon from './Icon.svelte';
+  import { ApiError, api } from '../lib/api';
   import { link, navigate, router } from '../lib/router.svelte';
   import { instance } from '../lib/instance.svelte';
   import { session, signOut } from '../lib/session.svelte';
@@ -33,6 +34,19 @@
   }
 
   const here = $derived(router.path);
+
+  // "your email address is not confirmed" (only when this server asks for confirmation)
+  const unconfirmed = $derived(!!session.user && !session.user.email_verified && instance.emailVerification !== 'off');
+  let bannerMsg = $state('');
+  async function sendConfirmation() {
+    bannerMsg = '';
+    try {
+      await api.request('POST', '/auth/verify-email/request');
+      bannerMsg = 'We sent you a link. Check your inbox.';
+    } catch (err) {
+      bannerMsg = err instanceof ApiError && err.status === 429 ? 'Too many mails for now. Try again later.' : err instanceof ApiError && err.status === 501 ? 'This server cannot send email.' : 'The link could not be sent.';
+    }
+  }
 
   let searchInput: HTMLInputElement | undefined = $state();
   /** `/` jumps to the search box from anywhere that is not a text field. */
@@ -103,6 +117,16 @@
     </div>
   </div>
 </header>
+{#if unconfirmed}
+  <div class="banner" role="status" data-testid="unconfirmed-banner">
+    <div class="container row">
+      <Icon name="mail" />
+      <span>Your email address <strong>{session.user?.email}</strong> is not confirmed.</span>
+      <button class="btn small" type="button" onclick={sendConfirmation}>Send the confirmation link</button>
+      {#if bannerMsg}<span>{bannerMsg}</span>{/if}
+    </div>
+  </div>
+{/if}
 <main id="content">
   {@render children()}
 </main>

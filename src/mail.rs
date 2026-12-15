@@ -6,12 +6,11 @@
 //! * [`FileMailer`] writes every message to a file in a directory (owner-readable only). That is
 //!   enough to develop and test the flows, and an operator can point a local delivery agent or a
 //!   small script at the directory.
-//! * No mailer at all: features that need email answer `503 Email delivery is not configured`
+//! * [`smtp::SmtpMailer`] delivers through an SMTP server (`[smtp]` in the configuration), with
+//!   enforced TLS by default. It has only been tested against a fake server, not against a real
+//!   provider: run `girust admin test-mail` once to see it work with yours.
+//! * No mailer at all: features that need email answer `501 Email delivery is not configured`
 //!   instead of silently dropping messages.
-//!
-//! There is deliberately **no SMTP client yet**: I cannot test one against a real server here,
-//! and an untested mail path in an authentication flow is worse than none. A `SmtpMailer` is one
-//! more `impl Mailer`.
 //!
 //! Message bodies carry one-time tokens, so nothing here ever logs a body.
 
