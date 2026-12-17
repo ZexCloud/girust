@@ -15,6 +15,8 @@ use serde::Serialize;
 const MAX_FILES: usize = 50_000;
 /// A single file larger than this is data or generated, not hand-written code.
 const MAX_FILE_BYTES: usize = 1024 * 1024;
+/// An extension-less file larger than this is not read to look for a `#!` line.
+const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 const CACHE_ENTRIES: usize = 512;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -24,6 +26,35 @@ pub struct LanguageShare {
     pub bytes: u64,
     /// Percent of all counted bytes, one decimal.
     pub percent: f64,
+}
+
+/// The language named by a `#!` line, for scripts that have no extension (`bin/backup`).
+fn from_shebang(content: &[u8]) -> Option<(&'static str, &'static str)> {
+    let line = content.strip_prefix(b"#!")?;
+    let line = &line[..line
+        .iter()
+        .position(|b| *b == b'\n')
+        .unwrap_or(line.len())
+        .min(120)];
+    let line = String::from_utf8_lossy(line);
+    // `/usr/bin/env -S python3 -u` and `/bin/bash -e` both: look at the program words
+    let program = line
+        .split_whitespace()
+        .filter(|w| !w.starts_with('-'))
+        .map(|w| w.rsplit('/').next().unwrap_or(w))
+        .find(|w| *w != "env")?;
+    let program = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    Some(match program {
+        "sh" | "bash" | "zsh" | "ksh" | "dash" | "ash" => ("Shell", "#89e051"),
+        "python" => ("Python", "#3572A5"),
+        "node" | "nodejs" | "deno" | "bun" => ("JavaScript", "#f1e05a"),
+        "ruby" => ("Ruby", "#701516"),
+        "perl" => ("Perl", "#0298c3"),
+        "lua" => ("Lua", "#000080"),
+        "php" => ("PHP", "#4F5D95"),
+        "fish" => ("Fish", "#4aae47"),
+        _ => return None,
+    })
 }
 
 /// `(language, colour)` for a path, or None when the file is not counted.
@@ -65,6 +96,20 @@ pub fn classify(path: &str) -> Option<(&'static str, &'static str)> {
         _ => {}
     }
     let ext = file.rsplit_once('.')?.1;
+    by_extension(ext)
+}
+
+/// True for a path whose language can only be told from its content: no extension at all.
+fn needs_content(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    !file.contains('.')
+        && classify(path).is_none()
+        && !path
+            .split('/')
+            .any(|s| s == "node_modules" || s == "vendor" || s == "target" || s == ".git")
+}
+
+fn by_extension(ext: &str) -> Option<(&'static str, &'static str)> {
     Some(match ext {
         "rs" => ("Rust", "#dea584"),
         "py" | "pyw" | "pyi" => ("Python", "#3572A5"),
@@ -150,7 +195,19 @@ fn compute(repo: &Repository, tree: &Tree<'_>) -> Vec<LanguageShare> {
             return TreeWalkResult::Ok;
         };
         let path = format!("{dir}{name}");
-        if let Some((lang, color)) = classify(&path) {
+        let found = classify(&path).or_else(|| {
+            // only small, extension-less files are read: scripts, not binaries
+            if !needs_content(&path) {
+                return None;
+            }
+            let o = odb.as_ref()?;
+            let (size, _) = o.read_header(entry.id()).ok()?;
+            if size > MAX_SCRIPT_BYTES {
+                return None;
+            }
+            from_shebang(o.read(entry.id()).ok()?.data())
+        });
+        if let Some((lang, color)) = found {
             // The object header carries the size, so the content is never loaded.
             let size = odb
                 .as_ref()
@@ -209,6 +266,33 @@ mod tests {
         ] {
             assert!(classify(p).is_none(), "{p} should not be counted");
         }
+    }
+
+    #[test]
+    fn scripts_without_an_extension_are_told_by_their_shebang() {
+        assert_eq!(
+            from_shebang(b"#!/usr/bin/env bash\nset -e\n").unwrap().0,
+            "Shell"
+        );
+        assert_eq!(from_shebang(b"#!/bin/sh\n").unwrap().0, "Shell");
+        assert_eq!(
+            from_shebang(b"#!/usr/bin/env -S python3 -u\n").unwrap().0,
+            "Python"
+        );
+        assert_eq!(
+            from_shebang(b"#!/usr/bin/python3.11\n").unwrap().0,
+            "Python"
+        );
+        assert_eq!(
+            from_shebang(b"#!/usr/bin/env node\n").unwrap().0,
+            "JavaScript"
+        );
+        assert!(from_shebang(b"#!/opt/odd/thing\n").is_none());
+        assert!(from_shebang(b"not a script\n").is_none());
+        assert!(
+            needs_content("bin/backup") && !needs_content("a.rs") && needs_content("x/v1.2/run")
+        );
+        assert!(!needs_content("node_modules/.bin/tool"));
     }
 
     #[test]
