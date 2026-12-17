@@ -7,6 +7,7 @@
   import EmptyRepo from '../components/EmptyRepo.svelte';
   import FileFinder from '../components/FileFinder.svelte';
   import Icon from '../components/Icon.svelte';
+  import Languages from '../components/Languages.svelte';
   import Page from '../components/Page.svelte';
   import RepoHeader from '../components/RepoHeader.svelte';
   import { ApiError, api } from '../lib/api';
@@ -17,7 +18,7 @@
   import { bytes, firstLine, plural, shortSha, timeAgo } from '../lib/format';
   import { archiveUrl, blobApi, cloneUrl, crumbs, lookupRepo, rawUrl, repoUrl, treeApi } from '../lib/repo';
   import { link, router } from '../lib/router.svelte';
-  import type { Blob, Commit, Lookup, Readme, TreeEntry } from '../lib/types';
+  import type { Blob, Commit, Language, Lookup, Readme, TreeEntry } from '../lib/types';
 
   let { owner, name }: { owner: string; name: string } = $props();
 
@@ -32,6 +33,7 @@
   let entries = $state<TreeEntry[]>([]);
   let blob = $state<Blob | null>(null);
   let readme = $state<Readme | null>(null);
+  let languages = $state<Language[]>([]);
   let fileCommit = $state<Commit | null>(null);
   let dirCommit = $state<Commit | null>(null);
   let error = $state('');
@@ -65,6 +67,7 @@
     const [r, p] = [current, path];
     blob = null;
     readme = null;
+    languages = [];
     fileCommit = null;
     dirCommit = null;
     entries = [];
@@ -106,6 +109,13 @@
           dirCommit = newest?.[0] ?? null;
           entries = [...list].sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
           if (!p) {
+            // the language bar is a nicety: it fills in when ready and never blocks the page
+            api
+              .request<Language[]>('GET', `/repos/${encodeURIComponent(id)}/languages?ref=${encodeURIComponent(r)}`)
+              .then((l) => {
+                if (current === r) languages = l ?? [];
+              })
+              .catch(() => {});
             readme = await api
               .request<Readme>('GET', `/repos/${encodeURIComponent(id)}/readme?render=html&ref=${encodeURIComponent(r)}`)
               .catch(() => null);
@@ -294,6 +304,7 @@
                 {#if info.repo.size_bytes}<li><Icon name="box" /> {bytes(info.repo.size_bytes)}</li>{/if}
               </ul>
             </div>
+            <Languages {languages} />
             <div class="side-section">
               <h3>Clone</h3>
               <div class="clone-box">

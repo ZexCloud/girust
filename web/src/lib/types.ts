@@ -140,3 +140,11 @@ export interface LastCommit {
   author_name: string;
   date: string;
 }
+
+/** One language's share of a repository's code. */
+export interface Language {
+  name: string;
+  color: string;
+  bytes: number;
+  percent: number;
+}

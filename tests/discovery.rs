@@ -454,3 +454,64 @@ async fn file_search_in_files_mode_is_a_ranked_case_insensitive_substring_match(
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn languages_are_counted_by_size_and_follow_repository_visibility() {
+    let e = Env::with_mail().await;
+    let alice = e.user("alice").await;
+    let bob = e.user("bob").await;
+    let open = make_repo(&e, &alice, "polyglot", true, "").await;
+    let secret = make_repo(&e, &alice, "hidden", false, "").await;
+    let rust = "fn main() {}\n".repeat(60);
+    let sh = "echo hi\n".repeat(30);
+    push(
+        &e,
+        &alice,
+        "alice",
+        "polyglot",
+        &[
+            ("src/main.rs", &rust, "rust"),
+            ("run.sh", &sh, "shell"),
+            ("notes.md", &"words ".repeat(5000), "prose"),
+            ("node_modules/x/i.js", &rust, "vendored"),
+        ],
+        false,
+    );
+    push(
+        &e,
+        &alice,
+        "alice",
+        "hidden",
+        &[("a.py", "print(1)\n", "py")],
+        false,
+    );
+
+    let (st, b) = get(&e, None, &format!("/api/v1/repos/{open}/languages")).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let langs = b["data"].as_array().unwrap();
+    let names: Vec<_> = langs.iter().map(|l| l["name"].as_str().unwrap()).collect();
+    // prose and vendored code are not counted; the larger language comes first
+    assert_eq!(names, ["Rust", "Shell"], "{b}");
+    let total: f64 = langs.iter().map(|l| l["percent"].as_f64().unwrap()).sum();
+    assert!((total - 100.0).abs() < 0.2, "{total}");
+    assert_eq!(langs[0]["bytes"], 13 * 60);
+    assert!(langs[0]["color"].as_str().unwrap().starts_with('#'));
+
+    // a private repository is closed to anonymous callers and to other users
+    let (anon, b) = get(&e, None, &format!("/api/v1/repos/{secret}/languages")).await;
+    assert_eq!(anon, StatusCode::UNAUTHORIZED);
+    assert!(b["data"].is_null());
+    let (st, _) = get(&e, Some(&bob), &format!("/api/v1/repos/{secret}/languages")).await;
+    assert!(
+        st == StatusCode::FORBIDDEN || st == StatusCode::NOT_FOUND,
+        "{st}"
+    );
+    let (st, b) = get(
+        &e,
+        Some(&alice),
+        &format!("/api/v1/repos/{secret}/languages"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(b["data"][0]["name"], "Python");
+}

@@ -2,6 +2,7 @@ pub(crate) mod auth;
 pub mod dto;
 pub mod git_ops;
 pub(crate) mod handlers;
+pub mod languages;
 
 use std::sync::Arc;
 
@@ -57,5 +58,6 @@ pub fn content_router() -> Router<Arc<AppState>> {
         .route("/repos/{id}/blame/{ref}/{*path}", get(handlers::get_blame))
         .route("/repos/{id}/archive/{ref}", get(handlers::get_archive))
         .route("/repos/{id}/readme", get(handlers::get_readme))
+        .route("/repos/{id}/languages", get(handlers::get_languages))
         .route("/repos/{id}/search", get(handlers::search_paths_handler))
 }

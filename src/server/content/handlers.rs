@@ -1513,6 +1513,24 @@ fn parse_frontmatter(content: &str) -> Option<(serde_json::Value, String)> {
     Some((json_value, body))
 }
 
+/// GET /repos/{id}/languages - the languages the code at a ref is written in
+pub async fn get_languages(
+    auth: OptionalAuth,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(params): Query<ReadmeParams>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (_repo, git_repo) = load_repo_and_check_access(&state, &auth, &id).await?;
+    let _slot = state.guards.heavy_slot().await?;
+
+    let ref_name = params.ref_name.as_deref().unwrap_or("");
+    let oid = resolve_ref(&git_repo, ref_name)?;
+    let commit = get_commit(&git_repo, oid)?;
+    let tree = get_tree(&git_repo, &commit)?;
+    let languages = blocking(|| super::languages::breakdown(&git_repo, &tree));
+    Ok(Json(ApiResponse::success(languages)))
+}
+
 /// GET /repos/{id}/search - Search for paths matching a glob pattern
 pub async fn search_paths_handler(
     auth: OptionalAuth,
