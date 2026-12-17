@@ -272,6 +272,40 @@ describe('repository pages', () => {
   });
 });
 
+describe('language bar', () => {
+  it('shows what the code is written in, largest first, and counts scripts by their #! line', async () => {
+    await seed(
+      'polyglot',
+      [
+        {
+          'README.md': '# words, not code\n'.repeat(400),
+          'src/main.rs': 'fn main() {}\n'.repeat(80),
+          'tools/fmt.py': 'print("x")\n'.repeat(40),
+          'bin/deploy': '#!/usr/bin/env bash\necho deploy\n'.repeat(20),
+          'node_modules/dep/index.js': 'x'.repeat(5000),
+        },
+      ],
+      undefined,
+      true,
+    );
+    const bp = await newPage(browser, server);
+    const { context, page, problems } = bp;
+    await page.goto('/rae/polyglot');
+    const box = page.getByTestId('languages');
+    await box.getByText('Rust').waitFor();
+    const names = await box.locator('.lang-list strong').allTextContents();
+    assert.deepEqual(names, ['Rust', 'Shell', 'Python']);
+    // the bar has one segment per language, coloured by the language, and the labels are readable
+    assert.equal(await box.locator('.lang-seg').count(), 3);
+    const colour = await box.locator('.lang-seg').first().evaluate((el) => getComputedStyle(el).backgroundColor);
+    assert.equal(colour, 'rgb(222, 165, 132)');
+    assert.match(await box.getByRole('img').getAttribute('aria-label'), /^Rust \d+(\.\d)?%, Shell/);
+    await noCsp(page);
+    assert.deepEqual(problems, []);
+    await context.close();
+  });
+});
+
 describe('browsing without an account', () => {
   it('lets a visitor explore, search, open profiles and read public repositories, but never see private ones', async () => {
     await seed('open', [{ 'README.md': '# Open source\n', 'a.txt': 'x' }], undefined, true);
