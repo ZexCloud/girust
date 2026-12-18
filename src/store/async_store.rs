@@ -267,6 +267,8 @@ pub trait Store: Send + Sync {
     async fn create_label(&self, label: &Label) -> Result<()>;
     async fn update_label(&self, label: &Label) -> Result<()>;
     async fn delete_label(&self, repo_id: &str, id: &str) -> Result<bool>;
+    async fn get_label_policy(&self, repo_id: &str) -> Result<String>;
+    async fn set_label_policy(&self, repo_id: &str, policy: &str) -> Result<()>;
     async fn set_issue_labels(&self, issue_id: &str, label_ids: &[String]) -> Result<()>;
     async fn set_issue_assignees(&self, issue_id: &str, user_ids: &[String]) -> Result<()>;
     async fn set_fork_parent(&self, repo_id: &str, parent_id: &str) -> Result<()>;
@@ -824,6 +826,12 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn delete_label(&self, repo_id: &str, id: &str) -> Result<bool> {
         blocking(|| BlockingStore::delete_label(self, repo_id, id))
+    }
+    async fn get_label_policy(&self, repo_id: &str) -> Result<String> {
+        blocking(|| BlockingStore::get_label_policy(self, repo_id))
+    }
+    async fn set_label_policy(&self, repo_id: &str, policy: &str) -> Result<()> {
+        blocking(|| BlockingStore::set_label_policy(self, repo_id, policy))
     }
     async fn set_issue_labels(&self, issue_id: &str, label_ids: &[String]) -> Result<()> {
         blocking(|| BlockingStore::set_issue_labels(self, issue_id, label_ids))

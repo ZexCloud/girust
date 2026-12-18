@@ -220,6 +220,25 @@ describe('issues and pull requests in the browser', () => {
     await bob.page.goto('/alice/tidy/issues/1');
     await bob.page.getByTestId('side-labels').locator('.chips .label-chip', { hasText: 'urgent' }).waitFor();
     assert.equal(await bob.page.getByRole('button', { name: 'Edit labels' }).count(), 0);
+
+    // by default a reader labels their own new issue, and can edit them afterwards
+    await bob.page.goto('/alice/tidy/issues/new');
+    await bob.page.getByLabel('Title').fill('Mine to label');
+    await bob.page.getByTestId('new-labels').getByText('question').click();
+    await bob.page.getByRole('button', { name: 'Create issue' }).click();
+    await bob.page.getByTestId('side-labels').locator('.chips .label-chip', { hasText: 'question' }).waitFor();
+    await bob.page.getByRole('button', { name: 'Edit labels' }).waitFor();
+
+    // the owner can limit labelling to people with write access
+    await ap.goto('/alice/tidy/settings');
+    await ap.getByTestId('label-policy').getByLabel('Who can label').selectOption('writers');
+    await ap.getByTestId('label-policy').getByText('Saved.').waitFor();
+    await bob.page.reload();
+    await bob.page.getByTestId('side-labels').locator('.chips .label-chip', { hasText: 'question' }).waitFor();
+    assert.equal(await bob.page.getByRole('button', { name: 'Edit labels' }).count(), 0);
+    await bob.page.goto('/alice/tidy/issues/new');
+    await bob.page.getByLabel('Title').waitFor();
+    assert.equal(await bob.page.getByTestId('new-labels').count(), 0);
     for (const bp of [alice, bob]) {
       assert.deepEqual(await bp.page.evaluate(() => window.__csp ?? []), [], 'no CSP violation');
       assert.deepEqual(bp.problems, []);

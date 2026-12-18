@@ -1,6 +1,7 @@
 <script lang="ts">
   import Alert from '../components/Alert.svelte';
   import Icon from '../components/Icon.svelte';
+  import LabelChip from '../components/LabelChip.svelte';
   import Page from '../components/Page.svelte';
   import RepoHeader from '../components/RepoHeader.svelte';
   import { ApiError, api } from '../lib/api';
@@ -9,7 +10,7 @@
   import { link, navigate } from '../lib/router.svelte';
   import { setTitle } from '../lib/title';
   import { type Kind, threadUrl } from '../lib/tracker';
-  import type { Fork, Lookup, Ref } from '../lib/types';
+  import type { Fork, Label, Lookup, Ref } from '../lib/types';
 
   let { owner, name, kind }: { owner: string; name: string; kind: Kind } = $props();
 
@@ -29,6 +30,10 @@
   let myForks = $state<Fork[]>([]);
   let headRepo = $state('');
   let headBranches = $state<string[]>([]);
+  // labels the opener may start the thread with (writers always; others unless the repository says no)
+  let labels = $state<Label[]>([]);
+  let chosen = $state<string[]>([]);
+  const canLabel = $derived(labels.length > 0);
   const canWrite = $derived(!!info?.viewer.can_write);
   const forkChosen = $derived(myForks.find((f) => f.id === headRepo));
 
@@ -40,6 +45,7 @@
     lookupRepo(o, n)
       .then(async (l) => {
         info = l;
+        if (l) loadLabels(l);
         if (l && kind === 'pull') {
           const refs = (await api.request<Ref[]>('GET', `/repos/${encodeURIComponent(l.repo.id)}/refs`)) ?? [];
           branches = refs.filter((r) => r.type === 'branch').map((r) => r.name);
@@ -53,6 +59,16 @@
       .catch(() => (error = 'The repository could not be loaded.'))
       .finally(() => (loading = false));
   });
+
+  async function loadLabels(l: Lookup) {
+    const id = encodeURIComponent(l.repo.id);
+    const policy = l.viewer.can_write ? 'writers-ok' : ((await api.request<{ policy: string }>('GET', `/repos/${id}/label-policy`).catch(() => null))?.policy ?? '');
+    if (policy === 'author' || policy === 'writers-ok') labels = (await api.request<Label[]>('GET', `/repos/${id}/labels`).catch(() => [])) ?? [];
+  }
+
+  function toggle(name: string) {
+    chosen = chosen.includes(name) ? chosen.filter((n) => n !== name) : [...chosen, name];
+  }
 
   // the head repository's branches
   $effect(() => {
@@ -90,7 +106,7 @@
     error = '';
     busy = true;
     try {
-      const payload: Record<string, string> = { title: title.trim(), body };
+      const payload: Record<string, unknown> = { title: title.trim(), body, labels: chosen };
       if (kind === 'pull') Object.assign(payload, { base, head }, headRepo ? { head_repo: headRepo } : {});
       const made = await api.request<{ number: number }>('POST', `/repos/${encodeURIComponent(info.repo.id)}/${kind === 'issue' ? 'issues' : 'pulls'}`, payload);
       navigate(threadUrl(owner, name, kind, made.number));
@@ -148,6 +164,14 @@
         <label>Description <span class="muted">(Markdown)</span>
           <textarea bind:value={body} rows="10" maxlength="65536"></textarea>
         </label>
+        {#if canLabel}
+          <fieldset class="new-labels" data-testid="new-labels">
+            <legend>Labels</legend>
+            {#each labels as l (l.id)}
+              <label class="pick-row"><input type="checkbox" checked={chosen.includes(l.name)} onchange={() => toggle(l.name)} /> <LabelChip label={l} /></label>
+            {/each}
+          </fieldset>
+        {/if}
         <div class="row">
           <button class="btn primary" type="submit" disabled={busy || !title.trim() || (kind === 'pull' && ((base === head && !headRepo) || ahead === 0 || (!canWrite && !myForks.length)))}>Create {noun}</button>
           <a class="btn" href={threadUrl(owner, name, kind)} use:link>Cancel</a>

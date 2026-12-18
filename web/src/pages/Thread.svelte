@@ -463,7 +463,7 @@
         <div data-testid="side-labels">
           <h3>
             Labels
-            {#if thread.rights.can_triage}
+            {#if thread.rights.can_label}
               <Dropdown align="right" onopen={loadLabels}>
                 {#snippet trigger(open, toggle)}<button class="btn small ghost" type="button" aria-expanded={open} onclick={toggle} aria-label="Edit labels"><Icon name="sliders" size={14} /></button>{/snippet}
                 {#snippet children()}

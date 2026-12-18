@@ -337,6 +337,9 @@ pub trait BlockingStore: Send + Sync {
     fn create_label(&self, label: &Label) -> Result<()>;
     fn update_label(&self, label: &Label) -> Result<()>;
     fn delete_label(&self, repo_id: &str, id: &str) -> Result<bool>;
+    /// "author" (the default) or "writers": see migration 18.
+    fn get_label_policy(&self, repo_id: &str) -> Result<String>;
+    fn set_label_policy(&self, repo_id: &str, policy: &str) -> Result<()>;
     /// Replaces the labels of an issue (ids of labels of the same repository).
     fn set_issue_labels(&self, issue_id: &str, label_ids: &[String]) -> Result<()>;
     /// Replaces the assignees of an issue (user ids).

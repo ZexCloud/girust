@@ -783,8 +783,8 @@ async fn labels_and_assignees_are_managed_by_writers_and_filter_the_lists() {
     .await;
     assert_eq!(
         st,
-        StatusCode::FORBIDDEN,
-        "even the author cannot label without write access"
+        StatusCode::OK,
+        "the author of a thread may label it by default"
     );
     let (st, b) = call(
         e,
@@ -967,6 +967,123 @@ async fn labels_and_assignees_are_managed_by_writers_and_filter_the_lists() {
     )
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // a reader may label their own new issue, and their own thread later, but nobody else's
+    let (st, b) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &issues,
+        Some(json!({"title": "mine", "labels": ["question", "question"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let mine = format!("{issues}/{}", b["data"]["number"]);
+    let (_, b) = call(e, Method::GET, Some(&w.bob), &mine, None).await;
+    assert_eq!(b["data"]["labels"][0]["name"], "question");
+    assert_eq!(b["data"]["rights"]["can_label"], true);
+    assert_eq!(b["data"]["rights"]["can_triage"], false);
+    let (st, _) = call(
+        e,
+        Method::PUT,
+        Some(&w.bob),
+        &format!("{mine}/labels"),
+        Some(json!({"labels": ["wontfix"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, b) = call(
+        e,
+        Method::POST,
+        Some(&w.alice),
+        &issues,
+        Some(json!({"title": "alice's"})),
+    )
+    .await;
+    let hers = format!("{issues}/{}", b["data"]["number"]);
+    let (st, _) = call(
+        e,
+        Method::PUT,
+        Some(&w.bob),
+        &format!("{hers}/labels"),
+        Some(json!({"labels": ["wontfix"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "not their thread");
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &issues,
+        Some(json!({"title": "bad", "labels": ["nope"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // only an admin changes the rule; "writers" takes the right away from authors
+    let policy = format!("/repos/{repo}/label-policy");
+    let (st, _) = call(
+        e,
+        Method::PUT,
+        Some(&w.bob),
+        &policy,
+        Some(json!({"policy": "writers"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = call(
+        e,
+        Method::PUT,
+        Some(&w.alice),
+        &policy,
+        Some(json!({"policy": "everyone"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = call(
+        e,
+        Method::PUT,
+        Some(&w.alice),
+        &policy,
+        Some(json!({"policy": "writers"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, b) = call(e, Method::GET, Some(&w.bob), &policy, None).await;
+    assert_eq!(b["data"]["policy"], "writers");
+    let (st, _) = call(
+        e,
+        Method::PUT,
+        Some(&w.bob),
+        &format!("{mine}/labels"),
+        Some(json!({"labels": ["bug"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &issues,
+        Some(json!({"title": "no labels", "labels": ["bug"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &issues,
+        Some(json!({"title": "plain"})),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CREATED,
+        "an unlabelled issue is always fine"
+    );
+    let (_, b) = call(e, Method::GET, Some(&w.bob), &mine, None).await;
+    assert_eq!(b["data"]["rights"]["can_label"], false);
 }
 
 #[tokio::test]

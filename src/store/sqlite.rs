@@ -2719,6 +2719,27 @@ impl BlockingStore for SqliteStore {
         )? > 0)
     }
 
+    fn get_label_policy(&self, repo_id: &str) -> Result<String> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT label_policy FROM repo_tracker_settings WHERE repo_id = ?1",
+                params![repo_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "author".to_string()))
+    }
+
+    fn set_label_policy(&self, repo_id: &str, policy: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO repo_tracker_settings (repo_id, label_policy) VALUES (?1, ?2)
+             ON CONFLICT(repo_id) DO UPDATE SET label_policy = excluded.label_policy",
+            params![repo_id, policy],
+        )?;
+        Ok(())
+    }
+
     fn set_issue_labels(&self, issue_id: &str, label_ids: &[String]) -> Result<()> {
         let mut conn = self.conn();
         let tx = begin_write(&mut conn)?;

@@ -257,7 +257,7 @@ export interface Thread extends IssueSummary {
   merge_sha?: string | null;
   merged_by?: string | null;
   timeline: TimelineEntry[];
-  rights: { signed_in: boolean; can_comment: boolean; can_edit: boolean; can_close: boolean; can_merge: boolean; can_triage: boolean };
+  rights: { signed_in: boolean; can_comment: boolean; can_edit: boolean; can_close: boolean; can_merge: boolean; can_triage: boolean; can_label: boolean };
   pull?: PullInfo;
   reviews?: { approved_by: string[]; changes_requested_by: string[] };
   line_comments?: LineComment[];

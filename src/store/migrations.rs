@@ -133,6 +133,12 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("migrations/0017_default_labels.sql"),
         post: None,
     },
+    Migration {
+        version: 18,
+        name: "label_policy",
+        sql: include_str!("migrations/0018_label_policy.sql"),
+        post: None,
+    },
 ];
 
 /// Girust's original ad-hoc migration: tokens gained `scope_repo_id` / `scope_bits`.
@@ -308,14 +314,18 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         assert_eq!(
             run(&mut conn).unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+            vec![
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+            ]
         );
         assert!(
             has_table(&conn, "tokens") && has_table(&conn, "repos") && has_table(&conn, "users")
         );
         assert_eq!(
             versions(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+            vec![
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+            ]
         );
         assert!(run(&mut conn).unwrap().is_empty());
         let applied_at: String = conn
@@ -349,7 +359,9 @@ mod tests {
         let mut conn = Connection::open(&path).unwrap();
         assert_eq!(
             run(&mut conn).unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+            vec![
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+            ]
         );
 
         let (id, scope): (String, Option<String>) = conn

@@ -609,3 +609,6 @@ label.check { display: inline-flex; align-items: center; gap: 0.4rem; }
 .hook-row { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
 .hook-url { overflow-wrap: anywhere; }
 .hook-log { padding: 0.5rem 1rem 0.75rem; border-top: 1px solid var(--border); background: var(--bg-subtle); display: flex; flex-direction: column; gap: 0.25rem; }
+
+.new-labels { border: 1px solid var(--border); border-radius: 6px; margin: 0 0 1rem; padding: 0.3rem 0; }
+.new-labels legend { padding: 0 0.4rem; font-weight: 600; }

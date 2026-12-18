@@ -78,6 +78,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/repos/{id}/labels", get(list_labels).post(create_label))
         .route("/repos/{id}/labels/defaults", post(default_labels))
         .route(
+            "/repos/{id}/label-policy",
+            get(get_label_policy).put(put_label_policy),
+        )
+        .route(
             "/repos/{id}/labels/{label_id}",
             patch(edit_label).delete(delete_label),
         )
@@ -436,8 +440,10 @@ struct Rights {
     can_edit: bool,
     can_close: bool,
     can_merge: bool,
-    /// May set labels and assignees.
+    /// May set assignees.
     can_triage: bool,
+    /// May set labels on this thread (write access, or the author under the "author" policy).
+    can_label: bool,
 }
 
 #[derive(Serialize)]
@@ -610,6 +616,9 @@ struct CreateIssue {
     title: String,
     #[serde(default)]
     body: String,
+    /// Label names to start with; allowed under the repository's label policy.
+    #[serde(default)]
+    labels: Vec<String>,
 }
 
 async fn create_issue(
@@ -620,6 +629,7 @@ async fn create_issue(
 ) -> Result<impl IntoResponse, ApiError> {
     let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
     let (title, body) = (clean_title(&req.title)?, clean_body(&req.body, false)?);
+    let label_ids = starting_labels(&state, &repo, &me, &req.labels, Kind::Issue).await?;
     not_too_chatty(&state, &me.user).await?;
     let issue = state
         .store
@@ -635,6 +645,7 @@ async fn create_issue(
         })
         .await
         .map_err(store_err("Failed to create the issue"))?;
+    apply_starting_labels(&state, &issue, &label_ids).await;
     tell(
         &state,
         &repo,
@@ -665,6 +676,8 @@ struct CreatePull {
     title: String,
     #[serde(default)]
     body: String,
+    #[serde(default)]
+    labels: Vec<String>,
     base: String,
     head: String,
     /// A fork the head branch lives in (its repository id). Absent: a branch of this repository.
@@ -742,6 +755,7 @@ async fn create_pull(
 ) -> Result<impl IntoResponse, ApiError> {
     let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
     let (title, body) = (clean_title(&req.title)?, clean_body(&req.body, false)?);
+    let label_ids = starting_labels(&state, &repo, &me, &req.labels, Kind::Pull).await?;
 
     // the head: a branch here (needs write access here), or a branch of a fork of this repository
     // (needs write access to the fork and the right to read this one, which `repo_for_writer` did)
@@ -855,6 +869,7 @@ async fn create_pull(
             tracing::warn!(repo = %repo.id, number = issue.number, "could not name the head of a pull request");
         }
     }
+    apply_starting_labels(&state, &issue, &label_ids).await;
     tell(
         &state,
         &repo,
@@ -1024,6 +1039,13 @@ async fn detail(
         can_close: (is_author || can_write) && issue.state != "merged",
         can_merge: can_write && open && kind == Kind::Pull,
         can_triage: can_write,
+        can_label: can_write
+            || (is_author
+                && state
+                    .store
+                    .get_label_policy(&repo.id)
+                    .await
+                    .is_ok_and(|p| p == "author")),
     };
     let mut timeline = entries(list, &render, me.as_ref(), can_admin);
     let (mut reviews, mut line_comments) = (None, Vec::new());
@@ -2125,6 +2147,133 @@ async fn delete_label(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn get_label_policy(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, _me) = repo_for_writer(&state, &auth, &id).await?;
+    let policy = state
+        .store
+        .get_label_policy(&repo.id)
+        .await
+        .map_err(store_err("Failed to read the label policy"))?;
+    Ok(Json(ApiResponse::success(json!({ "policy": policy }))))
+}
+
+#[derive(Deserialize)]
+struct LabelPolicyReq {
+    policy: String,
+}
+
+async fn put_label_policy(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<LabelPolicyReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
+    if !me.can_admin {
+        return Err(ApiError::forbidden(
+            "Only a repository admin can change who may label threads",
+        ));
+    }
+    if !matches!(req.policy.as_str(), "author" | "writers") {
+        return Err(ApiError::bad_request(
+            "The policy is \"author\" or \"writers\"",
+        ));
+    }
+    state
+        .store
+        .set_label_policy(&repo.id, &req.policy)
+        .await
+        .map_err(store_err("Failed to save the label policy"))?;
+    Ok(Json(ApiResponse::success(json!({ "policy": req.policy }))))
+}
+
+/// Whether `me` may set labels on a thread opened by `author_id`: writers always; the author on
+/// their own thread unless the repository limits labelling to writers.
+async fn may_label(
+    state: &Arc<AppState>,
+    repo: &Repo,
+    me: &Standing,
+    author_id: &str,
+) -> Result<bool, ApiError> {
+    if me.can_write {
+        return Ok(true);
+    }
+    if me.user.id != author_id {
+        return Ok(false);
+    }
+    let policy = state
+        .store
+        .get_label_policy(&repo.id)
+        .await
+        .map_err(store_err("Failed to read the label policy"))?;
+    Ok(policy == "author")
+}
+
+/// Label names to label ids; unknown names and too many labels are refused.
+async fn label_ids(
+    state: &Arc<AppState>,
+    repo: &Repo,
+    names: &[String],
+    kind: Kind,
+) -> Result<Vec<String>, ApiError> {
+    if names.len() > MAX_LABELS_ON_ISSUE {
+        return Err(ApiError::bad_request(format!(
+            "At most {MAX_LABELS_ON_ISSUE} labels on one {}",
+            kind.word().to_lowercase()
+        )));
+    }
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let known = state
+        .store
+        .list_labels(&repo.id)
+        .await
+        .map_err(store_err("Failed to list labels"))?;
+    let mut ids = Vec::new();
+    for wanted in names {
+        let l = known
+            .iter()
+            .find(|l| l.name.eq_ignore_ascii_case(wanted.trim()))
+            .ok_or_else(|| ApiError::bad_request(format!("There is no label {wanted}")))?;
+        ids.push(l.id.clone());
+    }
+    Ok(ids)
+}
+
+/// The labels a new thread asks to start with, checked before anything is created. The opener is
+/// the author, so this is the same rule as labelling one's own thread.
+async fn starting_labels(
+    state: &Arc<AppState>,
+    repo: &Repo,
+    me: &Standing,
+    names: &[String],
+    kind: Kind,
+) -> Result<Vec<String>, ApiError> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !may_label(state, repo, me, &me.user.id).await? {
+        return Err(ApiError::forbidden(
+            "Only people with write access may label a new thread in this repository",
+        ));
+    }
+    label_ids(state, repo, names, kind).await
+}
+
+async fn apply_starting_labels(state: &Arc<AppState>, issue: &Issue, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Err(e) = state.store.set_issue_labels(&issue.id, ids).await {
+        tracing::warn!(error = %e, "could not apply the starting labels");
+    }
+}
+
 #[derive(Deserialize)]
 struct SetLabels {
     labels: Vec<String>,
@@ -2156,27 +2305,14 @@ async fn set_labels(
     req: SetLabels,
     kind: Kind,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (repo, _me) = triager(&state, &auth, &id).await?;
+    let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
     let issue = find(&state, &repo, number, kind).await?;
-    if req.labels.len() > MAX_LABELS_ON_ISSUE {
-        return Err(ApiError::bad_request(format!(
-            "At most {MAX_LABELS_ON_ISSUE} labels on one {}",
-            kind.word().to_lowercase()
-        )));
+    if !may_label(&state, &repo, &me, &issue.author_id).await? {
+        return Err(ApiError::forbidden(
+            "You may not change the labels of this thread",
+        ));
     }
-    let known = state
-        .store
-        .list_labels(&repo.id)
-        .await
-        .map_err(store_err("Failed to list labels"))?;
-    let mut ids = Vec::new();
-    for wanted in &req.labels {
-        let l = known
-            .iter()
-            .find(|l| l.name.eq_ignore_ascii_case(wanted.trim()))
-            .ok_or_else(|| ApiError::bad_request(format!("There is no label {wanted}")))?;
-        ids.push(l.id.clone());
-    }
+    let ids = label_ids(&state, &repo, &req.labels, kind).await?;
     state
         .store
         .set_issue_labels(&issue.id, &ids)

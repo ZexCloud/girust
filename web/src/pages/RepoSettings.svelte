@@ -5,6 +5,7 @@
   import RepoHeader from '../components/RepoHeader.svelte';
   import { ApiError, api } from '../lib/api';
   import Avatar from '../components/Avatar.svelte';
+  import LabelPolicy from '../components/LabelPolicy.svelte';
   import Webhooks from '../components/Webhooks.svelte';
   import { dateOnly } from '../lib/format';
   import { lookupRepo, repoUrl } from '../lib/repo';
@@ -309,6 +310,8 @@
           <label class="check"><input type="checkbox" bind:checked={keyWrite} /> Allow write access</label>
           <button class="btn primary" type="submit">Add deploy key</button>
         </form>
+
+        <LabelPolicy repoId={info.repo.id} />
 
         <Webhooks repoId={info.repo.id} />
 
