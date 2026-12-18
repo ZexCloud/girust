@@ -291,4 +291,36 @@ pub trait BlockingStore: Send + Sync {
     fn has_admin_token(&self) -> Result<bool>;
 
     fn close(&self) -> Result<()>;
+
+    // Issues and pull requests
+    /// Creates an issue or pull request and gives it the next number of its repository.
+    fn create_issue(&self, new: &NewIssue) -> Result<Issue>;
+    fn get_issue(&self, repo_id: &str, number: i64) -> Result<Option<Issue>>;
+    fn list_issues(
+        &self,
+        repo_id: &str,
+        filter: &IssueFilter,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Issue>>;
+    /// Open and closed counts for `filter` (its `state` is ignored).
+    fn count_issues(&self, repo_id: &str, filter: &IssueFilter) -> Result<IssueCounts>;
+    fn update_issue_text(&self, issue_id: &str, title: &str, body: &str) -> Result<()>;
+    /// Moves an issue from `change.from` to `change.to` and records the event, atomically.
+    /// Returns false (changing nothing) when it is no longer in the `from` state.
+    fn change_issue_state(&self, issue_id: &str, change: &StateChange) -> Result<bool>;
+    fn add_issue_comment(
+        &self,
+        issue_id: &str,
+        author_id: &str,
+        body: &str,
+    ) -> Result<IssueComment>;
+    fn list_issue_comments(&self, issue_id: &str) -> Result<Vec<IssueComment>>;
+    /// A comment with the id of the repository it belongs to.
+    fn get_issue_comment(&self, id: &str) -> Result<Option<(IssueComment, String)>>;
+    fn update_issue_comment(&self, id: &str, body: &str) -> Result<()>;
+    fn delete_issue_comment(&self, id: &str) -> Result<bool>;
+    /// Issues, pull requests and comments written by a user since `since` (for spam control).
+    fn count_tracker_posts_since(&self, author_id: &str, since: Timestamp) -> Result<i64>;
+    fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>>;
 }

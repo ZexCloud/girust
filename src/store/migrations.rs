@@ -91,6 +91,12 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("migrations/0010_token_names.sql"),
         post: None,
     },
+    Migration {
+        version: 11,
+        name: "issues_and_pulls",
+        sql: include_str!("migrations/0011_issues_and_pulls.sql"),
+        post: None,
+    },
 ];
 
 /// Girust's original ad-hoc migration: tokens gained `scope_repo_id` / `scope_bits`.
@@ -264,11 +270,14 @@ mod tests {
     #[test]
     fn fresh_database_gets_baseline_and_rerun_is_a_noop() {
         let mut conn = Connection::open_in_memory().unwrap();
-        assert_eq!(run(&mut conn).unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(
+            run(&mut conn).unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        );
         assert!(
             has_table(&conn, "tokens") && has_table(&conn, "repos") && has_table(&conn, "users")
         );
-        assert_eq!(versions(&conn), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(versions(&conn), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
         assert!(run(&mut conn).unwrap().is_empty());
         let applied_at: String = conn
             .query_row("SELECT applied_at FROM schema_migrations", [], |r| r.get(0))
@@ -299,7 +308,10 @@ mod tests {
         }
 
         let mut conn = Connection::open(&path).unwrap();
-        assert_eq!(run(&mut conn).unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(
+            run(&mut conn).unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        );
 
         let (id, scope): (String, Option<String>) = conn
             .query_row("SELECT id, scope_repo_id FROM tokens", [], |r| {

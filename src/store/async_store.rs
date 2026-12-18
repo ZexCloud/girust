@@ -232,6 +232,30 @@ pub trait Store: Send + Sync {
     async fn update_ssh_key_expiry(&self, id: &str, expires_at: Option<Timestamp>) -> Result<bool>;
     async fn has_admin_token(&self) -> Result<bool>;
     async fn close(&self) -> Result<()>;
+    async fn create_issue(&self, new: &NewIssue) -> Result<Issue>;
+    async fn get_issue(&self, repo_id: &str, number: i64) -> Result<Option<Issue>>;
+    async fn list_issues(
+        &self,
+        repo_id: &str,
+        filter: &IssueFilter,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Issue>>;
+    async fn count_issues(&self, repo_id: &str, filter: &IssueFilter) -> Result<IssueCounts>;
+    async fn update_issue_text(&self, issue_id: &str, title: &str, body: &str) -> Result<()>;
+    async fn change_issue_state(&self, issue_id: &str, change: &StateChange) -> Result<bool>;
+    async fn add_issue_comment(
+        &self,
+        issue_id: &str,
+        author_id: &str,
+        body: &str,
+    ) -> Result<IssueComment>;
+    async fn list_issue_comments(&self, issue_id: &str) -> Result<Vec<IssueComment>>;
+    async fn get_issue_comment(&self, id: &str) -> Result<Option<(IssueComment, String)>>;
+    async fn update_issue_comment(&self, id: &str, body: &str) -> Result<()>;
+    async fn delete_issue_comment(&self, id: &str) -> Result<bool>;
+    async fn count_tracker_posts_since(&self, author_id: &str, since: Timestamp) -> Result<i64>;
+    async fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>>;
 }
 
 #[async_trait]
@@ -686,5 +710,55 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn close(&self) -> Result<()> {
         blocking(|| BlockingStore::close(self))
+    }
+    async fn create_issue(&self, new: &NewIssue) -> Result<Issue> {
+        blocking(|| BlockingStore::create_issue(self, new))
+    }
+    async fn get_issue(&self, repo_id: &str, number: i64) -> Result<Option<Issue>> {
+        blocking(|| BlockingStore::get_issue(self, repo_id, number))
+    }
+    async fn list_issues(
+        &self,
+        repo_id: &str,
+        filter: &IssueFilter,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Issue>> {
+        blocking(|| BlockingStore::list_issues(self, repo_id, filter, limit, offset))
+    }
+    async fn count_issues(&self, repo_id: &str, filter: &IssueFilter) -> Result<IssueCounts> {
+        blocking(|| BlockingStore::count_issues(self, repo_id, filter))
+    }
+    async fn update_issue_text(&self, issue_id: &str, title: &str, body: &str) -> Result<()> {
+        blocking(|| BlockingStore::update_issue_text(self, issue_id, title, body))
+    }
+    async fn change_issue_state(&self, issue_id: &str, change: &StateChange) -> Result<bool> {
+        blocking(|| BlockingStore::change_issue_state(self, issue_id, change))
+    }
+    async fn add_issue_comment(
+        &self,
+        issue_id: &str,
+        author_id: &str,
+        body: &str,
+    ) -> Result<IssueComment> {
+        blocking(|| BlockingStore::add_issue_comment(self, issue_id, author_id, body))
+    }
+    async fn list_issue_comments(&self, issue_id: &str) -> Result<Vec<IssueComment>> {
+        blocking(|| BlockingStore::list_issue_comments(self, issue_id))
+    }
+    async fn get_issue_comment(&self, id: &str) -> Result<Option<(IssueComment, String)>> {
+        blocking(|| BlockingStore::get_issue_comment(self, id))
+    }
+    async fn update_issue_comment(&self, id: &str, body: &str) -> Result<()> {
+        blocking(|| BlockingStore::update_issue_comment(self, id, body))
+    }
+    async fn delete_issue_comment(&self, id: &str) -> Result<bool> {
+        blocking(|| BlockingStore::delete_issue_comment(self, id))
+    }
+    async fn count_tracker_posts_since(&self, author_id: &str, since: Timestamp) -> Result<i64> {
+        blocking(|| BlockingStore::count_tracker_posts_since(self, author_id, since))
+    }
+    async fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>> {
+        blocking(|| BlockingStore::find_open_pull(self, repo_id, base, head))
     }
 }

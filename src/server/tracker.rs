@@ -1,0 +1,1235 @@
+//! Issues and pull requests (`/repos/{id}/issues`, `/repos/{id}/pulls`).
+//!
+//! Both live in one numbered sequence per repository. Who may do what:
+//!
+//! * **Read**: anyone who can read the repository (a public one: anyone, signed in or not).
+//! * **Open an issue, comment**: any signed-in user who can read the repository.
+//! * **Edit or close an issue or pull request**: its author, or someone with write access.
+//! * **Edit or delete a comment**: its author, or a repository administrator.
+//! * **Open, reopen, merge a pull request**: write access (there are no forks yet, so a pull
+//!   request is always between two branches of the same repository, and only people who can
+//!   push can have branches).
+//!
+//! A repository the caller may not read answers like every other content endpoint. Text is
+//! stored as written and rendered to sanitised HTML on the way out (see `markdown`), so nothing a
+//! user types is ever markup. A user is limited in how much they may post per hour.
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, patch, post},
+};
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+
+use crate::auth::RequirePrincipal;
+use crate::server::AppState;
+use crate::server::content::auth::{OptionalAuth, check_content_access};
+use crate::server::content::dto::{CommitResponse, CommitStats, DiffResponse};
+use crate::server::content::git_ops::{
+    build_diff, commit_to_response, delete_ref, get_commit, get_default_branch, get_tree, open_repo,
+};
+use crate::server::guards::blocking;
+use crate::server::response::{ApiError, ApiResponse};
+use crate::server::tracker_git::{self as tg, MergeError, Method};
+use crate::server::user::access::check_repo_permission;
+use crate::types::{
+    Issue, IssueComment, IssueCounts, IssueFilter, NewIssue, Permission, Repo, StateChange, User,
+};
+
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
+/// Issues, pull requests and comments one user may write per hour.
+pub const MAX_POSTS_PER_HOUR: i64 = 60;
+const PER_PAGE: i64 = 30;
+/// Most commits listed for one pull request.
+const MAX_PULL_COMMITS: usize = 250;
+
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/repos/{id}/issues", get(list_issues).post(create_issue))
+        .route(
+            "/repos/{id}/issues/{number}",
+            get(get_issue).patch(update_issue),
+        )
+        .route("/repos/{id}/issues/{number}/comments", post(comment_issue))
+        .route("/repos/{id}/pulls", get(list_pulls).post(create_pull))
+        .route(
+            "/repos/{id}/pulls/{number}",
+            get(get_pull).patch(update_pull),
+        )
+        .route("/repos/{id}/pulls/{number}/comments", post(comment_pull))
+        .route("/repos/{id}/pulls/{number}/diff", get(pull_diff))
+        .route("/repos/{id}/pulls/{number}/commits", get(pull_commits))
+        .route("/repos/{id}/pulls/{number}/merge", post(merge_pull))
+        .route(
+            "/repos/{id}/comments/{comment_id}",
+            patch(edit_comment).delete(delete_comment),
+        )
+}
+
+fn store_err(what: &'static str) -> impl Fn(crate::error::Error) -> ApiError {
+    move |e| ApiError::from_store(e, what)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Issue,
+    Pull,
+}
+
+impl Kind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Issue => "issue",
+            Self::Pull => "pull",
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Self::Issue => "Issue",
+            Self::Pull => "Pull request",
+        }
+    }
+}
+
+// ---------- access ----------
+
+/// The repository, if the caller may read it.
+async fn readable_repo(
+    state: &Arc<AppState>,
+    auth: &OptionalAuth,
+    id: &str,
+) -> Result<Repo, ApiError> {
+    let repo = state
+        .store
+        .get_repo_by_id(id)
+        .await
+        .map_err(store_err("Failed to load repository"))?
+        .ok_or_else(|| ApiError::not_found("Repository not found"))?;
+    check_content_access(state, auth, &repo).await?;
+    Ok(repo)
+}
+
+/// What the signed-in caller may do in a repository.
+struct Standing {
+    user: User,
+    can_read: bool,
+    can_write: bool,
+    can_admin: bool,
+}
+
+async fn standing(
+    state: &Arc<AppState>,
+    auth: &RequirePrincipal,
+    repo: &Repo,
+) -> Result<Standing, ApiError> {
+    let user = state
+        .store
+        .get_user_by_principal_id(&auth.principal.id)
+        .await
+        .map_err(store_err("Failed to load account"))?
+        .ok_or_else(|| ApiError::forbidden("This needs a user account"))?;
+    let has = |p: Permission| async move {
+        if !auth.token.scope_allows(&repo.id, p) {
+            return Ok::<bool, ApiError>(false);
+        }
+        check_repo_permission(state.store.as_ref(), &auth.principal, repo, p).await
+    };
+    let can_read = repo.public && auth.token.scope_allows(&repo.id, Permission::REPO_READ)
+        || has(Permission::REPO_READ).await?;
+    Ok(Standing {
+        user,
+        can_read,
+        can_write: has(Permission::REPO_WRITE).await?,
+        can_admin: has(Permission::REPO_ADMIN).await?,
+    })
+}
+
+/// The repository for a signed-in caller who may read it; anything else is a plain 404.
+async fn repo_for_writer(
+    state: &Arc<AppState>,
+    auth: &RequirePrincipal,
+    id: &str,
+) -> Result<(Repo, Standing), ApiError> {
+    let repo = state
+        .store
+        .get_repo_by_id(id)
+        .await
+        .map_err(store_err("Failed to load repository"))?
+        .ok_or_else(|| ApiError::not_found("Repository not found"))?;
+    let me = standing(state, auth, &repo).await?;
+    if !me.can_read {
+        return Err(ApiError::not_found("Repository not found"));
+    }
+    Ok((repo, me))
+}
+
+/// Viewer rights for the pages, when there is a viewer.
+async fn viewer_rights(
+    state: &Arc<AppState>,
+    auth: &OptionalAuth,
+    repo: &Repo,
+) -> (Option<User>, bool, bool) {
+    let (Some(principal), Some(token)) = (&auth.principal, &auth.token) else {
+        return (None, false, false);
+    };
+    let user = state
+        .store
+        .get_user_by_principal_id(&principal.id)
+        .await
+        .ok()
+        .flatten();
+    let w = token.scope_allows(&repo.id, Permission::REPO_WRITE)
+        && check_repo_permission(
+            state.store.as_ref(),
+            principal,
+            repo,
+            Permission::REPO_WRITE,
+        )
+        .await
+        .unwrap_or(false);
+    let a = token.scope_allows(&repo.id, Permission::REPO_ADMIN)
+        && check_repo_permission(
+            state.store.as_ref(),
+            principal,
+            repo,
+            Permission::REPO_ADMIN,
+        )
+        .await
+        .unwrap_or(false);
+    (user, w, a)
+}
+
+async fn not_too_chatty(state: &Arc<AppState>, user: &User) -> Result<(), ApiError> {
+    let since = Timestamp::now() - SignedDuration::from_hours(1);
+    let n = state
+        .store
+        .count_tracker_posts_since(&user.id, since)
+        .await
+        .map_err(store_err("Failed to check posting limits"))?;
+    if n >= MAX_POSTS_PER_HOUR {
+        return Err(ApiError::too_many_requests(
+            format!(
+                "You can post {MAX_POSTS_PER_HOUR} issues, pull requests and comments per hour"
+            ),
+            std::time::Duration::from_secs(600),
+        ));
+    }
+    Ok(())
+}
+
+// ---------- text ----------
+
+fn clean_title(t: &str) -> Result<String, ApiError> {
+    let t = t.trim();
+    if t.is_empty() {
+        return Err(ApiError::bad_request("A title is required"));
+    }
+    if t.chars().count() > MAX_TITLE_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "The title may be at most {MAX_TITLE_CHARS} characters"
+        )));
+    }
+    if t.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "The title may not contain line breaks or control characters",
+        ));
+    }
+    Ok(t.to_string())
+}
+
+fn clean_body(b: &str, required: bool) -> Result<String, ApiError> {
+    let b = b.replace("\r\n", "\n");
+    let b = b.trim_end();
+    if b.len() > MAX_BODY_BYTES {
+        return Err(ApiError::payload_too_large(format!(
+            "The text may be at most {} KiB",
+            MAX_BODY_BYTES / 1024
+        )));
+    }
+    if b.contains('\0') {
+        return Err(ApiError::bad_request(
+            "The text may not contain NUL characters",
+        ));
+    }
+    if required && b.trim().is_empty() {
+        return Err(ApiError::bad_request("The comment is empty"));
+    }
+    Ok(b.to_string())
+}
+
+struct Render {
+    owner: String,
+    name: String,
+    id: String,
+    reference: String,
+}
+
+impl Render {
+    async fn new(state: &Arc<AppState>, repo: &Repo) -> Self {
+        let owner = state
+            .store
+            .get_namespace(&repo.namespace_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|n| n.name)
+            .unwrap_or_default();
+        let reference =
+            crate::server::content::handlers::repo_path(state, &repo.namespace_id, &repo.name);
+        let reference = open_repo(&reference)
+            .ok()
+            .and_then(|r| get_default_branch(&r))
+            .unwrap_or_else(|| "HEAD".into());
+        Self {
+            owner,
+            name: repo.name.clone(),
+            id: repo.id.clone(),
+            reference,
+        }
+    }
+
+    fn html(&self, text: &str) -> String {
+        if text.is_empty() || text.len() > crate::markdown::MAX_RENDER_BYTES {
+            return String::new();
+        }
+        let page_base = format!("/{}/{}", pct(&self.owner), pct(&self.name));
+        let raw_base = format!("/api/v1/repos/{}/blob", pct(&self.id));
+        crate::markdown::render(
+            text,
+            &crate::markdown::Links {
+                page_base: &page_base,
+                raw_base: &raw_base,
+                reference: &self.reference,
+                dir: "",
+            },
+        )
+    }
+}
+
+fn to_value<T: Serialize>(v: &T) -> serde_json::Value {
+    serde_json::to_value(v).unwrap_or(serde_json::Value::Null)
+}
+
+fn pct(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+// ---------- views ----------
+
+#[derive(Serialize)]
+struct Summary<'a> {
+    number: i64,
+    title: &'a str,
+    state: &'a str,
+    author: &'a str,
+    comments: i64,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    closed_at: Option<Timestamp>,
+    base_ref: &'a Option<String>,
+    head_ref: &'a Option<String>,
+}
+
+fn summary(i: &Issue) -> Summary<'_> {
+    Summary {
+        number: i.number,
+        title: &i.title,
+        state: &i.state,
+        author: &i.author,
+        comments: i.comments,
+        created_at: i.created_at,
+        updated_at: i.updated_at,
+        closed_at: i.closed_at,
+        base_ref: &i.base_ref,
+        head_ref: &i.head_ref,
+    }
+}
+
+#[derive(Serialize)]
+struct Entry {
+    id: String,
+    event: String,
+    author: String,
+    body: String,
+    body_html: String,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    can_edit: bool,
+}
+
+#[derive(Serialize)]
+struct Rights {
+    signed_in: bool,
+    can_comment: bool,
+    can_edit: bool,
+    can_close: bool,
+    can_merge: bool,
+}
+
+#[derive(Serialize)]
+struct Detail<'a> {
+    #[serde(flatten)]
+    issue: &'a Issue,
+    body_html: String,
+    timeline: Vec<Entry>,
+    rights: Rights,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pull: Option<PullInfo>,
+}
+
+#[derive(Serialize, Default)]
+struct PullInfo {
+    base_exists: bool,
+    head_exists: bool,
+    /// The commits the page is about: live for an open request, recorded otherwise.
+    base_sha: Option<String>,
+    head_sha: Option<String>,
+    ahead: usize,
+    behind: usize,
+    /// `None`: nothing to merge, or not decidable.
+    mergeable: Option<bool>,
+}
+
+fn entries(
+    list: Vec<IssueComment>,
+    render: &Render,
+    me: Option<&User>,
+    can_admin: bool,
+) -> Vec<Entry> {
+    list.into_iter()
+        .map(|c| Entry {
+            can_edit: c.event == "comment"
+                && (can_admin || me.is_some_and(|u| u.id == c.author_id)),
+            body_html: render.html(&c.body),
+            id: c.id,
+            event: c.event,
+            author: c.author,
+            body: c.body,
+            created_at: c.created_at,
+            updated_at: c.updated_at,
+        })
+        .collect()
+}
+
+// ---------- lists ----------
+
+#[derive(Deserialize)]
+struct ListParams {
+    state: Option<String>,
+    q: Option<String>,
+    page: Option<i64>,
+    /// Only those written by this user.
+    author: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ListResponse<'a> {
+    items: Vec<Summary<'a>>,
+    counts: IssueCounts,
+    page: i64,
+    has_more: bool,
+}
+
+async fn list_issues(
+    auth: OptionalAuth,
+    state: State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(p): Query<ListParams>,
+) -> Result<impl IntoResponse, ApiError> {
+    list(auth, state, id, p, Kind::Issue).await
+}
+
+async fn list_pulls(
+    auth: OptionalAuth,
+    state: State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(p): Query<ListParams>,
+) -> Result<impl IntoResponse, ApiError> {
+    list(auth, state, id, p, Kind::Pull).await
+}
+
+async fn list(
+    auth: OptionalAuth,
+    State(state): State<Arc<AppState>>,
+    id: String,
+    p: ListParams,
+    kind: Kind,
+) -> Result<impl IntoResponse, ApiError> {
+    let repo = readable_repo(&state, &auth, &id).await?;
+    let state_filter = match p.state.as_deref() {
+        None | Some("open") => Some("open".to_string()),
+        Some("closed") => Some("closed".to_string()),
+        Some("all") => None,
+        Some(_) => return Err(ApiError::bad_request("state is open, closed or all")),
+    };
+    let author_id = match p.author.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        None => None,
+        Some(name) => match state
+            .store
+            .get_user_by_username(&name.to_lowercase())
+            .await
+            .map_err(store_err("Failed to look up the author"))?
+        {
+            Some(u) => Some(u.id),
+            // nobody by that name has written anything
+            None => Some(String::new()),
+        },
+    };
+    let filter = IssueFilter {
+        kind: kind.as_str().into(),
+        state: state_filter,
+        query: p.q.unwrap_or_default().chars().take(100).collect(),
+        author_id,
+    };
+    let page = p.page.unwrap_or(1).clamp(1, 10_000);
+    let mut items = state
+        .store
+        .list_issues(&repo.id, &filter, PER_PAGE + 1, (page - 1) * PER_PAGE)
+        .await
+        .map_err(store_err("Failed to list"))?;
+    let has_more = items.len() as i64 > PER_PAGE;
+    items.truncate(PER_PAGE as usize);
+    let counts = state
+        .store
+        .count_issues(&repo.id, &filter)
+        .await
+        .map_err(store_err("Failed to count"))?;
+    let out = ListResponse {
+        items: items.iter().map(summary).collect(),
+        counts,
+        page,
+        has_more,
+    };
+    Ok(Json(ApiResponse::success(to_value(&out))))
+}
+
+// ---------- create ----------
+
+#[derive(Deserialize)]
+struct CreateIssue {
+    title: String,
+    #[serde(default)]
+    body: String,
+}
+
+async fn create_issue(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<CreateIssue>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
+    let (title, body) = (clean_title(&req.title)?, clean_body(&req.body, false)?);
+    not_too_chatty(&state, &me.user).await?;
+    let issue = state
+        .store
+        .create_issue(&NewIssue {
+            repo_id: repo.id,
+            kind: "issue".into(),
+            title,
+            body,
+            author_id: me.user.id,
+            base_ref: None,
+            head_ref: None,
+        })
+        .await
+        .map_err(store_err("Failed to create the issue"))?;
+    Ok((StatusCode::CREATED, Json(ApiResponse::success(issue))))
+}
+
+#[derive(Deserialize)]
+struct CreatePull {
+    title: String,
+    #[serde(default)]
+    body: String,
+    base: String,
+    head: String,
+}
+
+async fn create_pull(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<CreatePull>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
+    if !me.can_write {
+        return Err(ApiError::forbidden(
+            "You need write access to this repository to open a pull request",
+        ));
+    }
+    let (title, body) = (clean_title(&req.title)?, clean_body(&req.body, false)?);
+    if req.base == req.head {
+        return Err(ApiError::bad_request(
+            "The base and the head are the same branch",
+        ));
+    }
+    not_too_chatty(&state, &me.user).await?;
+    let _slot = state.guards.heavy_slot().await?;
+    {
+        let git = open_repo(&crate::server::content::handlers::repo_path(
+            &state,
+            &repo.namespace_id,
+            &repo.name,
+        ))?;
+        let (base_oid, head_oid) = (
+            tg::branch_tip(&git, &req.base)
+                .ok_or_else(|| ApiError::bad_request(format!("There is no branch {}", req.base)))?,
+            tg::branch_tip(&git, &req.head)
+                .ok_or_else(|| ApiError::bad_request(format!("There is no branch {}", req.head)))?,
+        );
+        let (ahead, _) = git
+            .graph_ahead_behind(head_oid, base_oid)
+            .map_err(|e| ApiError::internal(format!("Failed to compare: {e}")))?;
+        if ahead == 0 {
+            return Err(ApiError::bad_request(format!(
+                "{} has nothing that {} lacks: there is nothing to merge",
+                req.head, req.base
+            )));
+        }
+    }
+    if state
+        .store
+        .find_open_pull(&repo.id, &req.base, &req.head)
+        .await
+        .map_err(store_err("Failed to check for an existing pull request"))?
+        .is_some()
+    {
+        return Err(ApiError::conflict(
+            "There is already an open pull request for these branches",
+        ));
+    }
+    let issue = state
+        .store
+        .create_issue(&NewIssue {
+            repo_id: repo.id,
+            kind: "pull".into(),
+            title,
+            body,
+            author_id: me.user.id,
+            base_ref: Some(req.base),
+            head_ref: Some(req.head),
+        })
+        .await
+        .map_err(store_err("Failed to create the pull request"))?;
+    Ok((StatusCode::CREATED, Json(ApiResponse::success(issue))))
+}
+
+// ---------- one issue / pull request ----------
+
+async fn find(
+    state: &Arc<AppState>,
+    repo: &Repo,
+    number: i64,
+    kind: Kind,
+) -> Result<Issue, ApiError> {
+    state
+        .store
+        .get_issue(&repo.id, number)
+        .await
+        .map_err(store_err("Failed to load"))?
+        .filter(|i| i.kind == kind.as_str())
+        .ok_or_else(|| ApiError::not_found(format!("{} not found", kind.word())))
+}
+
+async fn get_issue(
+    auth: OptionalAuth,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+) -> Result<impl IntoResponse, ApiError> {
+    detail(auth, state, id, number, Kind::Issue).await
+}
+
+async fn get_pull(
+    auth: OptionalAuth,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+) -> Result<impl IntoResponse, ApiError> {
+    detail(auth, state, id, number, Kind::Pull).await
+}
+
+/// Branch tips and merge standing of a pull request. Open: live. Otherwise: what was recorded.
+fn pull_info(git: &git2::Repository, i: &Issue) -> PullInfo {
+    let (base_ref, head_ref) = (
+        i.base_ref.as_deref().unwrap_or_default(),
+        i.head_ref.as_deref().unwrap_or_default(),
+    );
+    let (live_base, live_head) = (tg::branch_tip(git, base_ref), tg::branch_tip(git, head_ref));
+    let parse = |s: &Option<String>| s.as_deref().and_then(|s| git2::Oid::from_str(s).ok());
+    let (base, head) = if i.state == "open" {
+        (live_base, live_head)
+    } else {
+        (
+            parse(&i.base_sha).or(live_base),
+            parse(&i.head_sha).or(live_head),
+        )
+    };
+    let mut info = PullInfo {
+        base_exists: live_base.is_some(),
+        head_exists: live_head.is_some(),
+        base_sha: base.map(|o| o.to_string()),
+        head_sha: head.map(|o| o.to_string()),
+        ..PullInfo::default()
+    };
+    if let (Some(b), Some(h)) = (base, head)
+        && let Ok(s) = tg::standing(git, b, h)
+    {
+        info.ahead = s.ahead;
+        info.behind = s.behind;
+        // only an open request can still be merged
+        if i.state == "open" {
+            info.mergeable = s.mergeable;
+        }
+    }
+    info
+}
+
+async fn detail(
+    auth: OptionalAuth,
+    state: Arc<AppState>,
+    id: String,
+    number: i64,
+    kind: Kind,
+) -> Result<impl IntoResponse, ApiError> {
+    let repo = readable_repo(&state, &auth, &id).await?;
+    let issue = find(&state, &repo, number, kind).await?;
+    let render = Render::new(&state, &repo).await;
+    let (me, can_write, can_admin) = viewer_rights(&state, &auth, &repo).await;
+    let list = state
+        .store
+        .list_issue_comments(&issue.id)
+        .await
+        .map_err(store_err("Failed to load the discussion"))?;
+    let pull = if kind == Kind::Pull {
+        let _slot = state.guards.heavy_slot().await?;
+        let git = open_repo(&crate::server::content::handlers::repo_path(
+            &state,
+            &repo.namespace_id,
+            &repo.name,
+        ))?;
+        Some(blocking(|| pull_info(&git, &issue)))
+    } else {
+        None
+    };
+    let is_author = me.as_ref().is_some_and(|u| u.id == issue.author_id);
+    let signed_in = me.is_some();
+    let open = issue.state == "open";
+    let rights = Rights {
+        signed_in,
+        can_comment: signed_in,
+        can_edit: is_author || can_write,
+        can_close: (is_author || can_write) && issue.state != "merged",
+        can_merge: can_write && open && kind == Kind::Pull,
+    };
+    let out = Detail {
+        body_html: render.html(&issue.body),
+        timeline: entries(list, &render, me.as_ref(), can_admin),
+        rights,
+        pull,
+        issue: &issue,
+    };
+    Ok(Json(ApiResponse::success(to_value(&out))))
+}
+
+#[derive(Deserialize)]
+struct UpdateReq {
+    title: Option<String>,
+    body: Option<String>,
+    /// `open` or `closed`.
+    state: Option<String>,
+}
+
+async fn update_issue(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+    Json(req): Json<UpdateReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    update(auth, state, id, number, req, Kind::Issue).await
+}
+
+async fn update_pull(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+    Json(req): Json<UpdateReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    update(auth, state, id, number, req, Kind::Pull).await
+}
+
+async fn update(
+    auth: RequirePrincipal,
+    state: Arc<AppState>,
+    id: String,
+    number: i64,
+    req: UpdateReq,
+    kind: Kind,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
+    let issue = find(&state, &repo, number, kind).await?;
+    if !(me.can_write || me.user.id == issue.author_id) {
+        return Err(ApiError::forbidden(
+            "Only the author or someone with write access can change this",
+        ));
+    }
+    if req.title.is_some() || req.body.is_some() {
+        let title = match &req.title {
+            Some(t) => clean_title(t)?,
+            None => issue.title.clone(),
+        };
+        let body = match &req.body {
+            Some(b) => clean_body(b, false)?,
+            None => issue.body.clone(),
+        };
+        state
+            .store
+            .update_issue_text(&issue.id, &title, &body)
+            .await
+            .map_err(store_err("Failed to save"))?;
+    }
+    if let Some(to) = req.state.as_deref() {
+        change_state(&state, &repo, &me, &issue, to, kind).await?;
+    }
+    let fresh = find(&state, &repo, number, kind).await?;
+    Ok(Json(ApiResponse::success(fresh)))
+}
+
+async fn change_state(
+    state: &Arc<AppState>,
+    repo: &Repo,
+    me: &Standing,
+    issue: &Issue,
+    to: &str,
+    kind: Kind,
+) -> Result<(), ApiError> {
+    if to != "open" && to != "closed" {
+        return Err(ApiError::bad_request("state is open or closed"));
+    }
+    if issue.state == "merged" {
+        return Err(ApiError::conflict(
+            "A merged pull request cannot be changed",
+        ));
+    }
+    if issue.state == to {
+        return Ok(());
+    }
+    let (mut base_sha, mut head_sha) = (None, None);
+    if kind == Kind::Pull {
+        let (b, h) = {
+            let git = open_repo(&crate::server::content::handlers::repo_path(
+                state,
+                &repo.namespace_id,
+                &repo.name,
+            ))?;
+            (
+                tg::branch_tip(&git, issue.base_ref.as_deref().unwrap_or_default()),
+                tg::branch_tip(&git, issue.head_ref.as_deref().unwrap_or_default()),
+            )
+        };
+        if to == "open" {
+            // reopening needs both branches, and no other open request for the same pair
+            if b.is_none() || h.is_none() {
+                return Err(ApiError::conflict(
+                    "A branch of this pull request no longer exists, so it cannot be reopened",
+                ));
+            }
+            if state
+                .store
+                .find_open_pull(
+                    &repo.id,
+                    issue.base_ref.as_deref().unwrap_or_default(),
+                    issue.head_ref.as_deref().unwrap_or_default(),
+                )
+                .await
+                .map_err(store_err("Failed to check for an existing pull request"))?
+                .is_some()
+            {
+                return Err(ApiError::conflict(
+                    "There is already an open pull request for these branches",
+                ));
+            }
+        } else {
+            base_sha = b.map(|o| o.to_string());
+            head_sha = h.map(|o| o.to_string());
+        }
+    }
+    let changed = state
+        .store
+        .change_issue_state(
+            &issue.id,
+            &StateChange {
+                from: issue.state.clone(),
+                to: to.into(),
+                actor_id: me.user.id.clone(),
+                base_sha,
+                head_sha,
+                merge_sha: None,
+            },
+        )
+        .await
+        .map_err(store_err("Failed to change the state"))?;
+    if !changed {
+        return Err(ApiError::conflict(
+            "It was changed by someone else just now; reload and try again",
+        ));
+    }
+    Ok(())
+}
+
+// ---------- comments ----------
+
+#[derive(Deserialize)]
+struct CommentReq {
+    body: String,
+}
+
+async fn comment_issue(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+    Json(req): Json<CommentReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    comment(auth, state, id, number, req, Kind::Issue).await
+}
+
+async fn comment_pull(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+    Json(req): Json<CommentReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    comment(auth, state, id, number, req, Kind::Pull).await
+}
+
+async fn comment(
+    auth: RequirePrincipal,
+    state: Arc<AppState>,
+    id: String,
+    number: i64,
+    req: CommentReq,
+    kind: Kind,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
+    let issue = find(&state, &repo, number, kind).await?;
+    let body = clean_body(&req.body, true)?;
+    not_too_chatty(&state, &me.user).await?;
+    let c = state
+        .store
+        .add_issue_comment(&issue.id, &me.user.id, &body)
+        .await
+        .map_err(store_err("Failed to save the comment"))?;
+    let render = Render::new(&state, &repo).await;
+    let entry = entries(vec![c], &render, Some(&me.user), me.can_admin).remove(0);
+    Ok((StatusCode::CREATED, Json(ApiResponse::success(entry))))
+}
+
+async fn own_comment(
+    state: &Arc<AppState>,
+    auth: &RequirePrincipal,
+    id: &str,
+    comment_id: &str,
+) -> Result<(Repo, Standing, IssueComment), ApiError> {
+    let (repo, me) = repo_for_writer(state, auth, id).await?;
+    let (c, repo_id) = state
+        .store
+        .get_issue_comment(comment_id)
+        .await
+        .map_err(store_err("Failed to load the comment"))?
+        .ok_or_else(|| ApiError::not_found("Comment not found"))?;
+    if repo_id != repo.id || c.event != "comment" {
+        return Err(ApiError::not_found("Comment not found"));
+    }
+    if !(me.can_admin || me.user.id == c.author_id) {
+        return Err(ApiError::forbidden(
+            "Only the author or a repository administrator can change a comment",
+        ));
+    }
+    Ok((repo, me, c))
+}
+
+async fn edit_comment(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, comment_id)): Path<(String, String)>,
+    Json(req): Json<CommentReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, me, c) = own_comment(&state, &auth, &id, &comment_id).await?;
+    let body = clean_body(&req.body, true)?;
+    state
+        .store
+        .update_issue_comment(&c.id, &body)
+        .await
+        .map_err(store_err("Failed to save the comment"))?;
+    let (fresh, _) = state
+        .store
+        .get_issue_comment(&c.id)
+        .await
+        .map_err(store_err("Failed to load the comment"))?
+        .ok_or_else(|| ApiError::not_found("Comment not found"))?;
+    let render = Render::new(&state, &repo).await;
+    let entry = entries(vec![fresh], &render, Some(&me.user), me.can_admin).remove(0);
+    Ok(Json(ApiResponse::success(entry)))
+}
+
+async fn delete_comment(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, comment_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (_repo, _me, c) = own_comment(&state, &auth, &id, &comment_id).await?;
+    state
+        .store
+        .delete_issue_comment(&c.id)
+        .await
+        .map_err(store_err("Failed to delete the comment"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------- pull request: diff, commits, merge ----------
+
+/// The commits a pull request stands at, and the git repository.
+async fn pull_commits_of(
+    state: &Arc<AppState>,
+    auth: &OptionalAuth,
+    id: &str,
+    number: i64,
+) -> Result<(Repo, Issue, git2::Repository, git2::Oid, git2::Oid), ApiError> {
+    let repo = readable_repo(state, auth, id).await?;
+    let issue = find(state, &repo, number, Kind::Pull).await?;
+    let git = open_repo(&crate::server::content::handlers::repo_path(
+        state,
+        &repo.namespace_id,
+        &repo.name,
+    ))?;
+    let info = pull_info(&git, &issue);
+    let oid = |s: &Option<String>| s.as_deref().and_then(|s| git2::Oid::from_str(s).ok());
+    match (oid(&info.base_sha), oid(&info.head_sha)) {
+        (Some(b), Some(h)) => Ok((repo, issue, git, b, h)),
+        _ => Err(ApiError::conflict(
+            "A branch of this pull request no longer exists",
+        )),
+    }
+}
+
+async fn pull_diff(
+    auth: OptionalAuth,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+) -> Result<impl IntoResponse, ApiError> {
+    let _slot = state.guards.heavy_slot().await?;
+    let (_repo, _issue, git, base, head) = pull_commits_of(&state, &auth, &id, number).await?;
+    let (base_sha, patch, stats) = blocking(|| -> Result<_, ApiError> {
+        // what the pull request changes: head against the point the branches parted
+        let from = git.merge_base(base, head).unwrap_or(base);
+        let from_commit = get_commit(&git, from)?;
+        let from_tree = get_tree(&git, &from_commit)?;
+        let head_commit = get_commit(&git, head)?;
+        let head_tree = get_tree(&git, &head_commit)?;
+        let (patch, stats) = build_diff(&git, Some(&from_tree), &head_tree)?;
+        Ok((from.to_string(), patch, stats))
+    })?;
+    Ok(Json(ApiResponse::success(DiffResponse {
+        base_sha: Some(base_sha),
+        head_sha: head.to_string(),
+        stats,
+        patch,
+    })))
+}
+
+#[derive(Serialize)]
+struct CommitList {
+    commits: Vec<CommitResponse>,
+    /// More than are listed.
+    truncated: bool,
+}
+
+async fn pull_commits(
+    auth: OptionalAuth,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+) -> Result<impl IntoResponse, ApiError> {
+    let _slot = state.guards.heavy_slot().await?;
+    let (_repo, _issue, git, base, head) = pull_commits_of(&state, &auth, &id, number).await?;
+    let list = blocking(|| -> Result<CommitList, ApiError> {
+        let mut walk = git
+            .revwalk()
+            .map_err(|e| ApiError::internal(format!("Failed to walk history: {e}")))?;
+        walk.push(head)
+            .and_then(|()| walk.hide(base))
+            .map_err(|e| ApiError::internal(format!("Failed to walk history: {e}")))?;
+        let mut commits = Vec::new();
+        let mut truncated = false;
+        for oid in walk {
+            let oid = oid.map_err(|e| ApiError::internal(format!("History error: {e}")))?;
+            if commits.len() == MAX_PULL_COMMITS {
+                truncated = true;
+                break;
+            }
+            let c = get_commit(&git, oid)?;
+            commits.push(commit_to_response(&c, None::<CommitStats>));
+        }
+        Ok(CommitList { commits, truncated })
+    })?;
+    Ok(Json(ApiResponse::success(list)))
+}
+
+struct MergeDone {
+    /// Branch tips just before the merge: (base, head).
+    before: (Option<git2::Oid>, Option<git2::Oid>),
+    new: git2::Oid,
+}
+
+/// The git work of a merge, in one synchronous function (git handles are not `Send`).
+fn run_merge(
+    state: &AppState,
+    repo: &Repo,
+    issue: &Issue,
+    user: &User,
+    method: Method,
+) -> Result<MergeDone, ApiError> {
+    let (base, head) = (
+        issue.base_ref.clone().unwrap_or_default(),
+        issue.head_ref.clone().unwrap_or_default(),
+    );
+    // the identity on the commit is a no-reply address: an account's real email is never exposed
+    let name = if user.display_name.trim().is_empty() {
+        user.username.clone()
+    } else {
+        user.display_name.trim().to_string()
+    };
+    let who = git2::Signature::now(
+        &name.replace(['<', '>', '\n'], ""),
+        &format!("{}@users.noreply.girust", user.username),
+    )
+    .map_err(|e| ApiError::internal(format!("Failed to build the author: {e}")))?;
+    let message = match method {
+        Method::Merge => format!(
+            "Merge pull request #{} from {}\n\n{}\n",
+            issue.number, head, issue.title
+        ),
+        Method::Squash => {
+            let body = issue.body.trim();
+            if body.is_empty() {
+                format!("{} (#{})\n", issue.title, issue.number)
+            } else {
+                format!("{} (#{})\n\n{}\n", issue.title, issue.number, body)
+            }
+        }
+    };
+    let git = open_repo(&crate::server::content::handlers::repo_path(
+        state,
+        &repo.namespace_id,
+        &repo.name,
+    ))?;
+    let before = (tg::branch_tip(&git, &base), tg::branch_tip(&git, &head));
+    let new = blocking(|| tg::merge(&git, &base, &head, method, &who, &message)).map_err(
+        |e| match e {
+            MergeError::Conflict => ApiError::conflict(
+                "This pull request has conflicts with the base branch: update the head branch and resolve them first",
+            )
+            .with_code("merge_conflict"),
+            MergeError::BaseMoved => ApiError::conflict(
+                "The base branch changed while merging; nothing was merged. Try again",
+            ),
+            MergeError::NothingToMerge => ApiError::conflict(
+                "There is nothing to merge: the base branch already has everything on the head branch",
+            ),
+            MergeError::MissingBranch(b) => {
+                ApiError::conflict(format!("The branch {b} no longer exists"))
+            }
+            MergeError::Other(m) => ApiError::internal(format!("Merge failed: {m}")),
+        },
+    )?;
+    Ok(MergeDone { before, new })
+}
+
+/// Deletes the head branch after a merge, unless it is the base or the default branch.
+fn delete_head_branch(state: &AppState, repo: &Repo, base: &str, head: &str) {
+    let path = crate::server::content::handlers::repo_path(state, &repo.namespace_id, &repo.name);
+    if let Ok(git) = open_repo(&path) {
+        let default = get_default_branch(&git);
+        if default.as_deref() != Some(head) && head != base {
+            let _ = delete_ref(&git, "branch", head);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct MergeReq {
+    /// `merge` (default) or `squash`.
+    method: Option<String>,
+    /// Delete the head branch afterwards (never the base, never the default branch).
+    #[serde(default)]
+    delete_branch: bool,
+}
+
+async fn merge_pull(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+    Json(req): Json<MergeReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
+    if !me.can_write {
+        return Err(ApiError::forbidden(
+            "You need write access to this repository to merge a pull request",
+        ));
+    }
+    let method = match req.method.as_deref() {
+        None | Some("merge") => Method::Merge,
+        Some("squash") => Method::Squash,
+        Some(_) => return Err(ApiError::bad_request("method is merge or squash")),
+    };
+    let issue = find(&state, &repo, number, Kind::Pull).await?;
+    if issue.state != "open" {
+        return Err(ApiError::conflict("This pull request is not open"));
+    }
+    state.guards.disk_ok()?;
+    let _slot = state.guards.heavy_slot().await?;
+    let done = run_merge(&state, &repo, &issue, &me.user, method)?;
+    let (before, new) = (done.before, done.new);
+    let recorded = state
+        .store
+        .change_issue_state(
+            &issue.id,
+            &StateChange {
+                from: "open".into(),
+                to: "merged".into(),
+                actor_id: me.user.id.clone(),
+                base_sha: before.0.map(|o| o.to_string()),
+                head_sha: before.1.map(|o| o.to_string()),
+                merge_sha: Some(new.to_string()),
+            },
+        )
+        .await
+        .map_err(store_err(
+            "The branch was merged but the pull request could not be updated",
+        ))?;
+    if !recorded {
+        tracing::warn!(repo = %repo.id, number, "pull request changed state during its merge");
+    }
+    let _ = state.store.update_repo_last_push(&repo.id).await;
+    if req.delete_branch {
+        delete_head_branch(
+            &state,
+            &repo,
+            issue.base_ref.as_deref().unwrap_or_default(),
+            issue.head_ref.as_deref().unwrap_or_default(),
+        );
+    }
+    let fresh = find(&state, &repo, number, Kind::Pull).await?;
+    Ok(Json(ApiResponse::success(fresh)))
+}

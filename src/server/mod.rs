@@ -20,6 +20,8 @@ mod router;
 pub mod signup;
 pub mod ssh_keys;
 pub mod storage_ledger;
+pub mod tracker;
+pub mod tracker_git;
 pub mod two_factor;
 pub mod user;
 pub mod user_tokens;

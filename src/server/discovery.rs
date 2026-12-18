@@ -22,7 +22,7 @@ use crate::server::content::git_ops;
 use crate::server::content::handlers::repo_path;
 use crate::server::response::{ApiError, ApiResponse, PaginatedResponse};
 use crate::server::user::access::check_repo_permission;
-use crate::types::{Permission, Repo};
+use crate::types::{IssueFilter, Permission, Repo};
 
 const PAGE: usize = 30;
 
@@ -151,6 +151,8 @@ struct LookupResponse {
     default_branch: Option<String>,
     branches: usize,
     tags: usize,
+    open_issues: i64,
+    open_pulls: i64,
 }
 
 pub async fn lookup(
@@ -181,6 +183,22 @@ pub async fn lookup(
     };
     let owner = owner_of(&state, &ns.name).await?;
     let g = git_summary(&repo_path(&state, &repo.namespace_id, &repo.name));
+    let count = |kind: &str| IssueFilter {
+        kind: kind.into(),
+        ..IssueFilter::default()
+    };
+    let open_issues = state
+        .store
+        .count_issues(&repo.id, &count("issue"))
+        .await
+        .map_err(store_err("Failed to count issues"))?
+        .open;
+    let open_pulls = state
+        .store
+        .count_issues(&repo.id, &count("pull"))
+        .await
+        .map_err(store_err("Failed to count pull requests"))?
+        .open;
     Ok(Json(ApiResponse::success(LookupResponse {
         repo,
         owner,
@@ -189,6 +207,8 @@ pub async fn lookup(
         default_branch: g.default_branch,
         branches: g.branches,
         tags: g.tags,
+        open_issues,
+        open_pulls,
     })))
 }
 

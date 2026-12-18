@@ -1,0 +1,85 @@
+//! Issues and pull requests (one numbered sequence per repository) and their timelines.
+
+use jiff::Timestamp;
+use serde::Serialize;
+
+/// An issue or a pull request. Pull requests carry the branch fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct Issue {
+    pub id: String,
+    pub repo_id: String,
+    pub number: i64,
+    /// `issue` or `pull`.
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    /// `open`, `closed`, or (pull requests only) `merged`.
+    pub state: String,
+    #[serde(skip)]
+    pub author_id: String,
+    /// Username of the author, or `ghost` when the account no longer exists.
+    pub author: String,
+    pub base_ref: Option<String>,
+    pub head_ref: Option<String>,
+    /// The commits the pull request stood at when it stopped being open.
+    pub base_sha: Option<String>,
+    pub head_sha: Option<String>,
+    pub merge_sha: Option<String>,
+    pub merged_by: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub closed_at: Option<Timestamp>,
+    /// Number of comments (not counting events such as "closed").
+    pub comments: i64,
+}
+
+/// One entry of the timeline: a comment, or an event (`closed`, `reopened`, `merged`).
+#[derive(Debug, Clone, Serialize)]
+pub struct IssueComment {
+    pub id: String,
+    pub issue_id: String,
+    pub event: String,
+    #[serde(skip)]
+    pub author_id: String,
+    pub author: String,
+    pub body: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+pub struct NewIssue {
+    pub repo_id: String,
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    pub author_id: String,
+    pub base_ref: Option<String>,
+    pub head_ref: Option<String>,
+}
+
+/// What to list. `state` of `None` lists everything; `closed` includes merged pull requests.
+#[derive(Debug, Clone, Default)]
+pub struct IssueFilter {
+    pub kind: String,
+    pub state: Option<String>,
+    pub query: String,
+    pub author_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+pub struct IssueCounts {
+    pub open: i64,
+    /// Closed, and merged for pull requests.
+    pub closed: i64,
+}
+
+/// A change of state, recorded in the timeline.
+pub struct StateChange {
+    pub from: String,
+    pub to: String,
+    pub actor_id: String,
+    /// Pull requests: the commits to remember (`Some` on close and merge, `None` clears them on reopen).
+    pub base_sha: Option<String>,
+    pub head_sha: Option<String>,
+    pub merge_sha: Option<String>,
+}

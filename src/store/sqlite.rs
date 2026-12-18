@@ -2384,6 +2384,338 @@ impl BlockingStore for SqliteStore {
     fn close(&self) -> Result<()> {
         Ok(())
     }
+
+    // ---- issues and pull requests ----
+
+    fn create_issue(&self, new: &NewIssue) -> Result<Issue> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        let number: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE repo_id = ?1",
+            params![new.repo_id],
+            |r| r.get(0),
+        )?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = format_datetime(&Timestamp::now());
+        tx.execute(
+            "INSERT INTO issues (id, repo_id, number, kind, title, body, state, author_id,
+                                 base_ref, head_ref, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?10, ?10)",
+            params![
+                id,
+                new.repo_id,
+                number,
+                new.kind,
+                new.title,
+                new.body,
+                new.author_id,
+                new.base_ref,
+                new.head_ref,
+                now
+            ],
+        )?;
+        let issue = tx.query_row(
+            &format!("{ISSUE_SELECT} WHERE i.id = ?1"),
+            params![id],
+            row_to_issue,
+        )?;
+        tx.commit()?;
+        Ok(issue)
+    }
+
+    fn get_issue(&self, repo_id: &str, number: i64) -> Result<Option<Issue>> {
+        self.conn()
+            .query_row(
+                &format!("{ISSUE_SELECT} WHERE i.repo_id = ?1 AND i.number = ?2"),
+                params![repo_id, number],
+                row_to_issue,
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    fn list_issues(
+        &self,
+        repo_id: &str,
+        filter: &IssueFilter,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Issue>> {
+        let conn = self.conn();
+        let (clause, args) = issue_filter_sql(repo_id, filter, true);
+        let sql = format!(
+            "{ISSUE_SELECT} WHERE {clause} ORDER BY i.created_at DESC, i.number DESC LIMIT ?{} OFFSET ?{}",
+            args.len() + 1,
+            args.len() + 2
+        );
+        let mut all: Vec<&dyn rusqlite::ToSql> =
+            args.iter().map(|a| a as &dyn rusqlite::ToSql).collect();
+        all.push(&limit);
+        all.push(&offset);
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(all.as_slice(), row_to_issue)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    fn count_issues(&self, repo_id: &str, filter: &IssueFilter) -> Result<IssueCounts> {
+        let conn = self.conn();
+        let (clause, args) = issue_filter_sql(repo_id, filter, false);
+        let sql = format!(
+            "SELECT COALESCE(SUM(i.state = 'open'), 0), COALESCE(SUM(i.state != 'open'), 0)
+             FROM issues i WHERE {clause}"
+        );
+        let all: Vec<&dyn rusqlite::ToSql> =
+            args.iter().map(|a| a as &dyn rusqlite::ToSql).collect();
+        conn.query_row(&sql, all.as_slice(), |r| {
+            Ok(IssueCounts {
+                open: r.get(0)?,
+                closed: r.get(1)?,
+            })
+        })
+        .map_err(Error::from)
+    }
+
+    fn update_issue_text(&self, issue_id: &str, title: &str, body: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE issues SET title = ?2, body = ?3, updated_at = ?4 WHERE id = ?1",
+            params![issue_id, title, body, format_datetime(&Timestamp::now())],
+        )?;
+        Ok(())
+    }
+
+    fn change_issue_state(&self, issue_id: &str, change: &StateChange) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        let now = format_datetime(&Timestamp::now());
+        let open_again = change.to == "open";
+        let changed = tx.execute(
+            "UPDATE issues SET state = ?3, updated_at = ?4,
+                    closed_at = CASE WHEN ?3 = 'open' THEN NULL ELSE ?4 END,
+                    base_sha = ?5, head_sha = ?6, merge_sha = ?7,
+                    merged_by = CASE WHEN ?3 = 'merged' THEN ?8 ELSE NULL END
+             WHERE id = ?1 AND state = ?2",
+            params![
+                issue_id,
+                change.from,
+                change.to,
+                now,
+                change.base_sha,
+                change.head_sha,
+                change.merge_sha,
+                change.actor_id
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        let event = match change.to.as_str() {
+            "merged" => "merged",
+            _ if open_again => "reopened",
+            _ => "closed",
+        };
+        tx.execute(
+            "INSERT INTO issue_comments (id, issue_id, event, author_id, body, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, '', ?5, ?5)",
+            params![
+                uuid::Uuid::new_v4().to_string(),
+                issue_id,
+                event,
+                change.actor_id,
+                now
+            ],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    fn add_issue_comment(
+        &self,
+        issue_id: &str,
+        author_id: &str,
+        body: &str,
+    ) -> Result<IssueComment> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = format_datetime(&Timestamp::now());
+        tx.execute(
+            "INSERT INTO issue_comments (id, issue_id, event, author_id, body, created_at, updated_at)
+             VALUES (?1, ?2, 'comment', ?3, ?4, ?5, ?5)",
+            params![id, issue_id, author_id, body, now],
+        )?;
+        tx.execute(
+            "UPDATE issues SET updated_at = ?2 WHERE id = ?1",
+            params![issue_id, now],
+        )?;
+        let c = tx.query_row(
+            &format!("{COMMENT_SELECT} WHERE c.id = ?1"),
+            params![id],
+            row_to_comment,
+        )?;
+        tx.commit()?;
+        Ok(c)
+    }
+
+    fn list_issue_comments(&self, issue_id: &str) -> Result<Vec<IssueComment>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "{COMMENT_SELECT} WHERE c.issue_id = ?1 ORDER BY c.created_at, c.rowid"
+        ))?;
+        let rows = stmt.query_map(params![issue_id], row_to_comment)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    fn get_issue_comment(&self, id: &str) -> Result<Option<(IssueComment, String)>> {
+        self.conn()
+            .query_row(
+                &format!("{COMMENT_SELECT} JOIN issues i ON i.id = c.issue_id WHERE c.id = ?1")
+                    .replace("SELECT c.id,", "SELECT i.repo_id, c.id,"),
+                params![id],
+                |r| {
+                    let repo_id: String = r.get(0)?;
+                    Ok((row_to_comment_at(r, 1)?, repo_id))
+                },
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    fn update_issue_comment(&self, id: &str, body: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE issue_comments SET body = ?2, updated_at = ?3 WHERE id = ?1 AND event = 'comment'",
+            params![id, body, format_datetime(&Timestamp::now())],
+        )?;
+        Ok(())
+    }
+
+    fn delete_issue_comment(&self, id: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM issue_comments WHERE id = ?1 AND event = 'comment'",
+            params![id],
+        )? > 0)
+    }
+
+    fn count_tracker_posts_since(&self, author_id: &str, since: Timestamp) -> Result<i64> {
+        let since = format_datetime(&since);
+        self.conn()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM issues WHERE author_id = ?1 AND created_at >= ?2)
+                      + (SELECT COUNT(*) FROM issue_comments
+                         WHERE author_id = ?1 AND event = 'comment' AND created_at >= ?2)",
+                params![author_id, since],
+                |r| r.get(0),
+            )
+            .map_err(Error::from)
+    }
+
+    fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>> {
+        self.conn()
+            .query_row(
+                &format!(
+                    "{ISSUE_SELECT} WHERE i.repo_id = ?1 AND i.kind = 'pull' AND i.state = 'open'
+                     AND i.base_ref = ?2 AND i.head_ref = ?3"
+                ),
+                params![repo_id, base, head],
+                row_to_issue,
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+}
+
+// ---- issues and pull requests: row mapping and filters ----
+
+/// Who wrote it is looked up through the account's primary namespace; a deleted account is `ghost`.
+const ISSUE_SELECT: &str = "SELECT i.id, i.repo_id, i.number, i.kind, i.title, i.body, i.state, i.author_id,
+        COALESCE((SELECT n.name FROM users u JOIN principals p ON p.id = u.principal_id
+                  JOIN namespaces n ON n.id = p.primary_namespace_id WHERE u.id = i.author_id), 'ghost'),
+        i.base_ref, i.head_ref, i.base_sha, i.head_sha, i.merge_sha,
+        (SELECT n.name FROM users u JOIN principals p ON p.id = u.principal_id
+         JOIN namespaces n ON n.id = p.primary_namespace_id WHERE u.id = i.merged_by),
+        i.created_at, i.updated_at, i.closed_at,
+        (SELECT COUNT(*) FROM issue_comments c WHERE c.issue_id = i.id AND c.event = 'comment')
+ FROM issues i";
+
+const COMMENT_SELECT: &str = "SELECT c.id, c.issue_id, c.event, c.author_id,
+        COALESCE((SELECT n.name FROM users u JOIN principals p ON p.id = u.principal_id
+                  JOIN namespaces n ON n.id = p.primary_namespace_id WHERE u.id = c.author_id), 'ghost'),
+        c.body, c.created_at, c.updated_at
+ FROM issue_comments c";
+
+fn row_to_issue(r: &rusqlite::Row<'_>) -> rusqlite::Result<Issue> {
+    Ok(Issue {
+        id: r.get(0)?,
+        repo_id: r.get(1)?,
+        number: r.get(2)?,
+        kind: r.get(3)?,
+        title: r.get(4)?,
+        body: r.get(5)?,
+        state: r.get(6)?,
+        author_id: r.get(7)?,
+        author: r.get(8)?,
+        base_ref: r.get(9)?,
+        head_ref: r.get(10)?,
+        base_sha: r.get(11)?,
+        head_sha: r.get(12)?,
+        merge_sha: r.get(13)?,
+        merged_by: r.get(14)?,
+        created_at: parse_datetime(&r.get::<_, String>(15)?),
+        updated_at: parse_datetime(&r.get::<_, String>(16)?),
+        closed_at: r.get::<_, Option<String>>(17)?.map(|s| parse_datetime(&s)),
+        comments: r.get(18)?,
+    })
+}
+
+fn row_to_comment(r: &rusqlite::Row<'_>) -> rusqlite::Result<IssueComment> {
+    row_to_comment_at(r, 0)
+}
+
+fn row_to_comment_at(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<IssueComment> {
+    Ok(IssueComment {
+        id: r.get(at)?,
+        issue_id: r.get(at + 1)?,
+        event: r.get(at + 2)?,
+        author_id: r.get(at + 3)?,
+        author: r.get(at + 4)?,
+        body: r.get(at + 5)?,
+        created_at: parse_datetime(&r.get::<_, String>(at + 6)?),
+        updated_at: parse_datetime(&r.get::<_, String>(at + 7)?),
+    })
+}
+
+/// `WHERE` clause and its arguments for an issue list. `with_state` adds the state filter (the
+/// counts need both states).
+fn issue_filter_sql(repo_id: &str, f: &IssueFilter, with_state: bool) -> (String, Vec<String>) {
+    let mut args = vec![repo_id.to_string(), f.kind.clone()];
+    let mut clause = String::from("i.repo_id = ?1 AND i.kind = ?2");
+    if with_state {
+        match f.state.as_deref() {
+            Some("open") => clause.push_str(" AND i.state = 'open'"),
+            Some("closed") => clause.push_str(" AND i.state != 'open'"),
+            _ => {}
+        }
+    }
+    if let Some(a) = &f.author_id {
+        args.push(a.clone());
+        clause.push_str(&format!(" AND i.author_id = ?{}", args.len()));
+    }
+    let q = f.query.trim();
+    if !q.is_empty() {
+        let like = format!(
+            "%{}%",
+            q.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        args.push(like);
+        let n = args.len();
+        clause.push_str(&format!(
+            " AND (i.title LIKE ?{n} ESCAPE '\\' OR i.body LIKE ?{n} ESCAPE '\\')"
+        ));
+    }
+    (clause, args)
 }
 
 #[cfg(test)]
