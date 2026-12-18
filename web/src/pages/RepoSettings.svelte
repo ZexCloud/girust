@@ -5,6 +5,7 @@
   import RepoHeader from '../components/RepoHeader.svelte';
   import { ApiError, api } from '../lib/api';
   import Avatar from '../components/Avatar.svelte';
+  import Webhooks from '../components/Webhooks.svelte';
   import { dateOnly } from '../lib/format';
   import { lookupRepo, repoUrl } from '../lib/repo';
   import { link, navigate } from '../lib/router.svelte';
@@ -308,6 +309,8 @@
           <label class="check"><input type="checkbox" bind:checked={keyWrite} /> Allow write access</label>
           <button class="btn primary" type="submit">Add deploy key</button>
         </form>
+
+        <Webhooks repoId={info.repo.id} />
 
         <h2 class="u-color-var-danger">Danger zone</h2>
         <div class="box danger">

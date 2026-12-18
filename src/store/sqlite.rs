@@ -3058,6 +3058,153 @@ impl BlockingStore for SqliteStore {
         }
         Ok(reviews)
     }
+
+    // ---- webhooks ----
+
+    fn list_webhooks(&self, repo_id: &str) -> Result<Vec<Webhook>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "{HOOK_SELECT} WHERE repo_id = ?1 ORDER BY created_at, id"
+        ))?;
+        let rows = stmt.query_map(params![repo_id], row_to_hook)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    fn webhooks_for_event(&self, repo_id: &str, event: &str) -> Result<Vec<Webhook>> {
+        Ok(self
+            .list_webhooks(repo_id)?
+            .into_iter()
+            .filter(|h| h.active && h.events.iter().any(|e| e == event))
+            .collect())
+    }
+
+    fn get_webhook(&self, repo_id: &str, id: &str) -> Result<Option<Webhook>> {
+        self.conn()
+            .query_row(
+                &format!("{HOOK_SELECT} WHERE repo_id = ?1 AND id = ?2"),
+                params![repo_id, id],
+                row_to_hook,
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    fn create_webhook(&self, hook: &Webhook, max_per_repo: usize) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        let n: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM webhooks WHERE repo_id = ?1",
+            params![hook.repo_id],
+            |r| r.get(0),
+        )?;
+        if n as usize >= max_per_repo {
+            return Err(Error::LimitExceeded(format!(
+                "at most {max_per_repo} webhooks per repository"
+            )));
+        }
+        tx.execute(
+            "INSERT INTO webhooks (id, repo_id, url, secret, events, active, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![
+                hook.id,
+                hook.repo_id,
+                hook.url,
+                hook.secret,
+                hook.events.join(","),
+                hook.active as i64,
+                format_datetime(&hook.created_at)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn update_webhook(&self, hook: &Webhook) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE webhooks SET url = ?3, secret = ?4, events = ?5, active = ?6, updated_at = ?7
+             WHERE repo_id = ?1 AND id = ?2",
+            params![
+                hook.repo_id,
+                hook.id,
+                hook.url,
+                hook.secret,
+                hook.events.join(","),
+                hook.active as i64,
+                format_datetime(&Timestamp::now())
+            ],
+        )? > 0)
+    }
+
+    fn delete_webhook(&self, repo_id: &str, id: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM webhooks WHERE repo_id = ?1 AND id = ?2",
+            params![repo_id, id],
+        )? > 0)
+    }
+
+    fn record_delivery(&self, d: &WebhookDelivery) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        tx.execute(
+            "INSERT INTO webhook_deliveries (id, hook_id, event, status, error, duration_ms, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                d.id,
+                d.hook_id,
+                d.event,
+                d.status,
+                d.error,
+                d.duration_ms,
+                format_datetime(&d.created_at)
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM webhook_deliveries WHERE hook_id = ?1 AND id NOT IN
+             (SELECT id FROM webhook_deliveries WHERE hook_id = ?1 ORDER BY created_at DESC, id LIMIT 50)",
+            params![d.hook_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn list_deliveries(&self, hook_id: &str, limit: usize) -> Result<Vec<WebhookDelivery>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, hook_id, event, status, error, duration_ms, created_at
+             FROM webhook_deliveries WHERE hook_id = ?1 ORDER BY created_at DESC, id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![hook_id, limit as i64], |r| {
+            Ok(WebhookDelivery {
+                id: r.get(0)?,
+                hook_id: r.get(1)?,
+                event: r.get(2)?,
+                status: r.get(3)?,
+                error: r.get(4)?,
+                duration_ms: r.get(5)?,
+                created_at: parse_datetime(&r.get::<_, String>(6)?),
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    fn list_webhook_secrets(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT id, secret FROM webhooks WHERE secret != '' ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::from)
+    }
+
+    fn update_webhook_secret(&self, id: &str, secret: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE webhooks SET secret = ?2 WHERE id = ?1",
+            params![id, secret],
+        )?;
+        Ok(())
+    }
 }
 
 fn row_to_label(r: &rusqlite::Row<'_>) -> rusqlite::Result<Label> {
@@ -3162,6 +3309,27 @@ const COMMENT_SELECT: &str = "SELECT c.id, c.issue_id, c.event, c.author_id,
                   JOIN namespaces n ON n.id = p.primary_namespace_id WHERE u.id = c.author_id), 'ghost'),
         c.body, c.created_at, c.updated_at
  FROM issue_comments c";
+
+const HOOK_SELECT: &str =
+    "SELECT id, repo_id, url, secret, events, active, created_at, updated_at FROM webhooks";
+
+fn row_to_hook(r: &rusqlite::Row<'_>) -> rusqlite::Result<Webhook> {
+    Ok(Webhook {
+        id: r.get(0)?,
+        repo_id: r.get(1)?,
+        url: r.get(2)?,
+        secret: r.get(3)?,
+        events: r
+            .get::<_, String>(4)?
+            .split(',')
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .collect(),
+        active: r.get::<_, i64>(5)? != 0,
+        created_at: parse_datetime(&r.get::<_, String>(6)?),
+        updated_at: parse_datetime(&r.get::<_, String>(7)?),
+    })
+}
 
 fn row_to_issue(r: &rusqlite::Row<'_>) -> rusqlite::Result<Issue> {
     Ok(Issue {

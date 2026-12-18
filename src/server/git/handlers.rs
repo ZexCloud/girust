@@ -357,6 +357,14 @@ pub async fn git_receive_pack(
     let after_state = Arc::clone(&state);
     let after_path = path.clone();
     let repo_id = repo.id.clone();
+    // webhooks that want push events: what the refs were before, and who is pushing
+    let hook_before = crate::server::webhooks::push_snapshot(&state, &repo.id, &path).await;
+    let hook_repo = repo.clone();
+    let hook_pusher = crate::server::webhooks::pusher_name(
+        &state,
+        ctx.git_auth.principal.as_ref().map(|p| p.id.as_str()),
+    )
+    .await;
 
     match stream_git_service(
         &path,
@@ -378,6 +386,16 @@ pub async fn git_receive_pack(
                 && let Err(e) = after_state.store.update_repo_size(&repo_id, size).await
             {
                 warn!("Failed to update repo size: {e}");
+            }
+            if let Some(before) = hook_before {
+                crate::server::webhooks::push_fire(
+                    &after_state,
+                    &hook_repo,
+                    &after_path,
+                    before,
+                    hook_pusher,
+                )
+                .await;
             }
         },
     ) {

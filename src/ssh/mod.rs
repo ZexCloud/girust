@@ -633,6 +633,13 @@ async fn run_exec(
     // one of the places for git transfers, held until this exchange ends
     let _slot = state.guards.git_slot().await.map_err(|e| e.message)?;
 
+    // webhooks that want push events: the refs as they are before the push
+    let hook_before = if is_write {
+        crate::server::webhooks::push_snapshot(state, &repo.id, &path).await
+    } else {
+        None
+    };
+
     let limits = state.git_limits;
     let mut child = {
         let mut c = git_command(service, git_protocol.as_deref());
@@ -727,6 +734,11 @@ async fn run_exec(
             && let Err(e) = state.store.update_repo_size(&repo.id, size).await
         {
             tracing::warn!("failed to update repo size: {e}");
+        }
+        if let Some(before) = hook_before {
+            let pusher =
+                crate::server::webhooks::pusher_name(state, Some(&identity.principal.id)).await;
+            crate::server::webhooks::push_fire(state, &repo, &path, before, pusher).await;
         }
     }
     Ok(code)

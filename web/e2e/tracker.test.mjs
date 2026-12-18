@@ -451,4 +451,41 @@ describe('issues and pull requests in the browser', () => {
     await alice.context.close();
     await bob.context.close();
   });
+
+  it('manages webhooks from the repository settings, and shows that private targets are refused', async () => {
+    const made = await api('POST', '/repos', { name: 'hooked', public: true });
+    assert.equal(made.status, 201);
+    const alice = await newPage(browser, server);
+    await signedIn(alice, 'alice');
+    const p = alice.page;
+    await p.goto('/alice/hooked/settings');
+    await p.getByRole('heading', { name: 'Webhooks' }).waitFor();
+    await p.getByText('No webhooks yet.').waitFor();
+
+    // an address on a private network is refused with a reason
+    await p.getByLabel('Payload URL').fill('http://127.0.0.1:8080/x');
+    await p.getByRole('button', { name: 'Add webhook' }).click();
+    await p.getByText(/That address is on a private network/).waitFor();
+
+    // a name is accepted; calling it is where the guard acts, and the log says so
+    await p.getByLabel('Payload URL').fill('http://localhost:9/hook');
+    await p.getByLabel(/^Secret/).fill('s3cret');
+    await p.getByRole('button', { name: 'Add webhook' }).click();
+    const hook = p.getByTestId('webhook');
+    await hook.getByText('http://localhost:9/hook').waitFor();
+    await hook.getByText('signed').waitFor();
+    assert.equal(await p.getByText('s3cret').count(), 0, 'the secret is never shown');
+    await hook.getByRole('button', { name: 'Send test' }).click();
+    await hook.getByTestId('hook-test').getByText(/private network/).waitFor();
+    await hook.getByRole('button', { name: 'Deliveries' }).click();
+    await p.getByTestId('deliveries').getByText(/ping/).waitFor();
+
+    await hook.getByRole('button', { name: 'Turn off' }).click();
+    await hook.getByText('off', { exact: true }).waitFor();
+    await hook.getByRole('button', { name: /^Remove webhook/ }).click();
+    await hook.getByRole('button', { name: 'Confirm remove' }).click();
+    await p.getByText('No webhooks yet.').waitFor();
+    assert.deepEqual(alice.problems.filter((x) => !/400/.test(x)), []);
+    await alice.context.close();
+  });
 });

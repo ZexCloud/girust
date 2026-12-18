@@ -113,6 +113,11 @@ from = "girust <noreply@example.org>"
   `email_verification = "required"` unless you want unconfirmed addresses; per-address and per-day limits
   apply (`signups_per_hour_per_client`, `signups_per_day`). Administrators are exempt from
   `required`, and an administrator can confirm an address by hand on the Admin page.
+* **Webhooks** call URLs that repository admins choose, so by default the server refuses any address
+  on a private network (loopback, LAN, link-local, cloud metadata). To let webhooks reach a service on
+  your LAN or this machine, set `webhooks_allow_private = 1` (`GIRUST_WEBHOOKS_ALLOW_PRIVATE=1`); do that
+  only if every repository admin on the instance is trusted. Webhook secrets are sealed with the same key
+  as two-factor secrets and follow `rotate-secret-key` / `reseal-secrets`.
 * **Connection limits:** `header_read_timeout_secs` (default 30) disconnects clients that are too slow
   to send a request (slow-loris) or finish a TLS handshake; `max_connections` (default 10000) is a
   cap on open connections. Request bodies are not timed, so long pushes are fine.

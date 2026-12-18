@@ -51,6 +51,19 @@ pub fn reseal_all(store: &impl BlockingStore, secrets: &SecretBox) -> anyhow::Re
             Err(_) => r.unreadable.push(user_id),
         }
     }
+    // webhook secrets are sealed under the same key
+    for (hook_id, stored) in store.list_webhook_secrets()? {
+        r.total += 1;
+        let ctx = crate::server::webhooks::secret_context(&hook_id);
+        match secrets.open_tracked(&stored, &ctx) {
+            Ok((_, false)) => r.current += 1,
+            Ok((plain, true)) => {
+                store.update_webhook_secret(&hook_id, &secrets.seal(&plain, &ctx))?;
+                r.resealed += 1;
+            }
+            Err(_) => r.unreadable.push(hook_id),
+        }
+    }
     Ok(r)
 }
 

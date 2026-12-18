@@ -30,6 +30,7 @@ pub mod user_tokens;
 pub mod validation;
 pub mod web;
 pub mod web_login;
+pub mod webhooks;
 
 pub use admin::admin_router;
 pub use content::content_router;

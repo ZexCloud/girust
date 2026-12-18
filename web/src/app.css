@@ -604,3 +604,8 @@ label.check { display: inline-flex; align-items: center; gap: 0.4rem; }
 .diff-table .line-comment textarea { width: 100%; }
 .diff-table .line-comment.pending td { border-left: 3px solid var(--accent, #1f9fb5); }
 @media (hover: none) { .diff-table .line-add { visibility: visible; } }
+
+/* webhooks */
+.hook-row { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
+.hook-url { overflow-wrap: anywhere; }
+.hook-log { padding: 0.5rem 1rem 0.75rem; border-top: 1px solid var(--border); background: var(--bg-subtle); display: flex; flex-direction: column; gap: 0.25rem; }

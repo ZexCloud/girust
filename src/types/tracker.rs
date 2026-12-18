@@ -192,3 +192,38 @@ pub struct Review {
     pub created_at: Timestamp,
     pub comments: Vec<LineComment>,
 }
+
+/// Events a webhook can ask for.
+pub const WEBHOOK_EVENTS: &[&str] = &[
+    "push",
+    "issues",
+    "pull_request",
+    "issue_comment",
+    "pull_request_review",
+];
+
+#[derive(Debug, Clone)]
+pub struct Webhook {
+    pub id: String,
+    pub repo_id: String,
+    pub url: String,
+    /// Sealed (see `auth::secretbox`); empty for no signature. Never sent to a client.
+    pub secret: String,
+    pub events: Vec<String>,
+    pub active: bool,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WebhookDelivery {
+    pub id: String,
+    #[serde(skip)]
+    pub hook_id: String,
+    pub event: String,
+    /// The response status, absent if there was no response.
+    pub status: Option<i64>,
+    pub error: String,
+    pub duration_ms: i64,
+    pub created_at: Timestamp,
+}

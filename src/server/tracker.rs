@@ -38,10 +38,12 @@ use crate::server::notifications::{Event, tell};
 use crate::server::response::{ApiError, ApiResponse};
 use crate::server::tracker_git::{self as tg, MergeError, Method};
 use crate::server::user::access::check_repo_permission;
+use crate::server::webhooks::{fire_thread, fire_thread_as};
 use crate::types::{
     Issue, IssueComment, IssueCounts, IssueFilter, Label, NewIssue, NewLineComment, NewReview,
     Permission, Repo, StateChange, User,
 };
+use serde_json::json;
 
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -646,6 +648,15 @@ async fn create_issue(
         },
     )
     .await;
+    fire_thread(
+        &state,
+        &repo,
+        &issue,
+        &me.user.username,
+        "opened",
+        json!({}),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(ApiResponse::success(issue))))
 }
 
@@ -855,6 +866,15 @@ async fn create_pull(
             tell_owner: true,
             only_assigned: None,
         },
+    )
+    .await;
+    fire_thread(
+        &state,
+        &repo,
+        &issue,
+        &me.user.username,
+        "opened",
+        json!({}),
     )
     .await;
     Ok((StatusCode::CREATED, Json(ApiResponse::success(issue))))
@@ -1207,6 +1227,15 @@ async fn change_state(
         },
     )
     .await;
+    fire_thread(
+        state,
+        repo,
+        issue,
+        &me.user.username,
+        if to == "open" { "reopened" } else { "closed" },
+        json!({}),
+    )
+    .await;
     Ok(())
 }
 
@@ -1263,6 +1292,16 @@ async fn comment(
             tell_owner: false,
             only_assigned: None,
         },
+    )
+    .await;
+    fire_thread_as(
+        &state,
+        &repo,
+        &issue,
+        &me.user.username,
+        "issue_comment",
+        "created",
+        json!({ "comment": { "author": me.user.username, "body": body } }),
     )
     .await;
     let render = Render::new(&state, &repo).await;
@@ -1585,6 +1624,18 @@ async fn merge_pull(
         },
     )
     .await;
+    let merged_now = find(&state, &repo, number, Kind::Pull)
+        .await
+        .unwrap_or_else(|_| issue.clone());
+    fire_thread(
+        &state,
+        &repo,
+        &merged_now,
+        &me.user.username,
+        "merged",
+        json!({ "merge_commit": merged_now.merge_sha }),
+    )
+    .await;
     // a branch in someone's fork is theirs to delete, not ours
     if req.delete_branch && !is_cross(&issue) {
         delete_head_branch(
@@ -1831,6 +1882,21 @@ async fn submit_review(
             tell_owner: false,
             only_assigned: None,
         },
+    )
+    .await;
+    fire_thread_as(
+        &state,
+        &repo,
+        &issue,
+        &me.user.username,
+        "pull_request_review",
+        "submitted",
+        json!({ "review": {
+            "state": review.state,
+            "body": review.body,
+            "author": review.author,
+            "line_comments": review.comments.len(),
+        } }),
     )
     .await;
     Ok((StatusCode::CREATED, Json(ApiResponse::success(review))))

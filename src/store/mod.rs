@@ -374,4 +374,21 @@ pub trait BlockingStore: Send + Sync {
     fn add_review(&self, review: &NewReview) -> Result<Review>;
     /// Every review of a pull request, oldest first, with its line comments.
     fn list_reviews(&self, issue_id: &str) -> Result<Vec<Review>>;
+
+    // Webhooks
+    fn list_webhooks(&self, repo_id: &str) -> Result<Vec<Webhook>>;
+    /// The active webhooks of a repository that want `event`.
+    fn webhooks_for_event(&self, repo_id: &str, event: &str) -> Result<Vec<Webhook>>;
+    fn get_webhook(&self, repo_id: &str, id: &str) -> Result<Option<Webhook>>;
+    /// `LimitExceeded` past the per-repository cap.
+    fn create_webhook(&self, hook: &Webhook, max_per_repo: usize) -> Result<()>;
+    fn update_webhook(&self, hook: &Webhook) -> Result<bool>;
+    fn delete_webhook(&self, repo_id: &str, id: &str) -> Result<bool>;
+    /// Keeps the newest 50 deliveries per webhook.
+    fn record_delivery(&self, delivery: &WebhookDelivery) -> Result<()>;
+    fn list_deliveries(&self, hook_id: &str, limit: usize) -> Result<Vec<WebhookDelivery>>;
+    /// Every stored webhook secret as (webhook id, stored value), for re-sealing after a key
+    /// rotation. Webhooks without a secret are left out.
+    fn list_webhook_secrets(&self) -> Result<Vec<(String, String)>>;
+    fn update_webhook_secret(&self, id: &str, secret: &str) -> Result<()>;
 }

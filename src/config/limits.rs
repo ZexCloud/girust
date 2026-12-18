@@ -51,6 +51,10 @@ pub struct Limits {
     /// Accounts the whole server accepts per day through sign-up; 0 = no cap.
     /// (`GIRUST_SIGNUPS_PER_DAY`)
     pub signups_per_day: usize,
+    /// 1 lets webhooks call addresses on private networks (loopback, LAN, link-local); 0 refuses
+    /// them, which keeps a repository admin from making this server probe its own network.
+    /// (`GIRUST_WEBHOOKS_ALLOW_PRIVATE`)
+    pub webhooks_allow_private: usize,
     /// Longest wait for a request header, and for a TLS handshake, in seconds. A client that is
     /// slower is disconnected (slow-loris protection; request bodies are not timed).
     /// (`GIRUST_HEADER_READ_TIMEOUT_SECS`)
@@ -103,6 +107,7 @@ impl Default for Limits {
             audit_retention_days: 0,
             signups_per_hour_per_client: 5,
             signups_per_day: 500,
+            webhooks_allow_private: 0,
             header_read_timeout_secs: 30,
             max_connections: 10_000,
             anonymous_requests_per_minute: 600,
@@ -179,6 +184,7 @@ impl Limits {
             self.signups_per_hour_per_client
         );
         set!("GIRUST_SIGNUPS_PER_DAY", self.signups_per_day);
+        set!("GIRUST_WEBHOOKS_ALLOW_PRIVATE", self.webhooks_allow_private);
         set!(
             "GIRUST_HEADER_READ_TIMEOUT_SECS",
             self.header_read_timeout_secs
@@ -261,6 +267,7 @@ impl Limits {
             10_000,
         )?;
         within("signups_per_day", self.signups_per_day, 0, 1_000_000)?;
+        within("webhooks_allow_private", self.webhooks_allow_private, 0, 1)?;
         within(
             "header_read_timeout_secs",
             self.header_read_timeout_secs,
@@ -392,6 +399,7 @@ mod tests {
             "GIRUST_AUDIT_RETENTION_DAYS",
             "GIRUST_SIGNUPS_PER_HOUR_PER_CLIENT",
             "GIRUST_SIGNUPS_PER_DAY",
+            "GIRUST_WEBHOOKS_ALLOW_PRIVATE",
             "GIRUST_HEADER_READ_TIMEOUT_SECS",
             "GIRUST_MAX_CONNECTIONS",
             "GIRUST_ANONYMOUS_REQUESTS_PER_MINUTE",
@@ -468,6 +476,7 @@ mod tests {
             ("GIRUST_AUDIT_RETENTION_DAYS", "16"),
             ("GIRUST_SIGNUPS_PER_HOUR_PER_CLIENT", "17"),
             ("GIRUST_SIGNUPS_PER_DAY", "18"),
+            ("GIRUST_WEBHOOKS_ALLOW_PRIVATE", "1"),
             ("GIRUST_HEADER_READ_TIMEOUT_SECS", "19"),
             ("GIRUST_MAX_CONNECTIONS", "20"),
             ("GIRUST_ANONYMOUS_REQUESTS_PER_MINUTE", "21"),
@@ -500,6 +509,7 @@ mod tests {
                 audit_retention_days: 16,
                 signups_per_hour_per_client: 17,
                 signups_per_day: 18,
+                webhooks_allow_private: 1,
                 header_read_timeout_secs: 19,
                 max_connections: 20,
                 anonymous_requests_per_minute: 21,

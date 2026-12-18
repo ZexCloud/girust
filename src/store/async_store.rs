@@ -289,6 +289,16 @@ pub trait Store: Send + Sync {
     async fn set_notify_email(&self, user_id: &str, on: bool) -> Result<()>;
     async fn add_review(&self, review: &NewReview) -> Result<Review>;
     async fn list_reviews(&self, issue_id: &str) -> Result<Vec<Review>>;
+    async fn list_webhooks(&self, repo_id: &str) -> Result<Vec<Webhook>>;
+    async fn webhooks_for_event(&self, repo_id: &str, event: &str) -> Result<Vec<Webhook>>;
+    async fn get_webhook(&self, repo_id: &str, id: &str) -> Result<Option<Webhook>>;
+    async fn create_webhook(&self, hook: &Webhook, max_per_repo: usize) -> Result<()>;
+    async fn update_webhook(&self, hook: &Webhook) -> Result<bool>;
+    async fn delete_webhook(&self, repo_id: &str, id: &str) -> Result<bool>;
+    async fn record_delivery(&self, delivery: &WebhookDelivery) -> Result<()>;
+    async fn list_deliveries(&self, hook_id: &str, limit: usize) -> Result<Vec<WebhookDelivery>>;
+    async fn list_webhook_secrets(&self) -> Result<Vec<(String, String)>>;
+    async fn update_webhook_secret(&self, id: &str, secret: &str) -> Result<()>;
 }
 
 #[async_trait]
@@ -868,5 +878,35 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn list_reviews(&self, issue_id: &str) -> Result<Vec<Review>> {
         blocking(|| BlockingStore::list_reviews(self, issue_id))
+    }
+    async fn list_webhooks(&self, repo_id: &str) -> Result<Vec<Webhook>> {
+        blocking(|| BlockingStore::list_webhooks(self, repo_id))
+    }
+    async fn webhooks_for_event(&self, repo_id: &str, event: &str) -> Result<Vec<Webhook>> {
+        blocking(|| BlockingStore::webhooks_for_event(self, repo_id, event))
+    }
+    async fn get_webhook(&self, repo_id: &str, id: &str) -> Result<Option<Webhook>> {
+        blocking(|| BlockingStore::get_webhook(self, repo_id, id))
+    }
+    async fn create_webhook(&self, hook: &Webhook, max_per_repo: usize) -> Result<()> {
+        blocking(|| BlockingStore::create_webhook(self, hook, max_per_repo))
+    }
+    async fn update_webhook(&self, hook: &Webhook) -> Result<bool> {
+        blocking(|| BlockingStore::update_webhook(self, hook))
+    }
+    async fn delete_webhook(&self, repo_id: &str, id: &str) -> Result<bool> {
+        blocking(|| BlockingStore::delete_webhook(self, repo_id, id))
+    }
+    async fn record_delivery(&self, delivery: &WebhookDelivery) -> Result<()> {
+        blocking(|| BlockingStore::record_delivery(self, delivery))
+    }
+    async fn list_deliveries(&self, hook_id: &str, limit: usize) -> Result<Vec<WebhookDelivery>> {
+        blocking(|| BlockingStore::list_deliveries(self, hook_id, limit))
+    }
+    async fn list_webhook_secrets(&self) -> Result<Vec<(String, String)>> {
+        blocking(|| BlockingStore::list_webhook_secrets(self))
+    }
+    async fn update_webhook_secret(&self, id: &str, secret: &str) -> Result<()> {
+        blocking(|| BlockingStore::update_webhook_secret(self, id, secret))
     }
 }
