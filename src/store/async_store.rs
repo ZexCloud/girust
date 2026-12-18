@@ -272,6 +272,21 @@ pub trait Store: Send + Sync {
     async fn set_fork_parent(&self, repo_id: &str, parent_id: &str) -> Result<()>;
     async fn get_fork_parent(&self, repo_id: &str) -> Result<Option<String>>;
     async fn list_fork_ids(&self, parent_id: &str) -> Result<Vec<String>>;
+    async fn notify(&self, items: &[NewNotification]) -> Result<Vec<String>>;
+    async fn list_notifications(
+        &self,
+        user_id: &str,
+        unread_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<NotificationView>>;
+    async fn count_unread_notifications(&self, user_id: &str) -> Result<i64>;
+    async fn mark_notification_read(&self, user_id: &str, id: &str) -> Result<bool>;
+    async fn mark_thread_notification_read(&self, user_id: &str, issue_id: &str) -> Result<()>;
+    async fn mark_all_notifications_read(&self, user_id: &str) -> Result<usize>;
+    async fn thread_participants(&self, issue_id: &str) -> Result<Vec<String>>;
+    async fn get_notify_email(&self, user_id: &str) -> Result<bool>;
+    async fn set_notify_email(&self, user_id: &str, on: bool) -> Result<()>;
 }
 
 #[async_trait]
@@ -812,5 +827,38 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn list_fork_ids(&self, parent_id: &str) -> Result<Vec<String>> {
         blocking(|| BlockingStore::list_fork_ids(self, parent_id))
+    }
+    async fn notify(&self, items: &[NewNotification]) -> Result<Vec<String>> {
+        blocking(|| BlockingStore::notify(self, items))
+    }
+    async fn list_notifications(
+        &self,
+        user_id: &str,
+        unread_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<NotificationView>> {
+        blocking(|| BlockingStore::list_notifications(self, user_id, unread_only, limit, offset))
+    }
+    async fn count_unread_notifications(&self, user_id: &str) -> Result<i64> {
+        blocking(|| BlockingStore::count_unread_notifications(self, user_id))
+    }
+    async fn mark_notification_read(&self, user_id: &str, id: &str) -> Result<bool> {
+        blocking(|| BlockingStore::mark_notification_read(self, user_id, id))
+    }
+    async fn mark_thread_notification_read(&self, user_id: &str, issue_id: &str) -> Result<()> {
+        blocking(|| BlockingStore::mark_thread_notification_read(self, user_id, issue_id))
+    }
+    async fn mark_all_notifications_read(&self, user_id: &str) -> Result<usize> {
+        blocking(|| BlockingStore::mark_all_notifications_read(self, user_id))
+    }
+    async fn thread_participants(&self, issue_id: &str) -> Result<Vec<String>> {
+        blocking(|| BlockingStore::thread_participants(self, issue_id))
+    }
+    async fn get_notify_email(&self, user_id: &str) -> Result<bool> {
+        blocking(|| BlockingStore::get_notify_email(self, user_id))
+    }
+    async fn set_notify_email(&self, user_id: &str, on: bool) -> Result<()> {
+        blocking(|| BlockingStore::set_notify_email(self, user_id, on))
     }
 }

@@ -16,6 +16,24 @@
 
   let { tab = 'profile' }: { tab?: string } = $props();
 
+  let notify = $state<{ email: boolean; email_available: boolean } | null>(null);
+  let notifyErr = $state('');
+  $effect(() => {
+    if (tab !== 'notifications') return;
+    api
+      .request<{ email: boolean; email_available: boolean }>('GET', '/notifications/settings')
+      .then((r) => (notify = r))
+      .catch(() => (notifyErr = 'Your settings could not be loaded.'));
+  });
+  async function saveNotify(on: boolean) {
+    notifyErr = '';
+    try {
+      notify = await api.request('PUT', '/notifications/settings', { email: on });
+    } catch {
+      notifyErr = 'The setting could not be saved.';
+    }
+  }
+
   const TITLES: Record<string, string> = { profile: 'Profile', security: 'Password & security', sessions: 'Sessions', keys: 'SSH keys', tokens: 'Access tokens' };
   $effect(() => setTitle('Settings', TITLES[tab]));
   // ---- profile
@@ -99,6 +117,7 @@
       <a href="/settings" use:link aria-current={tab === 'profile' ? 'page' : undefined}><Icon name="user" /> Profile</a>
       <a href="/settings/security" use:link aria-current={tab === 'security' ? 'page' : undefined}><Icon name="shield" /> Password &amp; security</a>
       <a href="/settings/sessions" use:link aria-current={tab === 'sessions' ? 'page' : undefined}><Icon name="device" /> Sessions</a>
+      <a href="/settings/notifications" use:link aria-current={tab === 'notifications' ? 'page' : undefined}><Icon name="bell" /> Notifications</a>
       <h3>Access</h3>
       <a href="/settings/keys" use:link aria-current={tab === 'keys' ? 'page' : undefined}><Icon name="key" /> SSH keys</a>
       <a href="/settings/tokens" use:link aria-current={tab === 'tokens' ? 'page' : undefined}><Icon name="code" /> Access tokens</a>
@@ -152,6 +171,21 @@
         </form>
         <TwoFactor />
         <Passkeys />
+      {:else if tab === 'notifications'}
+        <h2>Notifications</h2>
+        <p class="muted">You are told when someone mentions you, assigns you, or writes in an issue or pull request you opened or took part in. They are listed under the bell.</p>
+        {#if notifyErr}<Alert message={notifyErr} />{/if}
+        {#if notify}
+          <label class="check">
+            <input type="checkbox" checked={notify.email} disabled={!notify.email_available && !notify.email} onchange={(e) => saveNotify(e.currentTarget.checked)} data-testid="notify-email" />
+            Also send me an email (at most 20 an hour, only for threads I have not read yet)
+          </label>
+          {#if !notify.email_available}
+            <p class="hint" data-testid="notify-email-note">Email needs a mail setup on this server and a confirmed address of yours; until then nothing is sent, even if this is on.</p>
+          {/if}
+        {:else if !notifyErr}
+          <p class="loading">Loading…</p>
+        {/if}
       {:else if tab === 'sessions'}
         <h2>Sessions</h2>
         <p class="muted">Browsers and devices that are signed in to your account.</p>

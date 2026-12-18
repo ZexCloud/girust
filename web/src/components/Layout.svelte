@@ -7,6 +7,7 @@
   import { link, navigate, router } from '../lib/router.svelte';
   import { instance } from '../lib/instance.svelte';
   import { session, signOut } from '../lib/session.svelte';
+  import { refreshUnread, unread, watchUnread } from '../lib/notifications.svelte';
   import { applyTheme, nextTheme, setTheme, storedTheme } from '../lib/theme';
 
   let { children }: { children: Snippet } = $props();
@@ -48,6 +49,16 @@
     }
   }
 
+  // the bell: count now, after every page change, and once a minute
+  $effect(() => {
+    if (!session.user) return;
+    return watchUnread();
+  });
+  $effect(() => {
+    void router.path;
+    void refreshUnread();
+  });
+
   let searchInput: HTMLInputElement | undefined = $state();
   /** `/` jumps to the search box from anywhere that is not a text field. */
   function onKey(e: KeyboardEvent) {
@@ -77,6 +88,9 @@
     </nav>
     <div class="hdr-actions">
       {#if session.user}
+        <a class="hdr-btn" href="/notifications" use:link aria-label={unread.count ? `Notifications, ${unread.count} unread` : 'Notifications'} data-testid="bell">
+          <Icon name="bell" />{#if unread.count}<span class="bell-count" data-testid="bell-count">{unread.count > 99 ? '99+' : unread.count}</span>{/if}
+        </a>
         <Dropdown align="right">
           {#snippet trigger(open, toggle)}
             <button class="hdr-btn" type="button" aria-haspopup="menu" aria-expanded={open} aria-label="Create new" onclick={toggle}>

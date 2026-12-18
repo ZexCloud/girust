@@ -34,6 +34,7 @@ use crate::server::content::git_ops::{
     build_diff, commit_to_response, delete_ref, get_commit, get_default_branch, get_tree, open_repo,
 };
 use crate::server::guards::blocking;
+use crate::server::notifications::{Event, tell};
 use crate::server::response::{ApiError, ApiResponse};
 use crate::server::tracker_git::{self as tg, MergeError, Method};
 use crate::server::user::access::check_repo_permission;
@@ -580,17 +581,30 @@ async fn create_issue(
     let issue = state
         .store
         .create_issue(&NewIssue {
-            repo_id: repo.id,
+            repo_id: repo.id.clone(),
             kind: "issue".into(),
             title,
             body,
-            author_id: me.user.id,
+            author_id: me.user.id.clone(),
             base_ref: None,
             head_ref: None,
             head_repo_id: None,
         })
         .await
         .map_err(store_err("Failed to create the issue"))?;
+    tell(
+        &state,
+        &repo,
+        &issue,
+        Event {
+            actor: &me.user,
+            summary: "opened this issue",
+            text: &issue.body,
+            tell_owner: true,
+            only_assigned: None,
+        },
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(ApiResponse::success(issue))))
 }
 
@@ -765,7 +779,7 @@ async fn create_pull(
             kind: "pull".into(),
             title,
             body,
-            author_id: me.user.id,
+            author_id: me.user.id.clone(),
             base_ref: Some(req.base),
             head_ref: Some(req.head),
             head_repo_id,
@@ -789,6 +803,19 @@ async fn create_pull(
             tracing::warn!(repo = %repo.id, number = issue.number, "could not name the head of a pull request");
         }
     }
+    tell(
+        &state,
+        &repo,
+        &issue,
+        Event {
+            actor: &me.user,
+            summary: "opened this pull request",
+            text: &issue.body,
+            tell_owner: true,
+            only_assigned: None,
+        },
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(ApiResponse::success(issue))))
 }
 
@@ -919,6 +946,13 @@ async fn detail(
     } else {
         None
     };
+    if let Some(u) = &me {
+        // opening a thread is reading its notification
+        let _ = state
+            .store
+            .mark_thread_notification_read(&u.id, &issue.id)
+            .await;
+    }
     let is_author = me.as_ref().is_some_and(|u| u.id == issue.author_id);
     let signed_in = me.is_some();
     let open = issue.state == "open";
@@ -1104,6 +1138,23 @@ async fn change_state(
             "It was changed by someone else just now; reload and try again",
         ));
     }
+    tell(
+        state,
+        repo,
+        issue,
+        Event {
+            actor: &me.user,
+            summary: if to == "open" {
+                "reopened this"
+            } else {
+                "closed this"
+            },
+            text: "",
+            tell_owner: false,
+            only_assigned: None,
+        },
+    )
+    .await;
     Ok(())
 }
 
@@ -1149,6 +1200,19 @@ async fn comment(
         .add_issue_comment(&issue.id, &me.user.id, &body)
         .await
         .map_err(store_err("Failed to save the comment"))?;
+    tell(
+        &state,
+        &repo,
+        &issue,
+        Event {
+            actor: &me.user,
+            summary: "commented",
+            text: &body,
+            tell_owner: false,
+            only_assigned: None,
+        },
+    )
+    .await;
     let render = Render::new(&state, &repo).await;
     let entry = entries(vec![c], &render, Some(&me.user), me.can_admin).remove(0);
     Ok((StatusCode::CREATED, Json(ApiResponse::success(entry))))
@@ -1456,6 +1520,19 @@ async fn merge_pull(
         tracing::warn!(repo = %repo.id, number, "pull request changed state during its merge");
     }
     let _ = state.store.update_repo_last_push(&repo.id).await;
+    tell(
+        &state,
+        &repo,
+        &issue,
+        Event {
+            actor: &me.user,
+            summary: "merged this",
+            text: "",
+            tell_owner: false,
+            only_assigned: None,
+        },
+    )
+    .await;
     // a branch in someone's fork is theirs to delete, not ours
     if req.delete_branch && !is_cross(&issue) {
         delete_head_branch(
@@ -1795,7 +1872,7 @@ async fn set_assignees_pull(
 
 /// Whether `user` could read `repo` (so that assigning them does not draw them into one they
 /// cannot see).
-async fn can_read_repo(state: &Arc<AppState>, user: &User, repo: &Repo) -> bool {
+pub(crate) async fn can_read_repo(state: &Arc<AppState>, user: &User, repo: &Repo) -> bool {
     if !user.is_active {
         return false;
     }
@@ -1823,7 +1900,7 @@ async fn set_assignees(
     req: SetAssignees,
     kind: Kind,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (repo, _me) = triager(&state, &auth, &id).await?;
+    let (repo, me) = triager(&state, &auth, &id).await?;
     let issue = find(&state, &repo, number, kind).await?;
     if req.users.len() > MAX_ASSIGNEES {
         return Err(ApiError::bad_request(format!(
@@ -1831,6 +1908,7 @@ async fn set_assignees(
         )));
     }
     let mut ids = Vec::new();
+    let mut newly: Vec<String> = Vec::new();
     for name in &req.users {
         let user = state
             .store
@@ -1843,6 +1921,13 @@ async fn set_assignees(
                 "{name} cannot see this repository, so cannot be assigned to it"
             )));
         }
+        if !issue
+            .assignees
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(user.username.as_str()))
+        {
+            newly.push(user.id.clone());
+        }
         ids.push(user.id);
     }
     state
@@ -1850,6 +1935,21 @@ async fn set_assignees(
         .set_issue_assignees(&issue.id, &ids)
         .await
         .map_err(store_err("Failed to save the assignees"))?;
+    if !newly.is_empty() {
+        tell(
+            &state,
+            &repo,
+            &issue,
+            Event {
+                actor: &me.user,
+                summary: "assigned you to this",
+                text: "",
+                tell_owner: false,
+                only_assigned: Some(&newly),
+            },
+        )
+        .await;
+    }
     Ok(Json(ApiResponse::success(
         find(&state, &repo, number, kind).await?,
     )))

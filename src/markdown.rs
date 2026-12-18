@@ -32,15 +32,24 @@ pub struct Links<'a> {
     pub threads: bool,
 }
 
-/// `text` with `#123` and `@name` turned into links, or None if it has none. Only where the
-/// character before is not part of a word (`a#1`, `me@host`, `@@x` are left alone), so the text
-/// of an e-mail address or a hash never changes.
-fn linkify<'a>(text: &str, page_base: &str) -> Option<Vec<Event<'a>>> {
+/// What the scanner finds in plain text.
+#[derive(Debug, PartialEq)]
+enum Found {
+    /// `#123`
+    Thread(u32),
+    /// `@name`, lowercased
+    Mention(String),
+}
+
+/// Finds `#123` and `@name` in `text` as `(start, end, what)`. Only where the character before is
+/// not part of a word (`a#1`, `me@host`, `@@x` are left alone), so the text of an e-mail address
+/// or a hash never changes.
+fn scan(text: &str) -> Vec<(usize, usize, Found)> {
     let bytes = text.as_bytes();
     let word =
         |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@' | b'#' | b'/');
-    let mut out: Vec<Event<'a>> = Vec::new();
-    let (mut from, mut i) = (0, 0);
+    let mut out = Vec::new();
+    let mut i = 0;
     while i < bytes.len() {
         let c = bytes[i];
         if (c == b'#' || c == b'@') && (i == 0 || !word(bytes[i - 1])) {
@@ -50,20 +59,16 @@ fn linkify<'a>(text: &str, page_base: &str) -> Option<Vec<Event<'a>>> {
                 while end < bytes.len() && bytes[end].is_ascii_digit() {
                     end += 1;
                 }
-                let ok = end > start
+                let next_is_word = bytes
+                    .get(end)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+                if end > start
                     && end - start <= 9
-                    && !bytes
-                        .get(end)
-                        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                    && text[start..end].parse::<u32>().is_ok_and(|n| n > 0);
-                if ok {
-                    push_link(
-                        &mut out,
-                        &text[from..i],
-                        &text[i..end],
-                        format!("{page_base}/issues/{}", &text[start..end]),
-                    );
-                    from = end;
+                    && !next_is_word
+                    && let Ok(n) = text[start..end].parse::<u32>()
+                    && n > 0
+                {
+                    out.push((i, end, Found::Thread(n)));
                     i = end;
                     continue;
                 }
@@ -73,20 +78,17 @@ fn linkify<'a>(text: &str, page_base: &str) -> Option<Vec<Event<'a>>> {
                 {
                     end += 1;
                 }
-                // a name does not end with a hyphen or underscore, and is not a longer word
+                // a name does not end with a hyphen or underscore
                 while end > start && matches!(bytes[end - 1], b'_' | b'-') {
                     end -= 1;
                 }
                 let first_ok = bytes.get(start).is_some_and(|b| b.is_ascii_alphanumeric());
                 if first_ok && end - start <= 39 {
-                    let name = text[start..end].to_ascii_lowercase();
-                    push_link(
-                        &mut out,
-                        &text[from..i],
-                        &text[i..end],
-                        format!("/{}", enc(&name)),
-                    );
-                    from = end;
+                    out.push((
+                        i,
+                        end,
+                        Found::Mention(text[start..end].to_ascii_lowercase()),
+                    ));
                     i = end;
                     continue;
                 }
@@ -94,13 +96,66 @@ fn linkify<'a>(text: &str, page_base: &str) -> Option<Vec<Event<'a>>> {
         }
         i += 1;
     }
-    if out.is_empty() {
+    out
+}
+
+/// `text` with `#123` and `@name` turned into links, or None if it has none.
+fn linkify<'a>(text: &str, page_base: &str) -> Option<Vec<Event<'a>>> {
+    let found = scan(text);
+    if found.is_empty() {
         return None;
+    }
+    let mut out: Vec<Event<'a>> = Vec::new();
+    let mut from = 0;
+    for (start, end, what) in found {
+        let dest = match what {
+            Found::Thread(n) => format!("{page_base}/issues/{n}"),
+            Found::Mention(name) => format!("/{}", enc(&name)),
+        };
+        push_link(&mut out, &text[from..start], &text[start..end], dest);
+        from = end;
     }
     if from < text.len() {
         out.push(Event::Text(CowStr::from(text[from..].to_string())));
     }
     Some(out)
+}
+
+/// The accounts `@mentioned` in Markdown `text` (lowercase, once each), in the places where a
+/// mention would be shown as a link: not in code, not in links, not escaped.
+pub fn mentions(text: &str) -> Vec<String> {
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_TABLES);
+    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    opts.insert(Options::ENABLE_TASKLISTS);
+    let (mut in_code, mut in_link) = (0usize, 0usize);
+    let mut out: Vec<String> = Vec::new();
+    for (ev, range) in Parser::new_ext(text, opts).into_offset_iter() {
+        match &ev {
+            Event::Start(Tag::CodeBlock(_)) => in_code += 1,
+            Event::End(TagEnd::CodeBlock) => in_code = in_code.saturating_sub(1),
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => in_link += 1,
+            Event::End(TagEnd::Link | TagEnd::Image) => in_link = in_link.saturating_sub(1),
+            Event::Text(t) if in_code == 0 && in_link == 0 && as_typed(text, &range, t) => {
+                for (_, _, what) in scan(t) {
+                    if let Found::Mention(n) = what
+                        && !out.contains(&n)
+                    {
+                        out.push(n);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Text that is exactly what was typed (not an escape or an entity, which are how an author says
+/// "not a reference").
+fn as_typed(source: &str, range: &std::ops::Range<usize>, t: &str) -> bool {
+    source.get(range.clone()) == Some(t)
+        && (range.start == 0 || source.as_bytes()[range.start - 1] != b'\\')
 }
 
 fn push_link<'a>(out: &mut Vec<Event<'a>>, before: &str, shown: &str, dest: String) {
@@ -260,14 +315,11 @@ pub fn render(markdown: &str, links: &Links) -> String {
             _ => {}
         }
         match ev {
-            // text that is not exactly what was typed (an escape, an entity) is left as it is: `\\#12` is
-            // how an author says "not a reference"
             Event::Text(t)
                 if links.threads
                     && in_code == 0
                     && in_link == 0
-                    && markdown.get(range.clone()) == Some(&*t)
-                    && (range.start == 0 || markdown.as_bytes()[range.start - 1] != b'\\') =>
+                    && as_typed(markdown, &range, &t) =>
             {
                 match linkify(&t, links.page_base) {
                     Some(parts) => events.extend(parts),
@@ -627,5 +679,16 @@ mod tests {
         );
         assert!(!h.contains("<script"), "{h}");
         assert!(!h.contains("<img"), "{h}");
+    }
+
+    #[test]
+    fn mentions_are_found_where_they_would_be_links() {
+        assert_eq!(
+            mentions(
+                "hi @Bob and @carol, @bob again, `@code`, [@link](https://x.org), me@x.org, \\@esc\n\n```\n@fenced\n```"
+            ),
+            vec!["bob".to_string(), "carol".to_string()]
+        );
+        assert!(mentions("no one here, 3 @ 4, @-x, @").is_empty());
     }
 }

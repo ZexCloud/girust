@@ -348,4 +348,24 @@ pub trait BlockingStore: Send + Sync {
     fn get_fork_parent(&self, repo_id: &str) -> Result<Option<String>>;
     /// Ids of the repositories forked from `parent_id`, newest first (at most 500).
     fn list_fork_ids(&self, parent_id: &str) -> Result<Vec<String>>;
+
+    // Notifications
+    /// Records the notifications (one per person and thread, newest event wins). Returns the
+    /// ids of the people for whom it just became unread (they had none, or had read it).
+    fn notify(&self, items: &[NewNotification]) -> Result<Vec<String>>;
+    fn list_notifications(
+        &self,
+        user_id: &str,
+        unread_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<NotificationView>>;
+    fn count_unread_notifications(&self, user_id: &str) -> Result<i64>;
+    fn mark_notification_read(&self, user_id: &str, id: &str) -> Result<bool>;
+    fn mark_thread_notification_read(&self, user_id: &str, issue_id: &str) -> Result<()>;
+    fn mark_all_notifications_read(&self, user_id: &str) -> Result<usize>;
+    /// Ids of the people who wrote the thread or commented on it.
+    fn thread_participants(&self, issue_id: &str) -> Result<Vec<String>>;
+    fn get_notify_email(&self, user_id: &str) -> Result<bool>;
+    fn set_notify_email(&self, user_id: &str, on: bool) -> Result<()>;
 }

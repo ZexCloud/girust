@@ -332,4 +332,53 @@ describe('issues and pull requests in the browser', () => {
     assert.deepEqual(alice.problems.filter((x) => !/404/.test(x)), []);
     await alice.context.close();
   });
+
+  it('shows notifications on the bell, lists them, and reading a thread clears it', async () => {
+    // fresh accounts: the others have collected notifications in the tests above
+    await createUser(server, 'erin');
+    await createUser(server, 'finn');
+    const erinToken = await apiLogin(server, 'erin');
+    const made = await fetch(`${server.base}/api/v1/repos`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${erinToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'bellrepo', public: true }),
+    });
+    assert.equal(made.status, 201);
+    const alice = await newPage(browser, server);
+    await signedIn(alice, 'erin');
+    const a = alice.page;
+    await a.goto('/');
+    assert.equal(await a.getByTestId('bell-count').count(), 0, 'nothing yet');
+
+    // bob writes an issue that mentions alice; alice is also the owner
+    const bob = await newPage(browser, server);
+    await signedIn(bob, 'finn');
+    await bob.page.goto('/erin/bellrepo/issues/new');
+    await bob.page.getByLabel('Title').fill('Please look @erin');
+    await bob.page.getByRole('button', { name: 'Create issue' }).click();
+    await bob.page.getByTestId('thread-title').waitFor();
+    assert.equal(await bob.page.getByTestId('bell-count').count(), 0, 'finn is not told about his own doing');
+
+    // alice's bell shows 1 after a page change, the list explains why, opening it clears it
+    await a.goto('/erin/bellrepo');
+    await a.getByTestId('bell-count').getByText('1', { exact: true }).waitFor();
+    await a.getByTestId('bell').click();
+    const row = a.getByTestId('notification').first();
+    await row.getByText('Please look @erin').waitFor();
+    await row.getByText(/finn opened this issue/).waitFor();
+    await row.getByRole('link', { name: 'Please look @erin' }).click();
+    await a.getByTestId('thread-title').waitFor();
+    await a.getByTestId('bell-count').waitFor({ state: 'detached' });
+    await a.goto('/notifications');
+    await a.getByTestId('notification').first().waitFor();
+    await a.getByLabel('Unread only').check();
+    await a.getByText('Nothing unread.').waitFor();
+
+    // the email setting is explained when it cannot work
+    await a.goto('/settings/notifications');
+    await a.getByTestId('notify-email-note').waitFor();
+    for (const bp of [alice, bob]) assert.deepEqual(bp.problems, []);
+    await alice.context.close();
+    await bob.context.close();
+  });
 });

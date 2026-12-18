@@ -2779,6 +2779,169 @@ impl BlockingStore for SqliteStore {
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Error::from)
     }
+
+    // ---- notifications ----
+
+    fn notify(&self, items: &[NewNotification]) -> Result<Vec<String>> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        let now = format_datetime(&Timestamp::now());
+        let mut fresh = Vec::new();
+        for n in items {
+            // 0: none yet, 1: unread, 2: read
+            let before: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT read_at FROM notifications WHERE user_id = ?1 AND issue_id = ?2",
+                    params![n.user_id, n.issue_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            // the reason that says the most stays: being mentioned beats being a bystander
+            tx.execute(
+                "INSERT INTO notifications (id, user_id, issue_id, reason, actor_id, summary, created_at, updated_at, read_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, NULL)
+                 ON CONFLICT(user_id, issue_id) DO UPDATE SET
+                    reason = CASE WHEN notifications.read_at IS NOT NULL THEN excluded.reason
+                                  WHEN (CASE excluded.reason WHEN 'mention' THEN 5 WHEN 'assigned' THEN 4 WHEN 'author' THEN 3 WHEN 'owner' THEN 2 ELSE 1 END)
+                                     > (CASE notifications.reason WHEN 'mention' THEN 5 WHEN 'assigned' THEN 4 WHEN 'author' THEN 3 WHEN 'owner' THEN 2 ELSE 1 END)
+                                  THEN excluded.reason ELSE notifications.reason END,
+                    actor_id = excluded.actor_id,
+                    summary = excluded.summary,
+                    updated_at = excluded.updated_at,
+                    read_at = NULL",
+                params![
+                    uuid::Uuid::new_v4().to_string(),
+                    n.user_id,
+                    n.issue_id,
+                    n.reason,
+                    n.actor_id,
+                    n.summary,
+                    now
+                ],
+            )?;
+            if !matches!(before, Some(None)) {
+                fresh.push(n.user_id.clone());
+            }
+            // a person keeps their newest thousand
+            tx.execute(
+                "DELETE FROM notifications WHERE user_id = ?1 AND id NOT IN
+                 (SELECT id FROM notifications WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT 1000)",
+                params![n.user_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(fresh)
+    }
+
+    fn list_notifications(
+        &self,
+        user_id: &str,
+        unread_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<NotificationView>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT n.id, n.reason, n.summary, COALESCE(a.username, 'ghost'), n.updated_at, n.read_at IS NOT NULL,
+                    i.kind, i.number, i.title, i.state, ns.name, r.name, r.id
+             FROM notifications n
+             JOIN issues i ON i.id = n.issue_id
+             JOIN repos r ON r.id = i.repo_id
+             JOIN namespaces ns ON ns.id = r.namespace_id
+             LEFT JOIN user_accounts a ON a.id = n.actor_id
+             WHERE n.user_id = ?1 AND (?2 = 0 OR n.read_at IS NULL)
+             ORDER BY n.updated_at DESC, n.id
+             LIMIT ?3 OFFSET ?4",
+        )?;
+        let rows = stmt.query_map(
+            params![user_id, unread_only as i64, limit as i64, offset as i64],
+            |r| {
+                Ok(NotificationView {
+                    id: r.get(0)?,
+                    reason: r.get(1)?,
+                    summary: r.get(2)?,
+                    actor: r.get(3)?,
+                    updated_at: parse_datetime(&r.get::<_, String>(4)?),
+                    read: r.get(5)?,
+                    kind: r.get(6)?,
+                    number: r.get(7)?,
+                    title: r.get(8)?,
+                    state: r.get(9)?,
+                    owner: r.get(10)?,
+                    repo: r.get(11)?,
+                    repo_id: r.get(12)?,
+                })
+            },
+        )?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    fn count_unread_notifications(&self, user_id: &str) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM notifications WHERE user_id = ?1 AND read_at IS NULL",
+            params![user_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    fn mark_notification_read(&self, user_id: &str, id: &str) -> Result<bool> {
+        let now = format_datetime(&Timestamp::now());
+        Ok(self.conn().execute(
+            "UPDATE notifications SET read_at = COALESCE(read_at, ?3) WHERE user_id = ?1 AND id = ?2",
+            params![user_id, id, now],
+        )? > 0)
+    }
+
+    fn mark_thread_notification_read(&self, user_id: &str, issue_id: &str) -> Result<()> {
+        let now = format_datetime(&Timestamp::now());
+        self.conn().execute(
+            "UPDATE notifications SET read_at = ?3 WHERE user_id = ?1 AND issue_id = ?2 AND read_at IS NULL",
+            params![user_id, issue_id, now],
+        )?;
+        Ok(())
+    }
+
+    fn mark_all_notifications_read(&self, user_id: &str) -> Result<usize> {
+        let now = format_datetime(&Timestamp::now());
+        Ok(self.conn().execute(
+            "UPDATE notifications SET read_at = ?2 WHERE user_id = ?1 AND read_at IS NULL",
+            params![user_id, now],
+        )?)
+    }
+
+    fn thread_participants(&self, issue_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT author_id FROM issues WHERE id = ?1
+             UNION SELECT author_id FROM issue_comments WHERE issue_id = ?1 AND event = 'comment'",
+        )?;
+        let rows = stmt.query_map(params![issue_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    fn get_notify_email(&self, user_id: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT notify_email FROM user_settings WHERE user_id = ?1",
+                params![user_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            != 0)
+    }
+
+    fn set_notify_email(&self, user_id: &str, on: bool) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO user_settings (user_id, notify_email) VALUES (?1, ?2)
+             ON CONFLICT(user_id) DO UPDATE SET notify_email = excluded.notify_email",
+            params![user_id, on as i64],
+        )?;
+        Ok(())
+    }
 }
 
 fn row_to_label(r: &rusqlite::Row<'_>) -> rusqlite::Result<Label> {

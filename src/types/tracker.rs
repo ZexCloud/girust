@@ -115,3 +115,35 @@ pub struct LabelRef {
     pub color: String,
     pub description: String,
 }
+
+/// Something to tell a person about a thread.
+#[derive(Debug, Clone)]
+pub struct NewNotification {
+    pub user_id: String,
+    pub issue_id: String,
+    /// `mention`, `assigned`, `author`, `participating` or `owner`.
+    pub reason: String,
+    pub actor_id: String,
+    /// What happened, in a few words ("commented", "closed this").
+    pub summary: String,
+}
+
+/// A notification as the list shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct NotificationView {
+    pub id: String,
+    pub reason: String,
+    pub summary: String,
+    /// Who did it (`ghost` if the account is gone).
+    pub actor: String,
+    pub updated_at: Timestamp,
+    pub read: bool,
+    pub kind: String,
+    pub number: i64,
+    pub title: String,
+    pub state: String,
+    pub owner: String,
+    pub repo: String,
+    #[serde(skip)]
+    pub repo_id: String,
+}

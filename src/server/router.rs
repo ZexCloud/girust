@@ -205,6 +205,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
                 .merge(super::collaborators::router())
                 .merge(super::discovery::router())
                 .merge(super::forks::router())
+                .merge(super::notifications::router())
                 .merge(super::signup::router())
                 .merge(super::tracker::router())
                 .merge(super::ssh_keys::router())

@@ -241,3 +241,24 @@ export interface PullCommits {
   commits: Commit[];
   truncated: boolean;
 }
+
+export interface NotificationItem {
+  id: string;
+  reason: 'mention' | 'assigned' | 'author' | 'participating' | 'owner';
+  summary: string;
+  actor: string;
+  updated_at: string;
+  read: boolean;
+  kind: 'issue' | 'pull';
+  number: number;
+  title: string;
+  state: 'open' | 'closed' | 'merged';
+  owner: string;
+  repo: string;
+}
+
+export interface NotificationList {
+  items: NotificationItem[];
+  unread: number;
+  has_more: boolean;
+}

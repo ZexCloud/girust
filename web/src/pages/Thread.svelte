@@ -10,6 +10,7 @@
   import { ApiError, api } from '../lib/api';
   import { firstLine, plural, shortSha, timeAgo } from '../lib/format';
   import { lookupRepo } from '../lib/repo';
+  import { refreshUnread } from '../lib/notifications.svelte';
   import { link, navigate } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
   import { setTitle } from '../lib/title';
@@ -64,7 +65,11 @@
     (async () => {
       try {
         info = await lookupRepo(o, n);
-        if (info) await reload();
+        if (info) {
+          await reload();
+          // opening it read its notification
+          void refreshUnread();
+        }
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) {
           // "#12" always links to /issues/12: if that number is a pull request, go there (and back)

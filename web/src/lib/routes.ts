@@ -16,7 +16,8 @@ const TABLE: { name: string; pattern: RegExp; keys: string[] }[] = [
   { name: 'explore', pattern: /^\/explore\/?$/, keys: [] },
   { name: 'new', pattern: /^\/new\/?$/, keys: [] },
   { name: 'admin', pattern: /^\/admin\/?$/, keys: [] },
-  { name: 'settings', pattern: /^\/settings(?:\/(profile|security|keys|tokens|sessions))?\/?$/, keys: ['tab'] },
+  { name: 'notifications', pattern: /^\/notifications\/?$/, keys: [] },
+  { name: 'settings', pattern: /^\/settings(?:\/(profile|security|keys|tokens|sessions|notifications))?\/?$/, keys: ['tab'] },
   // reserved account names can never be owners: anything else under them is simply not a page
   { name: 'not-found', pattern: /^\/(?:settings|admin|login|signup|verify-email|forgot-password|reset-password|new|explore)\/.*$/, keys: [] },
   { name: 'commit', pattern: /^\/([^/]+)\/([^/]+)\/commit\/([0-9a-fA-F]{4,64})\/?$/, keys: ['owner', 'repo', 'sha'] },
@@ -37,7 +38,7 @@ const TABLE: { name: string; pattern: RegExp; keys: string[] }[] = [
 ];
 
 /** Pages that need a signed-in user; everything else can be seen without one. */
-export const NEEDS_LOGIN = new Set(['new', 'admin', 'settings', 'issue-new', 'pull-new', 'fork']);
+export const NEEDS_LOGIN = new Set(['new', 'admin', 'settings', 'issue-new', 'pull-new', 'fork', 'notifications']);
 
 export function matchRoute(path: string): Route {
   for (const r of TABLE) {
