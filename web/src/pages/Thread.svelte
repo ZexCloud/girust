@@ -2,6 +2,8 @@
   import Alert from '../components/Alert.svelte';
   import Avatar from '../components/Avatar.svelte';
   import DiffView from '../components/DiffView.svelte';
+  import Dropdown from '../components/Dropdown.svelte';
+  import LabelChip from '../components/LabelChip.svelte';
   import Icon from '../components/Icon.svelte';
   import Page from '../components/Page.svelte';
   import RepoHeader from '../components/RepoHeader.svelte';
@@ -12,7 +14,7 @@
   import { session } from '../lib/session.svelte';
   import { setTitle } from '../lib/title';
   import { type Kind, stateLabel, stateLook, threadUrl } from '../lib/tracker';
-  import type { Diff, Lookup, PullCommits, Thread, TimelineEntry } from '../lib/types';
+  import type { Diff, Label, Lookup, PullCommits, Thread, TimelineEntry } from '../lib/types';
 
   let { owner, name, kind, number, tab = '' }: { owner: string; name: string; kind: Kind; number: number; tab?: string } = $props();
 
@@ -38,6 +40,10 @@
   let tabError = $state('');
   let method = $state<'merge' | 'squash'>('merge');
   let deleteBranch = $state(false);
+
+  // the sidebar's pickers, loaded when first opened
+  let allLabels = $state<Label[] | null>(null);
+  let people = $state<string[] | null>(null);
 
   const noun = $derived(kind === 'issue' ? 'issue' : 'pull request');
   const repoId = $derived(info ? encodeURIComponent(info.repo.id) : '');
@@ -151,6 +157,27 @@
       notice = 'Merged.';
     }, 'It could not be merged.');
 
+  async function loadLabels() {
+    if (!allLabels) allLabels = (await api.request<Label[]>('GET', `/repos/${repoId}/labels`).catch(() => [])) ?? [];
+  }
+  async function loadPeople() {
+    if (!people) people = (await api.request<string[]>('GET', `/repos/${repoId}/assignable`).catch(() => [])) ?? [];
+  }
+  const toggleLabel = (n: string) =>
+    act(async () => {
+      const have = thread!.labels.map((l) => l.name);
+      const next = have.some((h) => h.toLowerCase() === n.toLowerCase()) ? have.filter((h) => h.toLowerCase() !== n.toLowerCase()) : [...have, n];
+      await api.request('PUT', `${apiBase}/labels`, { labels: next });
+      await reload();
+    }, 'The labels could not be saved.');
+  const toggleAssignee = (n: string) =>
+    act(async () => {
+      const have = thread!.assignees;
+      const next = have.includes(n) ? have.filter((h) => h !== n) : [...have, n];
+      await api.request('PUT', `${apiBase}/assignees`, { users: next });
+      await reload();
+    }, 'The assignees could not be saved.');
+
   const edited = (c: TimelineEntry) => new Date(c.updated_at).getTime() - new Date(c.created_at).getTime() > 2000;
   const look = $derived(thread ? stateLook(kind, thread.state) : null);
   const mergeNote = $derived.by(() => {
@@ -234,6 +261,7 @@
         {#if commits.truncated}<p class="muted">Only the first commits are listed.</p>{/if}
       {:else}<p class="loading">Loading…</p>{/if}
     {:else}
+      <div class="thread-layout">
       <div class="thread">
         <!-- the description is the first entry; its HTML is the server's sanitised rendering (src/markdown.rs) -->
         <div class="comment-card" data-testid="thread-body">
@@ -354,6 +382,49 @@
         {:else if !session.user}
           <p class="muted"><a href={`/login?next=${encodeURIComponent(threadUrl(owner, name, kind, number))}`} use:link>Sign in</a> to join the conversation.</p>
         {/if}
+      </div>
+      <aside class="thread-side" aria-label="Details">
+        <div data-testid="side-labels">
+          <h3>
+            Labels
+            {#if thread.rights.can_triage}
+              <Dropdown align="right" onopen={loadLabels}>
+                {#snippet trigger(open, toggle)}<button class="btn small ghost" type="button" aria-expanded={open} onclick={toggle} aria-label="Edit labels"><Icon name="sliders" size={14} /></button>{/snippet}
+                {#snippet children()}
+                  <div class="menu-head">Apply labels</div>
+                  {#each allLabels ?? [] as l (l.id)}
+                    <label class="pick-row"><input type="checkbox" checked={thread!.labels.some((x) => x.name.toLowerCase() === l.name.toLowerCase())} onchange={() => toggleLabel(l.name)} /> <LabelChip label={l} /></label>
+                  {:else}
+                    <p class="muted u-padding-0p6rem">No labels yet. <a href={`${base}/labels`} use:link>Create some</a>.</p>
+                  {/each}
+                {/snippet}
+              </Dropdown>
+            {/if}
+          </h3>
+          <div class="chips">
+            {#each thread.labels as l (l.name)}<LabelChip label={l} />{:else}<span class="muted">None yet</span>{/each}
+          </div>
+        </div>
+        <div data-testid="side-assignees">
+          <h3>
+            Assignees
+            {#if thread.rights.can_triage}
+              <Dropdown align="right" onopen={loadPeople}>
+                {#snippet trigger(open, toggle)}<button class="btn small ghost" type="button" aria-expanded={open} onclick={toggle} aria-label="Edit assignees"><Icon name="sliders" size={14} /></button>{/snippet}
+                {#snippet children()}
+                  <div class="menu-head">Assign people</div>
+                  {#each people ?? [] as n (n)}
+                    <label class="pick-row"><input type="checkbox" checked={thread!.assignees.includes(n)} onchange={() => toggleAssignee(n)} /> {n}</label>
+                  {/each}
+                {/snippet}
+              </Dropdown>
+            {/if}
+          </h3>
+          <div class="chips">
+            {#each thread.assignees as a (a)}<a href={`/${encodeURIComponent(a)}`} use:link>{a}</a>{:else}<span class="muted">Nobody</span>{/each}
+          </div>
+        </div>
+      </aside>
       </div>
     {/if}
   {/if}

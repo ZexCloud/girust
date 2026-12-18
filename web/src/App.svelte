@@ -14,6 +14,7 @@
   import RepoSettings from './pages/RepoSettings.svelte';
   import Settings from './pages/Settings.svelte';
   import Signup from './pages/Signup.svelte';
+  import Labels from './pages/Labels.svelte';
   import NewThread from './pages/NewThread.svelte';
   import Thread from './pages/Thread.svelte';
   import Tracker from './pages/Tracker.svelte';
@@ -82,6 +83,8 @@
       {#key p('owner') + '/' + p('repo') + route.name}<Tracker owner={p('owner')} name={p('repo')} kind={route.name === 'issues' ? 'issue' : 'pull'} />{/key}
     {:else if route.name === 'issue-new' || route.name === 'pull-new'}
       {#key p('owner') + '/' + p('repo') + route.name}<NewThread owner={p('owner')} name={p('repo')} kind={route.name === 'issue-new' ? 'issue' : 'pull'} />{/key}
+    {:else if route.name === 'labels'}
+      {#key p('owner') + '/' + p('repo')}<Labels owner={p('owner')} name={p('repo')} />{/key}
     {:else if route.name === 'issue' || route.name === 'pull'}
       {#key p('owner') + '/' + p('repo') + route.name + p('number')}<Thread owner={p('owner')} name={p('repo')} kind={route.name === 'issue' ? 'issue' : 'pull'} number={Number(p('number'))} tab={p('tab')} />{/key}
     {:else if route.name === 'commit'}

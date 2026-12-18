@@ -323,4 +323,16 @@ pub trait BlockingStore: Send + Sync {
     /// Issues, pull requests and comments written by a user since `since` (for spam control).
     fn count_tracker_posts_since(&self, author_id: &str, since: Timestamp) -> Result<i64>;
     fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>>;
+
+    // Labels and assignees
+    fn list_labels(&self, repo_id: &str) -> Result<Vec<Label>>;
+    fn get_label_by_name(&self, repo_id: &str, name: &str) -> Result<Option<Label>>;
+    /// `Err(AlreadyExists)` when the repository already has a label of that name.
+    fn create_label(&self, label: &Label) -> Result<()>;
+    fn update_label(&self, label: &Label) -> Result<()>;
+    fn delete_label(&self, repo_id: &str, id: &str) -> Result<bool>;
+    /// Replaces the labels of an issue (ids of labels of the same repository).
+    fn set_issue_labels(&self, issue_id: &str, label_ids: &[String]) -> Result<()>;
+    /// Replaces the assignees of an issue (user ids).
+    fn set_issue_assignees(&self, issue_id: &str, user_ids: &[String]) -> Result<()>;
 }

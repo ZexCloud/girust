@@ -28,6 +28,7 @@ const TABLE: { name: string; pattern: RegExp; keys: string[] }[] = [
   { name: 'pull-new', pattern: /^\/([^/]+)\/([^/]+)\/pulls\/new\/?$/, keys: ['owner', 'repo'] },
   { name: 'pull', pattern: /^\/([^/]+)\/([^/]+)\/pulls\/(\d+)(?:\/(commits|files))?\/?$/, keys: ['owner', 'repo', 'number', 'tab'] },
   { name: 'pulls', pattern: /^\/([^/]+)\/([^/]+)\/pulls\/?$/, keys: ['owner', 'repo'] },
+  { name: 'labels', pattern: /^\/([^/]+)\/([^/]+)\/labels\/?$/, keys: ['owner', 'repo'] },
   { name: 'repo-settings', pattern: /^\/([^/]+)\/([^/]+)\/settings\/?$/, keys: ['owner', 'repo'] },
   { name: 'repo', pattern: /^\/([^/]+)\/([^/]+)\/?$/, keys: ['owner', 'repo'] },
   { name: 'profile', pattern: /^\/([^/]+)\/?$/, keys: ['owner'] },

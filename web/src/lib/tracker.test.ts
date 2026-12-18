@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { matchRoute } from './routes';
 import { newThreadUrl, stateLook, threadUrl } from './tracker';
+import { labelText } from './labels';
 
 describe('tracker addresses', () => {
   it('builds and matches the pages', () => {
@@ -22,5 +23,16 @@ describe('tracker addresses', () => {
     expect(stateLook('issue', 'open').cls).toBe('st-open');
     expect(stateLook('pull', 'merged')).toEqual({ icon: 'merge', cls: 'st-merged' });
     expect(stateLook('pull', 'closed').cls).toBe('st-closed');
+  });
+
+  it('picks a readable text colour for a label', () => {
+    expect(labelText('#ffffff')).toBe('#1f2328');
+    expect(labelText('#000000')).toBe('#ffffff');
+    expect(labelText('#d73a4a')).toBe('#ffffff');
+    expect(labelText('#a2eeef')).toBe('#1f2328');
+    expect(labelText('not a colour')).toBe('#1f2328');
+  });
+  it('knows the labels page', () => {
+    expect(matchRoute('/al/proj/labels').name).toBe('labels');
   });
 });

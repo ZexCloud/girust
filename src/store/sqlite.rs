@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
 
 use super::BlockingStore;
 use super::pool::{Pool, PooledConn};
@@ -2424,14 +2425,15 @@ impl BlockingStore for SqliteStore {
     }
 
     fn get_issue(&self, repo_id: &str, number: i64) -> Result<Option<Issue>> {
-        self.conn()
+        let conn = self.conn();
+        let found = conn
             .query_row(
                 &format!("{ISSUE_SELECT} WHERE i.repo_id = ?1 AND i.number = ?2"),
                 params![repo_id, number],
                 row_to_issue,
             )
-            .optional()
-            .map_err(Error::from)
+            .optional()?;
+        attach_one(&conn, found).map_err(Error::from)
     }
 
     fn list_issues(
@@ -2454,8 +2456,9 @@ impl BlockingStore for SqliteStore {
         all.push(&offset);
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(all.as_slice(), row_to_issue)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Error::from)
+        let mut issues = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        attach_meta(&conn, &mut issues)?;
+        Ok(issues)
     }
 
     fn count_issues(&self, repo_id: &str, filter: &IssueFilter) -> Result<IssueCounts> {
@@ -2611,7 +2614,8 @@ impl BlockingStore for SqliteStore {
     }
 
     fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>> {
-        self.conn()
+        let conn = self.conn();
+        let found = conn
             .query_row(
                 &format!(
                     "{ISSUE_SELECT} WHERE i.repo_id = ?1 AND i.kind = 'pull' AND i.state = 'open'
@@ -2620,8 +2624,201 @@ impl BlockingStore for SqliteStore {
                 params![repo_id, base, head],
                 row_to_issue,
             )
+            .optional()?;
+        attach_one(&conn, found).map_err(Error::from)
+    }
+
+    // ---- labels and assignees ----
+
+    fn list_labels(&self, repo_id: &str) -> Result<Vec<Label>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT l.id, l.repo_id, l.name, l.color, l.description,
+                    (SELECT COUNT(*) FROM issue_labels il JOIN issues i ON i.id = il.issue_id
+                     WHERE il.label_id = l.id AND i.state = 'open')
+             FROM labels l WHERE l.repo_id = ?1 ORDER BY l.name",
+        )?;
+        let rows = stmt.query_map(params![repo_id], row_to_label)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    fn get_label_by_name(&self, repo_id: &str, name: &str) -> Result<Option<Label>> {
+        self.conn()
+            .query_row(
+                "SELECT id, repo_id, name, color, description, 0 FROM labels
+                 WHERE repo_id = ?1 AND name = ?2",
+                params![repo_id, name],
+                row_to_label,
+            )
             .optional()
             .map_err(Error::from)
+    }
+
+    fn create_label(&self, label: &Label) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO labels (id, repo_id, name, color, description, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                label.id,
+                label.repo_id,
+                label.name,
+                label.color,
+                label.description,
+                format_datetime(&Timestamp::now())
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn update_label(&self, label: &Label) -> Result<()> {
+        let n = self.conn().execute(
+            "UPDATE labels SET name = ?3, color = ?4, description = ?5
+             WHERE id = ?1 AND repo_id = ?2",
+            params![
+                label.id,
+                label.repo_id,
+                label.name,
+                label.color,
+                label.description
+            ],
+        )?;
+        if n == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(())
+    }
+
+    fn delete_label(&self, repo_id: &str, id: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM labels WHERE id = ?1 AND repo_id = ?2",
+            params![id, repo_id],
+        )? > 0)
+    }
+
+    fn set_issue_labels(&self, issue_id: &str, label_ids: &[String]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        tx.execute(
+            "DELETE FROM issue_labels WHERE issue_id = ?1",
+            params![issue_id],
+        )?;
+        for l in label_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO issue_labels (issue_id, label_id) VALUES (?1, ?2)",
+                params![issue_id, l],
+            )?;
+        }
+        tx.execute(
+            "UPDATE issues SET updated_at = ?2 WHERE id = ?1",
+            params![issue_id, format_datetime(&Timestamp::now())],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn set_issue_assignees(&self, issue_id: &str, user_ids: &[String]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        tx.execute(
+            "DELETE FROM issue_assignees WHERE issue_id = ?1",
+            params![issue_id],
+        )?;
+        for u in user_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO issue_assignees (issue_id, user_id) VALUES (?1, ?2)",
+                params![issue_id, u],
+            )?;
+        }
+        tx.execute(
+            "UPDATE issues SET updated_at = ?2 WHERE id = ?1",
+            params![issue_id, format_datetime(&Timestamp::now())],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn row_to_label(r: &rusqlite::Row<'_>) -> rusqlite::Result<Label> {
+    Ok(Label {
+        id: r.get(0)?,
+        repo_id: r.get(1)?,
+        name: r.get(2)?,
+        color: r.get(3)?,
+        description: r.get(4)?,
+        open: r.get(5)?,
+    })
+}
+
+/// Fills in the labels and assignees of `issues` with two queries, however many there are.
+fn attach_meta(conn: &Connection, issues: &mut [Issue]) -> rusqlite::Result<()> {
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = issues.iter().map(|i| i.id.as_str()).collect();
+    let marks = vec!["?"; ids.len()].join(",");
+    let by_id: HashMap<&str, usize> = ids.iter().enumerate().map(|(n, id)| (*id, n)).collect();
+    let args: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|i| i as &dyn rusqlite::ToSql).collect();
+
+    let mut labels: Vec<(usize, LabelRef)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT il.issue_id, l.name, l.color, l.description FROM issue_labels il
+             JOIN labels l ON l.id = il.label_id WHERE il.issue_id IN ({marks}) ORDER BY l.name"
+        ))?;
+        let rows = stmt.query_map(args.as_slice(), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                LabelRef {
+                    name: r.get(1)?,
+                    color: r.get(2)?,
+                    description: r.get(3)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (id, l) = row?;
+            if let Some(n) = by_id.get(id.as_str()) {
+                labels.push((*n, l));
+            }
+        }
+    }
+    let mut people: Vec<(usize, String)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT a.issue_id, n.name FROM issue_assignees a
+             JOIN users u ON u.id = a.user_id JOIN principals p ON p.id = u.principal_id
+             JOIN namespaces n ON n.id = p.primary_namespace_id
+             WHERE a.issue_id IN ({marks}) ORDER BY n.name"
+        ))?;
+        let rows = stmt.query_map(args.as_slice(), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, name) = row?;
+            if let Some(n) = by_id.get(id.as_str()) {
+                people.push((*n, name));
+            }
+        }
+    }
+    for (n, l) in labels {
+        issues[n].labels.push(l);
+    }
+    for (n, name) in people {
+        issues[n].assignees.push(name);
+    }
+    Ok(())
+}
+
+fn attach_one(conn: &Connection, issue: Option<Issue>) -> rusqlite::Result<Option<Issue>> {
+    match issue {
+        Some(i) => {
+            let mut v = [i];
+            attach_meta(conn, &mut v)?;
+            let [i] = v;
+            Ok(Some(i))
+        }
+        None => Ok(None),
     }
 }
 
@@ -2665,6 +2862,8 @@ fn row_to_issue(r: &rusqlite::Row<'_>) -> rusqlite::Result<Issue> {
         updated_at: parse_datetime(&r.get::<_, String>(16)?),
         closed_at: r.get::<_, Option<String>>(17)?.map(|s| parse_datetime(&s)),
         comments: r.get(18)?,
+        labels: Vec::new(),
+        assignees: Vec::new(),
     })
 }
 
@@ -2700,6 +2899,21 @@ fn issue_filter_sql(repo_id: &str, f: &IssueFilter, with_state: bool) -> (String
     if let Some(a) = &f.author_id {
         args.push(a.clone());
         clause.push_str(&format!(" AND i.author_id = ?{}", args.len()));
+    }
+    if let Some(l) = &f.label {
+        args.push(l.clone());
+        clause.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM issue_labels il JOIN labels l ON l.id = il.label_id
+               WHERE il.issue_id = i.id AND l.name = ?{})",
+            args.len()
+        ));
+    }
+    if let Some(a) = &f.assignee_id {
+        args.push(a.clone());
+        clause.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.user_id = ?{})",
+            args.len()
+        ));
     }
     let q = f.query.trim();
     if !q.is_empty() {

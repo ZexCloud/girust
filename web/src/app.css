@@ -563,3 +563,18 @@ pre.code .tx:empty::after { content: ' '; }
 .pager { display: flex; gap: 0.5rem; justify-content: center; margin: 1rem 0; }
 .notice { background: var(--bg-subtle); border: 1px solid var(--border); padding: 0.5rem 0.8rem; border-radius: 6px; }
 label.check { display: inline-flex; align-items: center; gap: 0.4rem; }
+
+/* labels and the thread sidebar */
+.label-chip { display: inline-block; padding: 0.05rem 0.55rem; border-radius: 2rem; font-size: 0.75rem; font-weight: 600; line-height: 1.4; vertical-align: middle; white-space: nowrap; }
+.thread-row .labels { display: inline-flex; gap: 0.3rem; flex-wrap: wrap; margin-left: 0.4rem; }
+.label-form { padding: 0.9rem 1rem; margin-bottom: 1rem; }
+.label-row { display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 1rem; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.label-name { min-width: 9rem; }
+.thread-layout { display: grid; grid-template-columns: minmax(0, 1fr) 16rem; gap: 1.5rem; align-items: start; }
+.thread-side { display: flex; flex-direction: column; gap: 1.25rem; }
+.thread-side h3 { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.4rem; display: flex; align-items: center; justify-content: space-between; }
+.thread-side .chips { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+.pick-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0.8rem; cursor: pointer; }
+.pick-row:hover { background: var(--bg-subtle); }
+.filter-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.75rem; }
+@media (max-width: 800px) { .thread-layout { grid-template-columns: minmax(0, 1fr); } }

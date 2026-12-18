@@ -154,6 +154,18 @@ export interface Language {
 // issues and pull requests
 export type ThreadState = 'open' | 'closed' | 'merged';
 
+export interface LabelRef {
+  name: string;
+  color: string;
+  description: string;
+}
+
+export interface Label extends LabelRef {
+  id: string;
+  /** Open issues and pull requests carrying it. */
+  open: number;
+}
+
 export interface IssueSummary {
   number: number;
   title: string;
@@ -165,6 +177,8 @@ export interface IssueSummary {
   closed_at?: string | null;
   base_ref?: string | null;
   head_ref?: string | null;
+  labels: LabelRef[];
+  assignees: string[];
 }
 
 export interface IssueList {
@@ -203,7 +217,7 @@ export interface Thread extends IssueSummary {
   merge_sha?: string | null;
   merged_by?: string | null;
   timeline: TimelineEntry[];
-  rights: { signed_in: boolean; can_comment: boolean; can_edit: boolean; can_close: boolean; can_merge: boolean };
+  rights: { signed_in: boolean; can_comment: boolean; can_edit: boolean; can_close: boolean; can_merge: boolean; can_triage: boolean };
   pull?: PullInfo;
 }
 

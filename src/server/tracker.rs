@@ -21,7 +21,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,8 @@ use crate::server::response::{ApiError, ApiResponse};
 use crate::server::tracker_git::{self as tg, MergeError, Method};
 use crate::server::user::access::check_repo_permission;
 use crate::types::{
-    Issue, IssueComment, IssueCounts, IssueFilter, NewIssue, Permission, Repo, StateChange, User,
+    Issue, IssueComment, IssueCounts, IssueFilter, Label, NewIssue, Permission, Repo, StateChange,
+    User,
 };
 
 pub const MAX_TITLE_CHARS: usize = 200;
@@ -69,6 +70,23 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(
             "/repos/{id}/comments/{comment_id}",
             patch(edit_comment).delete(delete_comment),
+        )
+        .route("/repos/{id}/labels", get(list_labels).post(create_label))
+        .route("/repos/{id}/labels/defaults", post(default_labels))
+        .route(
+            "/repos/{id}/labels/{label_id}",
+            patch(edit_label).delete(delete_label),
+        )
+        .route("/repos/{id}/assignable", get(assignable))
+        .route("/repos/{id}/issues/{number}/labels", put(set_labels_issue))
+        .route("/repos/{id}/pulls/{number}/labels", put(set_labels_pull))
+        .route(
+            "/repos/{id}/issues/{number}/assignees",
+            put(set_assignees_issue),
+        )
+        .route(
+            "/repos/{id}/pulls/{number}/assignees",
+            put(set_assignees_pull),
         )
 }
 
@@ -341,6 +359,8 @@ struct Summary<'a> {
     closed_at: Option<Timestamp>,
     base_ref: &'a Option<String>,
     head_ref: &'a Option<String>,
+    labels: &'a [crate::types::LabelRef],
+    assignees: &'a [String],
 }
 
 fn summary(i: &Issue) -> Summary<'_> {
@@ -355,6 +375,8 @@ fn summary(i: &Issue) -> Summary<'_> {
         closed_at: i.closed_at,
         base_ref: &i.base_ref,
         head_ref: &i.head_ref,
+        labels: &i.labels,
+        assignees: &i.assignees,
     }
 }
 
@@ -377,6 +399,8 @@ struct Rights {
     can_edit: bool,
     can_close: bool,
     can_merge: bool,
+    /// May set labels and assignees.
+    can_triage: bool,
 }
 
 #[derive(Serialize)]
@@ -433,6 +457,10 @@ struct ListParams {
     page: Option<i64>,
     /// Only those written by this user.
     author: Option<String>,
+    /// Only those with this label.
+    label: Option<String>,
+    /// Only those assigned to this user.
+    assignee: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -475,24 +503,35 @@ async fn list(
         Some("all") => None,
         Some(_) => return Err(ApiError::bad_request("state is open, closed or all")),
     };
-    let author_id = match p.author.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
-        None => None,
-        Some(name) => match state
-            .store
-            .get_user_by_username(&name.to_lowercase())
-            .await
-            .map_err(store_err("Failed to look up the author"))?
-        {
-            Some(u) => Some(u.id),
-            // nobody by that name has written anything
-            None => Some(String::new()),
-        },
+    let user_id = |name: Option<String>| {
+        let state = state.clone();
+        async move {
+            let Some(name) = name
+                .map(|n| n.trim().to_lowercase())
+                .filter(|n| !n.is_empty())
+            else {
+                return Ok::<_, ApiError>(None);
+            };
+            Ok(Some(
+                state
+                    .store
+                    .get_user_by_username(&name)
+                    .await
+                    .map_err(store_err("Failed to look up the user"))?
+                    // nobody by that name has written or been assigned anything
+                    .map_or_else(String::new, |u| u.id),
+            ))
+        }
     };
+    let author_id = user_id(p.author.clone()).await?;
+    let assignee_id = user_id(p.assignee.clone()).await?;
     let filter = IssueFilter {
         kind: kind.as_str().into(),
         state: state_filter,
         query: p.q.unwrap_or_default().chars().take(100).collect(),
         author_id,
+        assignee_id,
+        label: p.label.filter(|l| !l.trim().is_empty()),
     };
     let page = p.page.unwrap_or(1).clamp(1, 10_000);
     let mut items = state
@@ -733,6 +772,7 @@ async fn detail(
         can_edit: is_author || can_write,
         can_close: (is_author || can_write) && issue.state != "merged",
         can_merge: can_write && open && kind == Kind::Pull,
+        can_triage: can_write,
     };
     let out = Detail {
         body_html: render.html(&issue.body),
@@ -1232,4 +1272,423 @@ async fn merge_pull(
     }
     let fresh = find(&state, &repo, number, Kind::Pull).await?;
     Ok(Json(ApiResponse::success(fresh)))
+}
+
+// ---------- labels and assignees ----------
+
+const MAX_LABELS_PER_REPO: usize = 200;
+const MAX_LABELS_ON_ISSUE: usize = 20;
+const MAX_ASSIGNEES: usize = 10;
+
+/// Labels offered when a repository asks for the usual set.
+const DEFAULT_LABELS: &[(&str, &str, &str)] = &[
+    ("bug", "#d73a4a", "Something is not working"),
+    ("enhancement", "#1f9fb5", "A new feature or an improvement"),
+    (
+        "documentation",
+        "#0075ca",
+        "Improvements or additions to the documentation",
+    ),
+    ("question", "#b04fc6", "Further information is requested"),
+    ("good first issue", "#7057ff", "Good for newcomers"),
+    ("help wanted", "#008672", "Extra attention is needed"),
+    ("duplicate", "#8b949e", "This already exists"),
+    ("wontfix", "#6e7681", "This will not be worked on"),
+];
+
+fn clean_label(
+    name: &str,
+    color: &str,
+    description: &str,
+) -> Result<(String, String, String), ApiError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 50 || name.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "A label name is 1 to 50 characters without line breaks",
+        ));
+    }
+    let color = color.trim().to_ascii_lowercase();
+    let hex = color.strip_prefix('#').unwrap_or("");
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(ApiError::bad_request("A label colour looks like #1f9fb5"));
+    }
+    let description = description.trim();
+    if description.chars().count() > 100 || description.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "A label description is at most 100 characters on one line",
+        ));
+    }
+    Ok((name.to_string(), color, description.to_string()))
+}
+
+#[derive(Serialize)]
+struct LabelView {
+    id: String,
+    name: String,
+    color: String,
+    description: String,
+    open: i64,
+}
+
+fn label_view(l: Label) -> LabelView {
+    LabelView {
+        id: l.id,
+        name: l.name,
+        color: l.color,
+        description: l.description,
+        open: l.open,
+    }
+}
+
+async fn list_labels(
+    auth: OptionalAuth,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let repo = readable_repo(&state, &auth, &id).await?;
+    let labels = state
+        .store
+        .list_labels(&repo.id)
+        .await
+        .map_err(store_err("Failed to list labels"))?;
+    Ok(Json(ApiResponse::success(
+        labels.into_iter().map(label_view).collect::<Vec<_>>(),
+    )))
+}
+
+/// The repository for a caller who may triage it (write access).
+async fn triager(
+    state: &Arc<AppState>,
+    auth: &RequirePrincipal,
+    id: &str,
+) -> Result<(Repo, Standing), ApiError> {
+    let (repo, me) = repo_for_writer(state, auth, id).await?;
+    if !me.can_write {
+        return Err(ApiError::forbidden(
+            "You need write access to this repository to manage labels and assignees",
+        ));
+    }
+    Ok((repo, me))
+}
+
+#[derive(Deserialize)]
+struct LabelReq {
+    name: String,
+    color: String,
+    #[serde(default)]
+    description: String,
+}
+
+#[derive(Deserialize)]
+struct LabelPatch {
+    name: Option<String>,
+    color: Option<String>,
+    description: Option<String>,
+}
+
+fn label_conflict(e: crate::error::Error) -> ApiError {
+    match e {
+        crate::error::Error::AlreadyExists => {
+            ApiError::conflict("This repository already has a label with that name")
+        }
+        other => ApiError::from_store(other, "Failed to save the label"),
+    }
+}
+
+async fn create_label(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<LabelReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, _me) = triager(&state, &auth, &id).await?;
+    let (name, color, description) = clean_label(&req.name, &req.color, &req.description)?;
+    let existing = state
+        .store
+        .list_labels(&repo.id)
+        .await
+        .map_err(store_err("Failed to list labels"))?;
+    if existing.len() >= MAX_LABELS_PER_REPO {
+        return Err(ApiError::bad_request(format!(
+            "A repository can have at most {MAX_LABELS_PER_REPO} labels"
+        )));
+    }
+    let label = Label {
+        id: uuid::Uuid::new_v4().to_string(),
+        repo_id: repo.id,
+        name,
+        color,
+        description,
+        open: 0,
+    };
+    state
+        .store
+        .create_label(&label)
+        .await
+        .map_err(label_conflict)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiResponse::success(label_view(label))),
+    ))
+}
+
+async fn default_labels(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, _me) = triager(&state, &auth, &id).await?;
+    for (name, color, description) in DEFAULT_LABELS {
+        let label = Label {
+            id: uuid::Uuid::new_v4().to_string(),
+            repo_id: repo.id.clone(),
+            name: (*name).into(),
+            color: (*color).into(),
+            description: (*description).into(),
+            open: 0,
+        };
+        match state.store.create_label(&label).await {
+            Ok(()) | Err(crate::error::Error::AlreadyExists) => {}
+            Err(e) => return Err(ApiError::from_store(e, "Failed to create the labels")),
+        }
+    }
+    let labels = state
+        .store
+        .list_labels(&repo.id)
+        .await
+        .map_err(store_err("Failed to list labels"))?;
+    Ok(Json(ApiResponse::success(
+        labels.into_iter().map(label_view).collect::<Vec<_>>(),
+    )))
+}
+
+async fn edit_label(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, label_id)): Path<(String, String)>,
+    Json(req): Json<LabelPatch>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, _me) = triager(&state, &auth, &id).await?;
+    let current = state
+        .store
+        .list_labels(&repo.id)
+        .await
+        .map_err(store_err("Failed to list labels"))?
+        .into_iter()
+        .find(|l| l.id == label_id)
+        .ok_or_else(|| ApiError::not_found("Label not found"))?;
+    let (name, color, description) = clean_label(
+        req.name.as_deref().unwrap_or(&current.name),
+        req.color.as_deref().unwrap_or(&current.color),
+        req.description.as_deref().unwrap_or(&current.description),
+    )?;
+    let label = Label {
+        name,
+        color,
+        description,
+        ..current
+    };
+    state
+        .store
+        .update_label(&label)
+        .await
+        .map_err(label_conflict)?;
+    Ok(Json(ApiResponse::success(label_view(label))))
+}
+
+async fn delete_label(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, label_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, _me) = triager(&state, &auth, &id).await?;
+    let gone = state
+        .store
+        .delete_label(&repo.id, &label_id)
+        .await
+        .map_err(store_err("Failed to delete the label"))?;
+    if !gone {
+        return Err(ApiError::not_found("Label not found"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct SetLabels {
+    labels: Vec<String>,
+}
+
+async fn set_labels_issue(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+    Json(req): Json<SetLabels>,
+) -> Result<impl IntoResponse, ApiError> {
+    set_labels(auth, state, id, number, req, Kind::Issue).await
+}
+
+async fn set_labels_pull(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+    Json(req): Json<SetLabels>,
+) -> Result<impl IntoResponse, ApiError> {
+    set_labels(auth, state, id, number, req, Kind::Pull).await
+}
+
+async fn set_labels(
+    auth: RequirePrincipal,
+    state: Arc<AppState>,
+    id: String,
+    number: i64,
+    req: SetLabels,
+    kind: Kind,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, _me) = triager(&state, &auth, &id).await?;
+    let issue = find(&state, &repo, number, kind).await?;
+    if req.labels.len() > MAX_LABELS_ON_ISSUE {
+        return Err(ApiError::bad_request(format!(
+            "At most {MAX_LABELS_ON_ISSUE} labels on one {}",
+            kind.word().to_lowercase()
+        )));
+    }
+    let known = state
+        .store
+        .list_labels(&repo.id)
+        .await
+        .map_err(store_err("Failed to list labels"))?;
+    let mut ids = Vec::new();
+    for wanted in &req.labels {
+        let l = known
+            .iter()
+            .find(|l| l.name.eq_ignore_ascii_case(wanted.trim()))
+            .ok_or_else(|| ApiError::bad_request(format!("There is no label {wanted}")))?;
+        ids.push(l.id.clone());
+    }
+    state
+        .store
+        .set_issue_labels(&issue.id, &ids)
+        .await
+        .map_err(store_err("Failed to save the labels"))?;
+    Ok(Json(ApiResponse::success(
+        find(&state, &repo, number, kind).await?,
+    )))
+}
+
+#[derive(Deserialize)]
+struct SetAssignees {
+    users: Vec<String>,
+}
+
+async fn set_assignees_issue(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+    Json(req): Json<SetAssignees>,
+) -> Result<impl IntoResponse, ApiError> {
+    set_assignees(auth, state, id, number, req, Kind::Issue).await
+}
+
+async fn set_assignees_pull(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+    Json(req): Json<SetAssignees>,
+) -> Result<impl IntoResponse, ApiError> {
+    set_assignees(auth, state, id, number, req, Kind::Pull).await
+}
+
+/// Whether `user` could read `repo` (so that assigning them does not draw them into one they
+/// cannot see).
+async fn can_read_repo(state: &Arc<AppState>, user: &User, repo: &Repo) -> bool {
+    if !user.is_active {
+        return false;
+    }
+    if repo.public {
+        return true;
+    }
+    let Ok(Some(principal)) = state.store.get_principal(&user.principal_id).await else {
+        return false;
+    };
+    check_repo_permission(
+        state.store.as_ref(),
+        &principal,
+        repo,
+        Permission::REPO_READ,
+    )
+    .await
+    .unwrap_or(false)
+}
+
+async fn set_assignees(
+    auth: RequirePrincipal,
+    state: Arc<AppState>,
+    id: String,
+    number: i64,
+    req: SetAssignees,
+    kind: Kind,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, _me) = triager(&state, &auth, &id).await?;
+    let issue = find(&state, &repo, number, kind).await?;
+    if req.users.len() > MAX_ASSIGNEES {
+        return Err(ApiError::bad_request(format!(
+            "At most {MAX_ASSIGNEES} assignees"
+        )));
+    }
+    let mut ids = Vec::new();
+    for name in &req.users {
+        let user = state
+            .store
+            .get_user_by_username(&name.trim().to_lowercase())
+            .await
+            .map_err(store_err("Failed to look up the user"))?
+            .ok_or_else(|| ApiError::bad_request(format!("There is no user {name}")))?;
+        if !can_read_repo(&state, &user, &repo).await {
+            return Err(ApiError::bad_request(format!(
+                "{name} cannot see this repository, so cannot be assigned to it"
+            )));
+        }
+        ids.push(user.id);
+    }
+    state
+        .store
+        .set_issue_assignees(&issue.id, &ids)
+        .await
+        .map_err(store_err("Failed to save the assignees"))?;
+    Ok(Json(ApiResponse::success(
+        find(&state, &repo, number, kind).await?,
+    )))
+}
+
+/// People who can be assigned: the owner and everyone the repository is shared with.
+async fn assignable(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, _me) = triager(&state, &auth, &id).await?;
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(Some(owner)) = state
+        .store
+        .get_principal_by_primary_namespace_id(&repo.namespace_id)
+        .await
+        && let Ok(Some(u)) = state.store.get_user_by_principal_id(&owner.id).await
+    {
+        names.push(u.username);
+    }
+    let grants = state
+        .store
+        .list_repo_grants_for_repo(&repo.id)
+        .await
+        .map_err(store_err("Failed to list collaborators"))?;
+    for g in grants {
+        if let Ok(Some(u)) = state.store.get_user_by_principal_id(&g.principal_id).await
+            && u.is_active
+            && !names.contains(&u.username)
+        {
+            names.push(u.username);
+        }
+    }
+    names.sort();
+    Ok(Json(ApiResponse::success(names)))
 }

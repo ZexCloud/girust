@@ -677,3 +677,272 @@ async fn conflicts_block_a_merge_and_a_closed_request_can_come_back() {
     .await;
     assert_eq!(st, StatusCode::CREATED);
 }
+
+#[tokio::test]
+async fn labels_and_assignees_are_managed_by_writers_and_filter_the_lists() {
+    let w = world().await;
+    let (e, repo) = (&w.e, &w.repo);
+    let labels = format!("/repos/{repo}/labels");
+    let issues = format!("/repos/{repo}/issues");
+
+    // anyone can see the labels; creating one needs write access
+    let (st, b) = call(e, Method::GET, None, &labels, None).await;
+    assert_eq!((st, b["data"].clone()), (StatusCode::OK, json!([])));
+    let bug = json!({"name": "Bug", "color": "#D73A4A", "description": "broken"});
+    let (st, _) = call(e, Method::POST, Some(&w.bob), &labels, Some(bug.clone())).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, b) = call(e, Method::POST, Some(&w.alice), &labels, Some(bug.clone())).await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    assert_eq!(
+        b["data"]["color"], "#d73a4a",
+        "colours are stored in lower case"
+    );
+    let bug_id = b["data"]["id"].as_str().unwrap().to_string();
+    // names are unique ignoring case; bad input is refused
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.alice),
+        &labels,
+        Some(json!({"name": "bug", "color": "#000000"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    for bad in [
+        json!({"name": "", "color": "#000000"}),
+        json!({"name": "x", "color": "red"}),
+        json!({"name": "x", "color": "#12345"}),
+        json!({"name": "a\nb", "color": "#000000"}),
+    ] {
+        let (st, _) = call(e, Method::POST, Some(&w.alice), &labels, Some(bad)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st, b) = call(
+        e,
+        Method::POST,
+        Some(&w.alice),
+        &format!("{labels}/defaults"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(
+        b["data"].as_array().unwrap().len(),
+        8,
+        "the defaults, with the existing bug label kept once"
+    );
+
+    // two issues; alice labels and assigns one of them
+    let (_, b) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &issues,
+        Some(json!({"title": "first"})),
+    )
+    .await;
+    assert_eq!(b["data"]["labels"], json!([]));
+    call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &issues,
+        Some(json!({"title": "second"})),
+    )
+    .await;
+    let one = format!("{issues}/1");
+    let (st, _) = call(
+        e,
+        Method::PUT,
+        Some(&w.bob),
+        &format!("{one}/labels"),
+        Some(json!({"labels": ["bug"]})),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "even the author cannot label without write access"
+    );
+    let (st, b) = call(
+        e,
+        Method::PUT,
+        Some(&w.alice),
+        &format!("{one}/labels"),
+        Some(json!({"labels": ["BUG", "question"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let names: Vec<_> = b["data"]["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Bug", "question"]);
+    let (st, _) = call(
+        e,
+        Method::PUT,
+        Some(&w.alice),
+        &format!("{one}/labels"),
+        Some(json!({"labels": ["nope"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // assignees: must exist and be able to see the repository
+    let (st, _) = call(
+        e,
+        Method::PUT,
+        Some(&w.alice),
+        &format!("{one}/assignees"),
+        Some(json!({"users": ["ghosty"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, b) = call(
+        e,
+        Method::PUT,
+        Some(&w.alice),
+        &format!("{one}/assignees"),
+        Some(json!({"users": ["bob", "alice"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["data"]["assignees"], json!(["alice", "bob"]));
+    let (_, b) = call(
+        e,
+        Method::GET,
+        Some(&w.alice),
+        &format!("/repos/{repo}/assignable"),
+        None,
+    )
+    .await;
+    assert!(b["data"].as_array().unwrap().iter().any(|n| n == "alice"));
+
+    // the lists filter by both, show them, and count the label's open issues
+    let (_, b) = call(e, Method::GET, None, &format!("{issues}?label=bug"), None).await;
+    assert_eq!(b["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(b["data"]["items"][0]["labels"][0]["color"], "#d73a4a");
+    assert_eq!(b["data"]["items"][0]["assignees"], json!(["alice", "bob"]));
+    let (_, b) = call(
+        e,
+        Method::GET,
+        None,
+        &format!("{issues}?assignee=bob"),
+        None,
+    )
+    .await;
+    assert_eq!(b["data"]["items"][0]["number"], 1);
+    let (_, b) = call(
+        e,
+        Method::GET,
+        None,
+        &format!("{issues}?assignee=carol"),
+        None,
+    )
+    .await;
+    assert_eq!(b["data"]["items"], json!([]));
+    let (_, b) = call(
+        e,
+        Method::GET,
+        None,
+        &format!("{issues}?label=question&assignee=nobody"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        b["data"]["items"],
+        json!([]),
+        "an unknown user matches nothing"
+    );
+    let (_, b) = call(e, Method::GET, None, &labels, None).await;
+    let bugs = b["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "Bug")
+        .unwrap()
+        .clone();
+    assert_eq!(bugs["open"], 1);
+
+    // rename and recolour; deleting a label takes it off the issues
+    let (st, b) = call(
+        e,
+        Method::PATCH,
+        Some(&w.alice),
+        &format!("{labels}/{bug_id}"),
+        Some(json!({"name": "defect", "color": "#112233"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let (_, b) = call(e, Method::GET, None, &one, None).await;
+    assert!(
+        b["data"]["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["name"] == "defect" && l["color"] == "#112233")
+    );
+    let (st, _) = call(
+        e,
+        Method::DELETE,
+        Some(&w.bob),
+        &format!("{labels}/{bug_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = call(
+        e,
+        Method::DELETE,
+        Some(&w.alice),
+        &format!("{labels}/{bug_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, b) = call(e, Method::GET, None, &one, None).await;
+    assert!(
+        b["data"]["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["name"] != "defect")
+    );
+    assert_eq!(b["data"]["rights"]["can_triage"], false);
+
+    // pull requests take labels too
+    w.branch("feat", "f.txt", "x\n");
+    let (_, b) = call(
+        e,
+        Method::POST,
+        Some(&w.alice),
+        &format!("/repos/{repo}/pulls"),
+        Some(json!({"title": "p", "base": "main", "head": "feat"})),
+    )
+    .await;
+    let pn = b["data"]["number"].as_i64().unwrap();
+    let (st, b) = call(
+        e,
+        Method::PUT,
+        Some(&w.alice),
+        &format!("/repos/{repo}/pulls/{pn}/labels"),
+        Some(json!({"labels": ["enhancement"]})),
+    )
+    .await;
+    assert_eq!(
+        (st, b["data"]["labels"][0]["name"].clone()),
+        (StatusCode::OK, json!("enhancement"))
+    );
+    // an issue number is not a pull request number
+    let (st, _) = call(
+        e,
+        Method::PUT,
+        Some(&w.alice),
+        &format!("/repos/{repo}/pulls/1/labels"),
+        Some(json!({"labels": []})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}

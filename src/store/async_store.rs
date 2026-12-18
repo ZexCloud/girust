@@ -256,6 +256,13 @@ pub trait Store: Send + Sync {
     async fn delete_issue_comment(&self, id: &str) -> Result<bool>;
     async fn count_tracker_posts_since(&self, author_id: &str, since: Timestamp) -> Result<i64>;
     async fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>>;
+    async fn list_labels(&self, repo_id: &str) -> Result<Vec<Label>>;
+    async fn get_label_by_name(&self, repo_id: &str, name: &str) -> Result<Option<Label>>;
+    async fn create_label(&self, label: &Label) -> Result<()>;
+    async fn update_label(&self, label: &Label) -> Result<()>;
+    async fn delete_label(&self, repo_id: &str, id: &str) -> Result<bool>;
+    async fn set_issue_labels(&self, issue_id: &str, label_ids: &[String]) -> Result<()>;
+    async fn set_issue_assignees(&self, issue_id: &str, user_ids: &[String]) -> Result<()>;
 }
 
 #[async_trait]
@@ -760,5 +767,26 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>> {
         blocking(|| BlockingStore::find_open_pull(self, repo_id, base, head))
+    }
+    async fn list_labels(&self, repo_id: &str) -> Result<Vec<Label>> {
+        blocking(|| BlockingStore::list_labels(self, repo_id))
+    }
+    async fn get_label_by_name(&self, repo_id: &str, name: &str) -> Result<Option<Label>> {
+        blocking(|| BlockingStore::get_label_by_name(self, repo_id, name))
+    }
+    async fn create_label(&self, label: &Label) -> Result<()> {
+        blocking(|| BlockingStore::create_label(self, label))
+    }
+    async fn update_label(&self, label: &Label) -> Result<()> {
+        blocking(|| BlockingStore::update_label(self, label))
+    }
+    async fn delete_label(&self, repo_id: &str, id: &str) -> Result<bool> {
+        blocking(|| BlockingStore::delete_label(self, repo_id, id))
+    }
+    async fn set_issue_labels(&self, issue_id: &str, label_ids: &[String]) -> Result<()> {
+        blocking(|| BlockingStore::set_issue_labels(self, issue_id, label_ids))
+    }
+    async fn set_issue_assignees(&self, issue_id: &str, user_ids: &[String]) -> Result<()> {
+        blocking(|| BlockingStore::set_issue_assignees(self, issue_id, user_ids))
     }
 }

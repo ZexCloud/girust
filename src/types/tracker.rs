@@ -31,6 +31,9 @@ pub struct Issue {
     pub closed_at: Option<Timestamp>,
     /// Number of comments (not counting events such as "closed").
     pub comments: i64,
+    pub labels: Vec<LabelRef>,
+    /// Usernames.
+    pub assignees: Vec<String>,
 }
 
 /// One entry of the timeline: a comment, or an event (`closed`, `reopened`, `merged`).
@@ -61,6 +64,9 @@ pub struct NewIssue {
 #[derive(Debug, Clone, Default)]
 pub struct IssueFilter {
     pub kind: String,
+    /// Only issues carrying the label with this name.
+    pub label: Option<String>,
+    pub assignee_id: Option<String>,
     pub state: Option<String>,
     pub query: String,
     pub author_id: Option<String>,
@@ -82,4 +88,26 @@ pub struct StateChange {
     pub base_sha: Option<String>,
     pub head_sha: Option<String>,
     pub merge_sha: Option<String>,
+}
+
+/// A label as the repository defines it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Label {
+    pub id: String,
+    #[serde(skip)]
+    pub repo_id: String,
+    pub name: String,
+    /// `#rrggbb`.
+    pub color: String,
+    pub description: String,
+    /// Open issues and pull requests carrying it (filled in by listings).
+    pub open: i64,
+}
+
+/// A label as it appears on an issue.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LabelRef {
+    pub name: String,
+    pub color: String,
+    pub description: String,
 }

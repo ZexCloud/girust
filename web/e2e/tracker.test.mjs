@@ -167,4 +167,62 @@ describe('issues and pull requests in the browser', () => {
     await bob.context.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  it('manages labels, applies them and assignees, and filters the list by them', async () => {
+    const made = await api('POST', '/repos', { name: 'tidy', public: true });
+    const repoId = made.json.data.id;
+    await api('POST', `/repos/${repoId}/issues`, { title: 'Needs triage' });
+    await api('POST', `/repos/${repoId}/issues`, { title: 'Something else' });
+
+    const alice = await newPage(browser, server);
+    await signedIn(alice, 'alice');
+    const ap = alice.page;
+    await ap.goto('/alice/tidy/labels');
+    await ap.getByRole('button', { name: 'Add the usual labels' }).click();
+    await ap.getByTestId('label-list').getByText('good first issue').waitFor();
+    // a new label with a colour; its chip is readable (white text on a dark colour)
+    await ap.getByTestId('new-label').getByLabel('Name').fill('urgent');
+    await ap.getByTestId('new-label').getByLabel('Colour').fill('#990000');
+    await ap.getByRole('button', { name: 'Create label' }).click();
+    const chip = ap.getByTestId('label-list').locator('.label-chip', { hasText: 'urgent' });
+    await chip.waitFor();
+    assert.equal(await chip.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(153, 0, 0)');
+    assert.equal(await chip.evaluate((el) => getComputedStyle(el).color), 'rgb(255, 255, 255)');
+
+    // apply two labels and an assignee from the thread page
+    await ap.goto('/alice/tidy/issues/1');
+    await ap.getByRole('button', { name: 'Edit labels' }).click();
+    await ap.getByLabel('urgent').check();
+    await ap.getByLabel('bug').check();
+    await ap.getByTestId('side-labels').locator('.chips .label-chip', { hasText: 'urgent' }).waitFor();
+    await ap.getByTestId('side-labels').locator('.chips .label-chip', { hasText: 'bug' }).waitFor();
+    await ap.keyboard.press('Escape');
+    await ap.getByRole('button', { name: 'Edit assignees' }).click();
+    await ap.getByLabel('alice').check();
+    await ap.getByTestId('side-assignees').getByRole('link', { name: 'alice' }).waitFor();
+
+    // the list shows them and a label click filters it
+    await ap.goto('/alice/tidy/issues');
+    const rows = ap.getByTestId('thread-list').locator('.thread-row');
+    assert.equal(await rows.count(), 2);
+    await rows.filter({ hasText: 'Needs triage' }).locator('.label-chip', { hasText: 'urgent' }).click();
+    await ap.getByTestId('active-filters').getByText('label: urgent').waitFor();
+    assert.equal(await ap.getByTestId('thread-list').locator('.thread-row').count(), 1);
+    await ap.getByTestId('thread-list').getByText('assigned to alice').waitFor();
+    await ap.getByTestId('active-filters').getByRole('link', { name: /label: urgent/ }).click();
+    await ap.getByTestId('thread-list').getByText('Something else').waitFor();
+
+    // a reader sees the labels but has no pickers
+    const bob = await newPage(browser, server);
+    await signedIn(bob, 'bob');
+    await bob.page.goto('/alice/tidy/issues/1');
+    await bob.page.getByTestId('side-labels').locator('.chips .label-chip', { hasText: 'urgent' }).waitFor();
+    assert.equal(await bob.page.getByRole('button', { name: 'Edit labels' }).count(), 0);
+    for (const bp of [alice, bob]) {
+      assert.deepEqual(await bp.page.evaluate(() => window.__csp ?? []), [], 'no CSP violation');
+      assert.deepEqual(bp.problems, []);
+    }
+    await alice.context.close();
+    await bob.context.close();
+  });
 });
