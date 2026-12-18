@@ -46,6 +46,52 @@ pub fn branch_tip(repo: &Repository, name: &str) -> Option<Oid> {
         .map(|c| c.id())
 }
 
+/// The commit a full reference name (`refs/heads/x`, `refs/pull/3/head`) points to.
+pub fn ref_tip(repo: &Repository, full: &str) -> Option<Oid> {
+    if !git2::Reference::is_valid_name(full) {
+        return None;
+    }
+    repo.find_reference(full)
+        .ok()?
+        .peel_to_commit()
+        .ok()
+        .map(|c| c.id())
+}
+
+/// Where the head of a pull request from a fork is kept inside the repository it is aimed at.
+pub fn pull_ref(number: i64) -> String {
+    format!("refs/pull/{number}/head")
+}
+
+/// Fetches branch `branch` of the repository at `from` into `into` (a full reference name) of
+/// `repo`, replacing what was there, and returns the commit. Reads the other repository's objects
+/// directly; nothing in it is ever executed.
+pub fn fetch_branch(
+    repo: &Repository,
+    from: &std::path::Path,
+    branch: &str,
+    into: &str,
+) -> Result<Oid, MergeError> {
+    let source = format!("refs/heads/{branch}");
+    if !git2::Reference::is_valid_name(&source) || !git2::Reference::is_valid_name(into) {
+        return Err(MergeError::MissingBranch(branch.into()));
+    }
+    // libgit2 does not complain about a source that is not there and would leave an older fetch
+    // standing as if it were current, so look first
+    let there = Repository::open(from)
+        .ok()
+        .and_then(|r| branch_tip(&r, branch));
+    if there.is_none() {
+        return Err(MergeError::MissingBranch(branch.into()));
+    }
+    let url = from
+        .to_str()
+        .ok_or_else(|| MergeError::Other("the path is not text".into()))?;
+    let mut remote = repo.remote_anonymous(url)?;
+    remote.fetch(&[format!("+{source}:{into}")], None, None)?;
+    ref_tip(repo, into).ok_or_else(|| MergeError::MissingBranch(branch.into()))
+}
+
 /// How two commits relate, for the pull request page.
 #[derive(Debug, PartialEq)]
 pub struct Standing {
@@ -77,7 +123,7 @@ pub fn standing(repo: &Repository, base: Oid, head: Oid) -> Result<Standing, git
     })
 }
 
-/// Merges `head` into `base` (both branch names) and returns the new commit on `base`.
+/// Merges `head` (a full reference name) into the branch `base` and returns the new commit on it.
 pub fn merge(
     repo: &Repository,
     base: &str,
@@ -87,7 +133,7 @@ pub fn merge(
     message: &str,
 ) -> Result<Oid, MergeError> {
     let base_oid = branch_tip(repo, base).ok_or_else(|| MergeError::MissingBranch(base.into()))?;
-    let head_oid = branch_tip(repo, head).ok_or_else(|| MergeError::MissingBranch(head.into()))?;
+    let head_oid = ref_tip(repo, head).ok_or_else(|| MergeError::MissingBranch(head.into()))?;
     let (ahead, _) = repo.graph_ahead_behind(head_oid, base_oid)?;
     if ahead == 0 {
         return Err(MergeError::NothingToMerge);
@@ -171,7 +217,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!((s.ahead, s.behind, s.mergeable), (1, 1, Some(true)));
-        let new = merge(&r, "main", "feature", Method::Merge, &sig(), "Merge #1").unwrap();
+        let new = merge(
+            &r,
+            "main",
+            "refs/heads/feature",
+            Method::Merge,
+            &sig(),
+            "Merge #1",
+        )
+        .unwrap();
         assert_eq!(branch_tip(&r, "main"), Some(new));
         let c = r.find_commit(new).unwrap();
         assert_eq!(c.parent_count(), 2);
@@ -184,7 +238,15 @@ mod tests {
         let (_d, r) = repo();
         commit(&r, "feature", Some("main"), &[("c.txt", "1\n")]);
         commit(&r, "feature", None, &[("d.txt", "2\n")]);
-        let new = merge(&r, "main", "feature", Method::Squash, &sig(), "All of it").unwrap();
+        let new = merge(
+            &r,
+            "main",
+            "refs/heads/feature",
+            Method::Squash,
+            &sig(),
+            "All of it",
+        )
+        .unwrap();
         let c = r.find_commit(new).unwrap();
         assert_eq!(c.parent_count(), 1);
         let t = c.tree().unwrap();
@@ -201,10 +263,48 @@ mod tests {
         let s = standing(&r, main_before, branch_tip(&r, "feature").unwrap()).unwrap();
         assert_eq!(s.mergeable, Some(false));
         assert_eq!(
-            merge(&r, "main", "feature", Method::Merge, &sig(), "m"),
+            merge(&r, "main", "refs/heads/feature", Method::Merge, &sig(), "m"),
             Err(MergeError::Conflict)
         );
         assert_eq!(branch_tip(&r, "main"), Some(main_before));
+    }
+
+    #[test]
+    fn a_branch_of_another_repository_can_be_fetched_and_merged() {
+        let (_d1, base) = repo();
+        let d2 = tempfile::tempdir().unwrap();
+        // the "fork": a copy with its own commit on a branch
+        let fork = Repository::clone(base.path().to_str().unwrap(), d2.path()).unwrap();
+        let tip = fork
+            .find_commit(fork.head().unwrap().target().unwrap())
+            .unwrap();
+        fork.branch("topic", &tip, false).unwrap();
+        commit(&fork, "topic", None, &[("from-fork.txt", "hi\n")]);
+
+        let got = fetch_branch(&base, d2.path(), "topic", &pull_ref(7)).unwrap();
+        assert_eq!(ref_tip(&base, "refs/pull/7/head"), Some(got));
+        assert!(
+            branch_tip(&base, "topic").is_none(),
+            "no branch appears in the base"
+        );
+        let new = merge(&base, "main", &pull_ref(7), Method::Merge, &sig(), "m").unwrap();
+        assert!(
+            base.find_commit(new)
+                .unwrap()
+                .tree()
+                .unwrap()
+                .get_name("from-fork.txt")
+                .is_some()
+        );
+
+        // a later commit in the fork is picked up by fetching again
+        let second = commit(&fork, "topic", None, &[("more.txt", "2\n")]);
+        assert_eq!(
+            fetch_branch(&base, d2.path(), "topic", &pull_ref(7)).unwrap(),
+            second
+        );
+        assert!(fetch_branch(&base, d2.path(), "nope", &pull_ref(7)).is_err());
+        assert!(fetch_branch(&base, d2.path(), "a..b", &pull_ref(7)).is_err());
     }
 
     #[test]
@@ -213,12 +313,12 @@ mod tests {
         let tip = r.find_commit(branch_tip(&r, "main").unwrap()).unwrap();
         r.branch("same", &tip, false).unwrap();
         assert_eq!(
-            merge(&r, "main", "same", Method::Merge, &sig(), "m"),
+            merge(&r, "main", "refs/heads/same", Method::Merge, &sig(), "m"),
             Err(MergeError::NothingToMerge)
         );
         assert_eq!(
-            merge(&r, "main", "nope", Method::Merge, &sig(), "m"),
-            Err(MergeError::MissingBranch("nope".into()))
+            merge(&r, "main", "refs/heads/nope", Method::Merge, &sig(), "m"),
+            Err(MergeError::MissingBranch("refs/heads/nope".into()))
         );
         // names that are not plain branch names never resolve
         assert!(branch_tip(&r, "../../etc").is_none());

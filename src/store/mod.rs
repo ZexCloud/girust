@@ -322,7 +322,13 @@ pub trait BlockingStore: Send + Sync {
     fn delete_issue_comment(&self, id: &str) -> Result<bool>;
     /// Issues, pull requests and comments written by a user since `since` (for spam control).
     fn count_tracker_posts_since(&self, author_id: &str, since: Timestamp) -> Result<i64>;
-    fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>>;
+    fn find_open_pull(
+        &self,
+        repo_id: &str,
+        base: &str,
+        head: &str,
+        head_repo_id: Option<&str>,
+    ) -> Result<Option<Issue>>;
 
     // Labels and assignees
     fn list_labels(&self, repo_id: &str) -> Result<Vec<Label>>;
@@ -335,4 +341,11 @@ pub trait BlockingStore: Send + Sync {
     fn set_issue_labels(&self, issue_id: &str, label_ids: &[String]) -> Result<()>;
     /// Replaces the assignees of an issue (user ids).
     fn set_issue_assignees(&self, issue_id: &str, user_ids: &[String]) -> Result<()>;
+
+    // Forks
+    fn set_fork_parent(&self, repo_id: &str, parent_id: &str) -> Result<()>;
+    /// The repository this one was forked from (`None` for an original, or if that was deleted).
+    fn get_fork_parent(&self, repo_id: &str) -> Result<Option<String>>;
+    /// Ids of the repositories forked from `parent_id`, newest first (at most 500).
+    fn list_fork_ids(&self, parent_id: &str) -> Result<Vec<String>>;
 }

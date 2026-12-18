@@ -255,7 +255,13 @@ pub trait Store: Send + Sync {
     async fn update_issue_comment(&self, id: &str, body: &str) -> Result<()>;
     async fn delete_issue_comment(&self, id: &str) -> Result<bool>;
     async fn count_tracker_posts_since(&self, author_id: &str, since: Timestamp) -> Result<i64>;
-    async fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>>;
+    async fn find_open_pull(
+        &self,
+        repo_id: &str,
+        base: &str,
+        head: &str,
+        head_repo_id: Option<&str>,
+    ) -> Result<Option<Issue>>;
     async fn list_labels(&self, repo_id: &str) -> Result<Vec<Label>>;
     async fn get_label_by_name(&self, repo_id: &str, name: &str) -> Result<Option<Label>>;
     async fn create_label(&self, label: &Label) -> Result<()>;
@@ -263,6 +269,9 @@ pub trait Store: Send + Sync {
     async fn delete_label(&self, repo_id: &str, id: &str) -> Result<bool>;
     async fn set_issue_labels(&self, issue_id: &str, label_ids: &[String]) -> Result<()>;
     async fn set_issue_assignees(&self, issue_id: &str, user_ids: &[String]) -> Result<()>;
+    async fn set_fork_parent(&self, repo_id: &str, parent_id: &str) -> Result<()>;
+    async fn get_fork_parent(&self, repo_id: &str) -> Result<Option<String>>;
+    async fn list_fork_ids(&self, parent_id: &str) -> Result<Vec<String>>;
 }
 
 #[async_trait]
@@ -765,8 +774,14 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     async fn count_tracker_posts_since(&self, author_id: &str, since: Timestamp) -> Result<i64> {
         blocking(|| BlockingStore::count_tracker_posts_since(self, author_id, since))
     }
-    async fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>> {
-        blocking(|| BlockingStore::find_open_pull(self, repo_id, base, head))
+    async fn find_open_pull(
+        &self,
+        repo_id: &str,
+        base: &str,
+        head: &str,
+        head_repo_id: Option<&str>,
+    ) -> Result<Option<Issue>> {
+        blocking(|| BlockingStore::find_open_pull(self, repo_id, base, head, head_repo_id))
     }
     async fn list_labels(&self, repo_id: &str) -> Result<Vec<Label>> {
         blocking(|| BlockingStore::list_labels(self, repo_id))
@@ -788,5 +803,14 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn set_issue_assignees(&self, issue_id: &str, user_ids: &[String]) -> Result<()> {
         blocking(|| BlockingStore::set_issue_assignees(self, issue_id, user_ids))
+    }
+    async fn set_fork_parent(&self, repo_id: &str, parent_id: &str) -> Result<()> {
+        blocking(|| BlockingStore::set_fork_parent(self, repo_id, parent_id))
+    }
+    async fn get_fork_parent(&self, repo_id: &str) -> Result<Option<String>> {
+        blocking(|| BlockingStore::get_fork_parent(self, repo_id))
+    }
+    async fn list_fork_ids(&self, parent_id: &str) -> Result<Vec<String>> {
+        blocking(|| BlockingStore::list_fork_ids(self, parent_id))
     }
 }

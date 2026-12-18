@@ -224,7 +224,7 @@
         <a href={`/${encodeURIComponent(thread.author)}`} use:link><strong>{thread.author}</strong></a>
         {#if kind === 'pull'}
           {thread.state === 'merged' ? 'merged' : 'wants to merge'}
-          <code>{thread.head_ref}</code> into <code>{thread.base_ref}</code>
+          <code>{thread.pull?.head_repo ? `${thread.pull.head_repo.split('/')[0]}:` : ''}{thread.head_ref}</code> into <code>{thread.base_ref}</code>
         {:else}
           opened this issue <span title={thread.created_at}>{timeAgo(thread.created_at)}</span>
         {/if}
@@ -353,7 +353,7 @@
                       <option value="merge">Create a merge commit</option>
                       <option value="squash">Squash and merge</option>
                     </select>
-                    <label class="check"><input type="checkbox" bind:checked={deleteBranch} /> Delete the branch afterwards</label>
+                    {#if !thread.pull.head_repo}<label class="check"><input type="checkbox" bind:checked={deleteBranch} /> Delete the branch afterwards</label>{/if}
                     <button class="btn primary" type="button" onclick={merge} disabled={busy} data-testid="merge-button"><Icon name="merge" /> Merge pull request</button>
                   </div>
                 {/if}

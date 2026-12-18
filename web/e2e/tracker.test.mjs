@@ -120,7 +120,7 @@ describe('issues and pull requests in the browser', () => {
 
     // ---- a reader cannot open a pull request
     await bp.goto('/alice/proj/pulls/new');
-    await bp.getByText(/need write access/).waitFor();
+    await bp.getByText(/cannot push to this repository/).waitFor();
 
     // ---- alice opens one from the feature branch
     await ap.goto('/alice/proj/pulls');
@@ -204,6 +204,7 @@ describe('issues and pull requests in the browser', () => {
     // the list shows them and a label click filters it
     await ap.goto('/alice/tidy/issues');
     const rows = ap.getByTestId('thread-list').locator('.thread-row');
+    await rows.filter({ hasText: 'Something else' }).waitFor();
     assert.equal(await rows.count(), 2);
     await rows.filter({ hasText: 'Needs triage' }).locator('.label-chip', { hasText: 'urgent' }).click();
     await ap.getByTestId('active-filters').getByText('label: urgent').waitFor();
@@ -222,6 +223,65 @@ describe('issues and pull requests in the browser', () => {
       assert.deepEqual(await bp.page.evaluate(() => window.__csp ?? []), [], 'no CSP violation');
       assert.deepEqual(bp.problems, []);
     }
+    await alice.context.close();
+    await bob.context.close();
+  });
+
+  it('forks a repository and opens a pull request from the fork', async () => {
+    const made = await api('POST', '/repos', { name: 'upstream', public: true });
+    assert.equal(made.status, 201);
+    const host = server.base.replace('http://', '');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'girust-fork-'));
+    git(dir, 'init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(dir, 'README.md'), '# upstream\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'start');
+    git(dir, 'push', '-q', `http://x-token:${aliceToken}@${host}/git/alice/upstream`, 'main');
+
+    const bob = await newPage(browser, server);
+    await signedIn(bob, 'bob');
+    const p = bob.page;
+    // before forking, bob is told to fork when he tries to propose a change
+    await p.goto('/alice/upstream/pulls/new');
+    await p.getByTestId('needs-fork').getByRole('link', { name: 'Fork it' }).click();
+    await p.getByTestId('fork-form').waitFor();
+    await p.getByRole('button', { name: 'Create fork' }).click();
+    await p.waitForURL('**/bob/upstream');
+    await p.getByTestId('forked-from').getByRole('link', { name: 'alice/upstream' }).waitFor();
+
+    // a second fork under the same name is refused with a readable message
+    await p.goto('/alice/upstream/fork');
+    await p.getByRole('button', { name: 'Create fork' }).click();
+    await p.getByText(/already has a repository/).waitFor();
+    await p.goto('/alice/upstream/forks');
+    await p.getByTestId('fork-list').getByText('bob/upstream').waitFor();
+
+    // bob pushes a branch to his fork and proposes it
+    const bobToken = await apiLogin(server, 'bob');
+    git(dir, 'checkout', '-q', '-b', 'tidy');
+    fs.writeFileSync(path.join(dir, 'tidy.txt'), 'tidier\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'tidy up');
+    git(dir, 'push', '-q', `http://x-token:${bobToken}@${host}/git/bob/upstream`, 'tidy');
+    await p.goto('/alice/upstream/pulls/new');
+    await p.getByTestId('head-repo').waitFor();
+    await p.getByLabel('from (head)').selectOption('tidy');
+    await p.getByLabel('Title').fill('Tidy up');
+    await p.getByRole('button', { name: 'Create pull request' }).click();
+    await p.getByTestId('thread-title').getByText('Tidy up').waitFor();
+    await p.getByText('bob:tidy').first().waitFor();
+
+    // alice merges it; the branch checkbox is not offered (the branch is bob's)
+    const alice = await newPage(browser, server);
+    await signedIn(alice, 'alice');
+    await alice.page.goto('/alice/upstream/pulls/1');
+    await alice.page.getByRole('button', { name: /^Merge pull request/ }).first().waitFor();
+    assert.equal(await alice.page.getByLabel('Delete the branch afterwards').count(), 0);
+    await alice.page.getByRole('button', { name: /^Merge pull request/ }).first().click();
+    await alice.page.getByTestId('thread-state').getByText('Merged').waitFor();
+    await alice.page.goto('/alice/upstream');
+    await alice.page.getByText('tidy.txt').waitFor();
+    for (const bp of [alice, bob]) assert.deepEqual(bp.problems, []);
     await alice.context.close();
     await bob.context.close();
   });

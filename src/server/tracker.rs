@@ -418,6 +418,9 @@ struct Detail<'a> {
 struct PullInfo {
     base_exists: bool,
     head_exists: bool,
+    /// `owner/name` of the fork the head branch is in (absent: this repository).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head_repo: Option<String>,
     /// The commits the page is about: live for an open request, recorded otherwise.
     base_sha: Option<String>,
     head_sha: Option<String>,
@@ -583,6 +586,7 @@ async fn create_issue(
             author_id: me.user.id,
             base_ref: None,
             head_ref: None,
+            head_repo_id: None,
         })
         .await
         .map_err(store_err("Failed to create the issue"))?;
@@ -596,6 +600,71 @@ struct CreatePull {
     body: String,
     base: String,
     head: String,
+    /// A fork the head branch lives in (its repository id). Absent: a branch of this repository.
+    head_repo: Option<String>,
+}
+
+/// Whether a pull request's head is in another repository (a fork).
+fn is_cross(issue: &Issue) -> bool {
+    issue
+        .head_repo_id
+        .as_deref()
+        .is_some_and(|h| h != issue.repo_id)
+}
+
+/// The full reference the head of a pull request is read from, in the repository it is aimed at.
+fn head_ref_name(issue: &Issue) -> String {
+    if is_cross(issue) {
+        tg::pull_ref(issue.number)
+    } else {
+        format!(
+            "refs/heads/{}",
+            issue.head_ref.as_deref().unwrap_or_default()
+        )
+    }
+}
+
+fn repo_dir(state: &AppState, repo: &Repo) -> std::path::PathBuf {
+    crate::server::content::handlers::repo_path(state, &repo.namespace_id, &repo.name)
+}
+
+/// Brings the head of an open pull request from a fork up to date inside the base repository.
+/// `Some(false)`: the fork or its branch is gone (the last fetched state stays readable).
+/// `None`: not a pull request from a fork, or not open.
+async fn refresh_head(state: &Arc<AppState>, repo: &Repo, issue: &Issue) -> Option<bool> {
+    if !is_cross(issue) || issue.state != "open" {
+        return None;
+    }
+    let head = state
+        .store
+        .get_repo_by_id(issue.head_repo_id.as_deref()?)
+        .await
+        .ok()
+        .flatten();
+    let Some(head) = head else {
+        return Some(false);
+    };
+    let (from, to) = (repo_dir(state, &head), repo_dir(state, repo));
+    let branch = issue.head_ref.clone().unwrap_or_default();
+    let number = issue.number;
+    Some(blocking(|| {
+        open_repo(&to)
+            .ok()
+            .is_some_and(|g| tg::fetch_branch(&g, &from, &branch, &tg::pull_ref(number)).is_ok())
+    }))
+}
+
+/// A fork must descend from the repository the pull request is aimed at.
+async fn descends_from(state: &Arc<AppState>, fork: &Repo, base_id: &str) -> bool {
+    let mut at = fork.id.clone();
+    for _ in 0..8 {
+        match state.store.get_fork_parent(&at).await {
+            Ok(Some(parent)) if parent == base_id => return true,
+            Ok(Some(parent)) => at = parent,
+            _ => return false,
+        }
+    }
+    false
 }
 
 async fn create_pull(
@@ -605,66 +674,127 @@ async fn create_pull(
     Json(req): Json<CreatePull>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
-    if !me.can_write {
-        return Err(ApiError::forbidden(
-            "You need write access to this repository to open a pull request",
-        ));
-    }
     let (title, body) = (clean_title(&req.title)?, clean_body(&req.body, false)?);
-    if req.base == req.head {
-        return Err(ApiError::bad_request(
-            "The base and the head are the same branch",
-        ));
-    }
+
+    // the head: a branch here (needs write access here), or a branch of a fork of this repository
+    // (needs write access to the fork and the right to read this one, which `repo_for_writer` did)
+    let fork: Option<Repo> = match req.head_repo.as_deref().filter(|h| *h != repo.id) {
+        None => {
+            if !me.can_write {
+                return Err(ApiError::forbidden(
+                    "You need write access to this repository to open a pull request from it. Fork it to propose changes",
+                ));
+            }
+            if req.base == req.head {
+                return Err(ApiError::bad_request(
+                    "The base and the head are the same branch",
+                ));
+            }
+            None
+        }
+        Some(head_id) => {
+            let fork = state
+                .store
+                .get_repo_by_id(head_id)
+                .await
+                .map_err(store_err("Failed to load the fork"))?
+                .ok_or_else(|| ApiError::bad_request("That fork does not exist"))?;
+            let writable = auth.token.scope_allows(&fork.id, Permission::REPO_WRITE)
+                && check_repo_permission(
+                    state.store.as_ref(),
+                    &auth.principal,
+                    &fork,
+                    Permission::REPO_WRITE,
+                )
+                .await?;
+            if !writable || !descends_from(&state, &fork, &repo.id).await {
+                // not a fork of this repository, or not the caller's to take branches from
+                return Err(ApiError::bad_request(
+                    "The head repository must be a fork of this repository that you can push to",
+                ));
+            }
+            Some(fork)
+        }
+    };
     not_too_chatty(&state, &me.user).await?;
+    state.guards.disk_ok()?;
     let _slot = state.guards.heavy_slot().await?;
+
+    // look at both branches (for a fork: fetch its branch under a temporary name)
+    let temp_ref = format!("refs/pull/new-{}/head", uuid::Uuid::new_v4().simple());
     {
-        let git = open_repo(&crate::server::content::handlers::repo_path(
-            &state,
-            &repo.namespace_id,
-            &repo.name,
-        ))?;
-        let (base_oid, head_oid) = (
-            tg::branch_tip(&git, &req.base)
-                .ok_or_else(|| ApiError::bad_request(format!("There is no branch {}", req.base)))?,
-            tg::branch_tip(&git, &req.head)
+        let git = open_repo(&repo_dir(&state, &repo))?;
+        let base_oid = tg::branch_tip(&git, &req.base)
+            .ok_or_else(|| ApiError::bad_request(format!("There is no branch {}", req.base)))?;
+        let head_oid = match &fork {
+            None => tg::branch_tip(&git, &req.head)
                 .ok_or_else(|| ApiError::bad_request(format!("There is no branch {}", req.head)))?,
-        );
+            Some(f) => tg::fetch_branch(&git, &repo_dir(&state, f), &req.head, &temp_ref).map_err(
+                |_| ApiError::bad_request(format!("There is no branch {} in the fork", req.head)),
+            )?,
+        };
         let (ahead, _) = git
             .graph_ahead_behind(head_oid, base_oid)
             .map_err(|e| ApiError::internal(format!("Failed to compare: {e}")))?;
         if ahead == 0 {
+            let _ = git.find_reference(&temp_ref).map(|mut r| r.delete());
             return Err(ApiError::bad_request(format!(
                 "{} has nothing that {} lacks: there is nothing to merge",
                 req.head, req.base
             )));
         }
     }
+    let head_repo_id = fork.as_ref().map(|f| f.id.clone());
     if state
         .store
-        .find_open_pull(&repo.id, &req.base, &req.head)
+        .find_open_pull(&repo.id, &req.base, &req.head, head_repo_id.as_deref())
         .await
         .map_err(store_err("Failed to check for an existing pull request"))?
         .is_some()
     {
+        remove_ref(&state, &repo, &temp_ref);
         return Err(ApiError::conflict(
             "There is already an open pull request for these branches",
         ));
     }
-    let issue = state
+    let created = state
         .store
         .create_issue(&NewIssue {
-            repo_id: repo.id,
+            repo_id: repo.id.clone(),
             kind: "pull".into(),
             title,
             body,
             author_id: me.user.id,
             base_ref: Some(req.base),
             head_ref: Some(req.head),
+            head_repo_id,
         })
-        .await
-        .map_err(store_err("Failed to create the pull request"))?;
+        .await;
+    let issue = match created {
+        Ok(i) => i,
+        Err(e) => {
+            remove_ref(&state, &repo, &temp_ref);
+            return Err(ApiError::from_store(e, "Failed to create the pull request"));
+        }
+    };
+    if fork.is_some() {
+        // the head now has its permanent name
+        let renamed = open_repo(&repo_dir(&state, &repo)).ok().is_some_and(|git| {
+            git.find_reference(&temp_ref)
+                .and_then(|mut r| r.rename(&tg::pull_ref(issue.number), true, "pull request"))
+                .is_ok()
+        });
+        if !renamed {
+            tracing::warn!(repo = %repo.id, number = issue.number, "could not name the head of a pull request");
+        }
+    }
     Ok((StatusCode::CREATED, Json(ApiResponse::success(issue))))
+}
+
+fn remove_ref(state: &AppState, repo: &Repo, name: &str) {
+    if let Ok(git) = open_repo(&repo_dir(state, repo)) {
+        let _ = git.find_reference(name).map(|mut r| r.delete());
+    }
 }
 
 // ---------- one issue / pull request ----------
@@ -701,12 +831,12 @@ async fn get_pull(
 }
 
 /// Branch tips and merge standing of a pull request. Open: live. Otherwise: what was recorded.
-fn pull_info(git: &git2::Repository, i: &Issue) -> PullInfo {
-    let (base_ref, head_ref) = (
-        i.base_ref.as_deref().unwrap_or_default(),
-        i.head_ref.as_deref().unwrap_or_default(),
+fn pull_info(git: &git2::Repository, i: &Issue, head_alive: Option<bool>) -> PullInfo {
+    let base_ref = i.base_ref.as_deref().unwrap_or_default();
+    let (live_base, live_head) = (
+        tg::branch_tip(git, base_ref),
+        tg::ref_tip(git, &head_ref_name(i)),
     );
-    let (live_base, live_head) = (tg::branch_tip(git, base_ref), tg::branch_tip(git, head_ref));
     let parse = |s: &Option<String>| s.as_deref().and_then(|s| git2::Oid::from_str(s).ok());
     let (base, head) = if i.state == "open" {
         (live_base, live_head)
@@ -718,7 +848,7 @@ fn pull_info(git: &git2::Repository, i: &Issue) -> PullInfo {
     };
     let mut info = PullInfo {
         base_exists: live_base.is_some(),
-        head_exists: live_head.is_some(),
+        head_exists: head_alive.unwrap_or(live_head.is_some()),
         base_sha: base.map(|o| o.to_string()),
         head_sha: head.map(|o| o.to_string()),
         ..PullInfo::default()
@@ -734,6 +864,27 @@ fn pull_info(git: &git2::Repository, i: &Issue) -> PullInfo {
         }
     }
     info
+}
+
+/// `owner/name` of the fork a pull request's head is in (None for a branch of the same repository
+/// or when the fork was deleted).
+async fn head_label(state: &Arc<AppState>, issue: &Issue) -> Option<String> {
+    if !is_cross(issue) {
+        return None;
+    }
+    let head = state
+        .store
+        .get_repo_by_id(issue.head_repo_id.as_deref()?)
+        .await
+        .ok()
+        .flatten()?;
+    let ns = state
+        .store
+        .get_namespace(&head.namespace_id)
+        .await
+        .ok()
+        .flatten()?;
+    Some(format!("{}/{}", ns.name, head.name))
 }
 
 async fn detail(
@@ -754,12 +905,16 @@ async fn detail(
         .map_err(store_err("Failed to load the discussion"))?;
     let pull = if kind == Kind::Pull {
         let _slot = state.guards.heavy_slot().await?;
+        let alive = refresh_head(&state, &repo, &issue).await;
+        let head_repo = head_label(&state, &issue).await;
         let git = open_repo(&crate::server::content::handlers::repo_path(
             &state,
             &repo.namespace_id,
             &repo.name,
         ))?;
-        Some(blocking(|| pull_info(&git, &issue)))
+        let mut info = blocking(|| pull_info(&git, &issue, alive));
+        info.head_repo = head_repo;
+        Some(info)
     } else {
         None
     };
@@ -847,6 +1002,19 @@ async fn update(
     Ok(Json(ApiResponse::success(fresh)))
 }
 
+/// Like [`refresh_head`] for a request that is closed right now (it only refreshes open ones).
+async fn refresh_head_for_reopen(
+    state: &Arc<AppState>,
+    repo: &Repo,
+    issue: &Issue,
+) -> Option<bool> {
+    let as_open = Issue {
+        state: "open".into(),
+        ..issue.clone()
+    };
+    refresh_head(state, repo, &as_open).await
+}
+
 async fn change_state(
     state: &Arc<AppState>,
     repo: &Repo,
@@ -868,6 +1036,14 @@ async fn change_state(
     }
     let (mut base_sha, mut head_sha) = (None, None);
     if kind == Kind::Pull {
+        if to == "open" {
+            // a pull request from a fork reads its head from the fork: bring it up to date first
+            if refresh_head_for_reopen(state, repo, issue).await == Some(false) {
+                return Err(ApiError::conflict(
+                    "The fork or its branch no longer exists, so this cannot be reopened",
+                ));
+            }
+        }
         let (b, h) = {
             let git = open_repo(&crate::server::content::handlers::repo_path(
                 state,
@@ -876,7 +1052,7 @@ async fn change_state(
             ))?;
             (
                 tg::branch_tip(&git, issue.base_ref.as_deref().unwrap_or_default()),
-                tg::branch_tip(&git, issue.head_ref.as_deref().unwrap_or_default()),
+                tg::ref_tip(&git, &head_ref_name(issue)),
             )
         };
         if to == "open" {
@@ -892,6 +1068,7 @@ async fn change_state(
                     &repo.id,
                     issue.base_ref.as_deref().unwrap_or_default(),
                     issue.head_ref.as_deref().unwrap_or_default(),
+                    issue.head_repo_id.as_deref().filter(|h| *h != repo.id),
                 )
                 .await
                 .map_err(store_err("Failed to check for an existing pull request"))?
@@ -1049,12 +1226,13 @@ async fn pull_commits_of(
 ) -> Result<(Repo, Issue, git2::Repository, git2::Oid, git2::Oid), ApiError> {
     let repo = readable_repo(state, auth, id).await?;
     let issue = find(state, &repo, number, Kind::Pull).await?;
+    let alive = refresh_head(state, &repo, &issue).await;
     let git = open_repo(&crate::server::content::handlers::repo_path(
         state,
         &repo.namespace_id,
         &repo.name,
     ))?;
-    let info = pull_info(&git, &issue);
+    let info = pull_info(&git, &issue, alive);
     let oid = |s: &Option<String>| s.as_deref().and_then(|s| git2::Oid::from_str(s).ok());
     match (oid(&info.base_sha), oid(&info.head_sha)) {
         (Some(b), Some(h)) => Ok((repo, issue, git, b, h)),
@@ -1139,11 +1317,10 @@ fn run_merge(
     issue: &Issue,
     user: &User,
     method: Method,
+    head_label: &str,
 ) -> Result<MergeDone, ApiError> {
-    let (base, head) = (
-        issue.base_ref.clone().unwrap_or_default(),
-        issue.head_ref.clone().unwrap_or_default(),
-    );
+    let base = issue.base_ref.clone().unwrap_or_default();
+    let head = head_label.to_string();
     // the identity on the commit is a no-reply address: an account's real email is never exposed
     let name = if user.display_name.trim().is_empty() {
         user.username.clone()
@@ -1174,8 +1351,9 @@ fn run_merge(
         &repo.namespace_id,
         &repo.name,
     ))?;
-    let before = (tg::branch_tip(&git, &base), tg::branch_tip(&git, &head));
-    let new = blocking(|| tg::merge(&git, &base, &head, method, &who, &message)).map_err(
+    let head_full = head_ref_name(issue);
+    let before = (tg::branch_tip(&git, &base), tg::ref_tip(&git, &head_full));
+    let new = blocking(|| tg::merge(&git, &base, &head_full, method, &who, &message)).map_err(
         |e| match e {
             MergeError::Conflict => ApiError::conflict(
                 "This pull request has conflicts with the base branch: update the head branch and resolve them first",
@@ -1239,7 +1417,22 @@ async fn merge_pull(
     }
     state.guards.disk_ok()?;
     let _slot = state.guards.heavy_slot().await?;
-    let done = run_merge(&state, &repo, &issue, &me.user, method)?;
+    // a pull request from a fork: take the fork's latest commits first; if the fork or its branch
+    // is gone there is nothing left to merge
+    if refresh_head(&state, &repo, &issue).await == Some(false) {
+        return Err(ApiError::conflict(
+            "The fork or its branch no longer exists, so there is nothing to merge",
+        ));
+    }
+    let label = match head_label(&state, &issue).await {
+        Some(fork) => format!(
+            "{}:{}",
+            fork.split('/').next().unwrap_or_default(),
+            issue.head_ref.as_deref().unwrap_or_default()
+        ),
+        None => issue.head_ref.clone().unwrap_or_default(),
+    };
+    let done = run_merge(&state, &repo, &issue, &me.user, method, &label)?;
     let (before, new) = (done.before, done.new);
     let recorded = state
         .store
@@ -1262,7 +1455,8 @@ async fn merge_pull(
         tracing::warn!(repo = %repo.id, number, "pull request changed state during its merge");
     }
     let _ = state.store.update_repo_last_push(&repo.id).await;
-    if req.delete_branch {
+    // a branch in someone's fork is theirs to delete, not ours
+    if req.delete_branch && !is_cross(&issue) {
         delete_head_branch(
             &state,
             &repo,

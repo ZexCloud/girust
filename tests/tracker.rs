@@ -946,3 +946,255 @@ async fn labels_and_assignees_are_managed_by_writers_and_filter_the_lists() {
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_fork_is_a_private_copy_and_can_propose_changes_back() {
+    let w = world().await;
+    let (e, repo) = (&w.e, &w.repo);
+    let forks = format!("/repos/{repo}/forks");
+
+    // anonymous callers cannot fork; a signed-in reader can, once per name
+    let (st, _) = call(e, Method::POST, None, &forks, Some(json!({}))).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, b) = call(e, Method::POST, Some(&w.bob), &forks, Some(json!({}))).await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let fork = b["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        (b["data"]["owner"].as_str(), b["data"]["name"].as_str()),
+        (Some("bob"), Some("proj"))
+    );
+    assert_eq!(b["data"]["public"], true);
+    let (st, _) = call(e, Method::POST, Some(&w.bob), &forks, Some(json!({}))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "the name is taken");
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &forks,
+        Some(json!({"name": "../x"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &forks,
+        Some(json!({"namespace": "alice", "name": "mine"})),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "not into someone else's namespace"
+    );
+
+    // the list shows it; the fork has the history
+    let (_, b) = call(e, Method::GET, None, &forks, None).await;
+    assert_eq!(b["data"].as_array().unwrap().len(), 1);
+    assert_eq!(b["data"][0]["owner"], "bob");
+    assert_eq!(b["data"][0]["can_write"], false);
+    let (_, b) = call(e, Method::GET, Some(&w.bob), &forks, None).await;
+    assert_eq!(b["data"][0]["can_write"], true);
+    let (st, b) = call(
+        e,
+        Method::GET,
+        Some(&w.bob),
+        &format!("/repos/{fork}/commits?limit=5"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+
+    // bob pushes a branch to his fork
+    let d = w.work.path();
+    git(d, &["checkout", "-q", "-B", "from-bob", "main"]);
+    write(d, "bob.txt", "bob was here\n");
+    git(d, &["add", "."]);
+    git(d, &["commit", "-q", "-m", "bob's change"]);
+    let host = e.server.base_url.trim_start_matches("http://");
+    git(
+        d,
+        &[
+            "push",
+            "-q",
+            &format!("http://x-token:{}@{host}/git/bob/proj", w.bob),
+            "from-bob",
+        ],
+    );
+    git(d, &["checkout", "-q", "main"]);
+
+    // a branch of the fork cannot be named as the head of a request in someone else's repository
+    let pulls = format!("/repos/{repo}/pulls");
+    let ask = |head_repo: &str, head: &str| json!({"title": "Bob's change", "base": "main", "head": head, "head_repo": head_repo});
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.carol),
+        &pulls,
+        Some(ask(&fork, "from-bob")),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "carol cannot push to bob's fork"
+    );
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &pulls,
+        Some(ask(&fork, "nope")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "no such branch");
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &pulls,
+        Some(ask(repo, "from-bob")),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "without a fork, a reader cannot open one"
+    );
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &pulls,
+        Some(ask("not-a-repo", "from-bob")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // from the fork it works, once
+    let (st, b) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &pulls,
+        Some(ask(&fork, "from-bob")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let n = b["data"]["number"].as_i64().unwrap();
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &pulls,
+        Some(ask(&fork, "from-bob")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let one = format!("{pulls}/{n}");
+    let (_, b) = call(e, Method::GET, None, &one, None).await;
+    assert_eq!(b["data"]["pull"]["head_repo"], "bob/proj");
+    assert_eq!(b["data"]["pull"]["ahead"], 1);
+    assert_eq!(b["data"]["pull"]["mergeable"], true);
+    let (_, b) = call(e, Method::GET, None, &format!("{one}/diff"), None).await;
+    assert!(
+        b["data"]["patch"]
+            .as_str()
+            .unwrap()
+            .contains("+bob was here"),
+        "{b}"
+    );
+    // no branch appeared in the original
+    let (_, b) = call(e, Method::GET, None, &format!("/repos/{repo}/refs"), None).await;
+    assert!(!b.to_string().contains("from-bob"), "{b}");
+
+    // bob adds a second commit to the fork: the request follows it
+    git(d, &["checkout", "-q", "from-bob"]);
+    write(d, "bob2.txt", "again\n");
+    git(d, &["add", "."]);
+    git(d, &["commit", "-q", "-m", "second"]);
+    git(
+        d,
+        &[
+            "push",
+            "-q",
+            &format!("http://x-token:{}@{host}/git/bob/proj", w.bob),
+            "from-bob",
+        ],
+    );
+    git(d, &["checkout", "-q", "main"]);
+    let (_, b) = call(e, Method::GET, None, &one, None).await;
+    assert_eq!(b["data"]["pull"]["ahead"], 2);
+
+    // bob may not merge into alice's repository; alice can, and the commits land
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &format!("{one}/merge"),
+        Some(json!({"method": "merge"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, b) = call(
+        e,
+        Method::POST,
+        Some(&w.alice),
+        &format!("{one}/merge"),
+        Some(json!({"method": "merge", "delete_branch": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let (_, b) = call(
+        e,
+        Method::GET,
+        None,
+        &format!("/repos/{repo}/tree/main"),
+        None,
+    )
+    .await;
+    let tree = b.to_string();
+    assert!(
+        tree.contains("bob.txt") && tree.contains("bob2.txt"),
+        "{tree}"
+    );
+    // the branch lives in bob's fork: merging never deleted it
+    let (_, b) = call(e, Method::GET, None, &format!("/repos/{fork}/refs"), None).await;
+    assert!(b.to_string().contains("from-bob"), "{b}");
+
+    // a private repository cannot be forked by a stranger (it looks like it is not there)
+    let (st, b) = call(
+        e,
+        Method::POST,
+        Some(&w.alice),
+        "/repos",
+        Some(json!({"name": "secret", "public": false})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let secret = b["data"]["id"].as_str().unwrap();
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.carol),
+        &format!("/repos/{secret}/forks"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = call(
+        e,
+        Method::GET,
+        Some(&w.carol),
+        &format!("/repos/{secret}/forks"),
+        None,
+    )
+    .await;
+    assert!(
+        st == StatusCode::FORBIDDEN
+            || st == StatusCode::NOT_FOUND
+            || st == StatusCode::UNAUTHORIZED,
+        "{st}"
+    );
+}

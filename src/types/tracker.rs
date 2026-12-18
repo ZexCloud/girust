@@ -34,6 +34,9 @@ pub struct Issue {
     pub labels: Vec<LabelRef>,
     /// Usernames.
     pub assignees: Vec<String>,
+    /// Pull requests from a fork: the fork's repository id (`None`: a branch of this repository).
+    #[serde(skip)]
+    pub head_repo_id: Option<String>,
 }
 
 /// One entry of the timeline: a comment, or an event (`closed`, `reopened`, `merged`).
@@ -58,6 +61,7 @@ pub struct NewIssue {
     pub author_id: String,
     pub base_ref: Option<String>,
     pub head_ref: Option<String>,
+    pub head_repo_id: Option<String>,
 }
 
 /// What to list. `state` of `None` lists everything; `closed` includes merged pull requests.

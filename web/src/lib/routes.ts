@@ -28,6 +28,8 @@ const TABLE: { name: string; pattern: RegExp; keys: string[] }[] = [
   { name: 'pull-new', pattern: /^\/([^/]+)\/([^/]+)\/pulls\/new\/?$/, keys: ['owner', 'repo'] },
   { name: 'pull', pattern: /^\/([^/]+)\/([^/]+)\/pulls\/(\d+)(?:\/(commits|files))?\/?$/, keys: ['owner', 'repo', 'number', 'tab'] },
   { name: 'pulls', pattern: /^\/([^/]+)\/([^/]+)\/pulls\/?$/, keys: ['owner', 'repo'] },
+  { name: 'fork', pattern: /^\/([^/]+)\/([^/]+)\/fork\/?$/, keys: ['owner', 'repo'] },
+  { name: 'forks', pattern: /^\/([^/]+)\/([^/]+)\/forks\/?$/, keys: ['owner', 'repo'] },
   { name: 'labels', pattern: /^\/([^/]+)\/([^/]+)\/labels\/?$/, keys: ['owner', 'repo'] },
   { name: 'repo-settings', pattern: /^\/([^/]+)\/([^/]+)\/settings\/?$/, keys: ['owner', 'repo'] },
   { name: 'repo', pattern: /^\/([^/]+)\/([^/]+)\/?$/, keys: ['owner', 'repo'] },
@@ -35,7 +37,7 @@ const TABLE: { name: string; pattern: RegExp; keys: string[] }[] = [
 ];
 
 /** Pages that need a signed-in user; everything else can be seen without one. */
-export const NEEDS_LOGIN = new Set(['new', 'admin', 'settings', 'issue-new', 'pull-new']);
+export const NEEDS_LOGIN = new Set(['new', 'admin', 'settings', 'issue-new', 'pull-new', 'fork']);
 
 export function matchRoute(path: string): Route {
   for (const r of TABLE) {

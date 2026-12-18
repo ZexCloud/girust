@@ -2400,8 +2400,8 @@ impl BlockingStore for SqliteStore {
         let now = format_datetime(&Timestamp::now());
         tx.execute(
             "INSERT INTO issues (id, repo_id, number, kind, title, body, state, author_id,
-                                 base_ref, head_ref, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?10, ?10)",
+                                 base_ref, head_ref, created_at, updated_at, head_repo_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?10, ?10, ?11)",
             params![
                 id,
                 new.repo_id,
@@ -2412,7 +2412,8 @@ impl BlockingStore for SqliteStore {
                 new.author_id,
                 new.base_ref,
                 new.head_ref,
-                now
+                now,
+                new.head_repo_id
             ],
         )?;
         let issue = tx.query_row(
@@ -2613,15 +2614,22 @@ impl BlockingStore for SqliteStore {
             .map_err(Error::from)
     }
 
-    fn find_open_pull(&self, repo_id: &str, base: &str, head: &str) -> Result<Option<Issue>> {
+    fn find_open_pull(
+        &self,
+        repo_id: &str,
+        base: &str,
+        head: &str,
+        head_repo_id: Option<&str>,
+    ) -> Result<Option<Issue>> {
         let conn = self.conn();
         let found = conn
             .query_row(
                 &format!(
                     "{ISSUE_SELECT} WHERE i.repo_id = ?1 AND i.kind = 'pull' AND i.state = 'open'
-                     AND i.base_ref = ?2 AND i.head_ref = ?3"
+                     AND i.base_ref = ?2 AND i.head_ref = ?3
+                     AND COALESCE(i.head_repo_id, '') = COALESCE(?4, '')"
                 ),
-                params![repo_id, base, head],
+                params![repo_id, base, head, head_repo_id],
                 row_to_issue,
             )
             .optional()?;
@@ -2737,6 +2745,40 @@ impl BlockingStore for SqliteStore {
         tx.commit()?;
         Ok(())
     }
+
+    // ---- forks ----
+
+    fn set_fork_parent(&self, repo_id: &str, parent_id: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO repo_forks (repo_id, parent_id) VALUES (?1, ?2)
+             ON CONFLICT(repo_id) DO UPDATE SET parent_id = excluded.parent_id",
+            params![repo_id, parent_id],
+        )?;
+        Ok(())
+    }
+
+    fn get_fork_parent(&self, repo_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT parent_id FROM repo_forks WHERE repo_id = ?1",
+                params![repo_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    fn list_fork_ids(&self, parent_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT f.repo_id FROM repo_forks f JOIN repos r ON r.id = f.repo_id
+             WHERE f.parent_id = ?1 ORDER BY r.created_at DESC LIMIT 500",
+        )?;
+        let rows = stmt.query_map(params![parent_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
 }
 
 fn row_to_label(r: &rusqlite::Row<'_>) -> rusqlite::Result<Label> {
@@ -2832,7 +2874,8 @@ const ISSUE_SELECT: &str = "SELECT i.id, i.repo_id, i.number, i.kind, i.title, i
         (SELECT n.name FROM users u JOIN principals p ON p.id = u.principal_id
          JOIN namespaces n ON n.id = p.primary_namespace_id WHERE u.id = i.merged_by),
         i.created_at, i.updated_at, i.closed_at,
-        (SELECT COUNT(*) FROM issue_comments c WHERE c.issue_id = i.id AND c.event = 'comment')
+        (SELECT COUNT(*) FROM issue_comments c WHERE c.issue_id = i.id AND c.event = 'comment'),
+        i.head_repo_id
  FROM issues i";
 
 const COMMENT_SELECT: &str = "SELECT c.id, c.issue_id, c.event, c.author_id,
@@ -2864,6 +2907,7 @@ fn row_to_issue(r: &rusqlite::Row<'_>) -> rusqlite::Result<Issue> {
         comments: r.get(18)?,
         labels: Vec::new(),
         assignees: Vec::new(),
+        head_repo_id: r.get(19)?,
     })
 }
 

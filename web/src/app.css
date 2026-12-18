@@ -578,3 +578,7 @@ label.check { display: inline-flex; align-items: center; gap: 0.4rem; }
 .pick-row:hover { background: var(--bg-subtle); }
 .filter-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.75rem; }
 @media (max-width: 800px) { .thread-layout { grid-template-columns: minmax(0, 1fr); } }
+
+/* forks */
+.repo-title .repo-actions { margin-left: auto; display: inline-flex; gap: 0.35rem; font-weight: 400; }
+.forked-from { margin: -0.4rem 0 0.75rem; font-size: 0.85rem; }

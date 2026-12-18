@@ -15,7 +15,14 @@
     <span class="muted">/</span>
     <strong><a href={repoUrl(info.owner.name, info.repo.name)} use:link>{info.repo.name}</a></strong>
     <span class="badge">{info.repo.public ? 'Public' : 'Private'}</span>
+    <span class="push repo-actions">
+      <a class="btn small" href={`${base}/fork`} use:link data-testid="fork-button"><Icon name="branch" size={14} /> Fork</a>
+      <a class="btn small" href={`${base}/forks`} use:link aria-label={`${info.forks} forks`}>{info.forks}</a>
+    </span>
   </h1>
+  {#if info.forked_from}
+    <p class="muted forked-from" data-testid="forked-from">forked from <a href={repoUrl(info.forked_from.owner, info.forked_from.name)} use:link>{info.forked_from.owner}/{info.forked_from.name}</a></p>
+  {/if}
 </div>
 <nav class="tabnav u-margin-bottom-1rem" aria-label="Repository">
   <a href={repoUrl(info.owner.name, info.repo.name)} use:link aria-current={active === 'code' ? 'page' : undefined}><Icon name="code" /> Code</a>

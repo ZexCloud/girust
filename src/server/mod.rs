@@ -6,6 +6,7 @@ pub mod collaborators;
 pub mod content;
 pub mod discovery;
 pub mod dto;
+pub mod forks;
 pub mod git;
 pub mod guards;
 mod lfs;

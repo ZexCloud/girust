@@ -125,6 +125,20 @@ export interface Lookup {
   tags: number;
   open_issues: number;
   open_pulls: number;
+  forked_from?: { owner: string; name: string };
+  /** Public forks. */
+  forks: number;
+}
+
+export interface Fork {
+  id: string;
+  name: string;
+  owner: string;
+  description?: string | null;
+  public: boolean;
+  created_at: string;
+  /** The viewer may push to it, so can propose changes from it. */
+  can_write: boolean;
 }
 
 export type ExploreItem = Repo & { owner: string };
@@ -208,6 +222,8 @@ export interface PullInfo {
   ahead: number;
   behind: number;
   mergeable?: boolean | null;
+  /** `owner/name` of the fork the head branch is in. */
+  head_repo?: string;
 }
 
 export interface Thread extends IssueSummary {

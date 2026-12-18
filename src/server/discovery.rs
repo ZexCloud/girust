@@ -153,6 +153,18 @@ struct LookupResponse {
     tags: usize,
     open_issues: i64,
     open_pulls: i64,
+    /// `owner/name` of the repository this was forked from, if it still exists and the viewer may
+    /// see it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forked_from: Option<ForkedFrom>,
+    /// Public forks.
+    forks: usize,
+}
+
+#[derive(Serialize)]
+struct ForkedFrom {
+    owner: String,
+    name: String,
 }
 
 pub async fn lookup(
@@ -199,6 +211,42 @@ pub async fn lookup(
         .await
         .map_err(store_err("Failed to count pull requests"))?
         .open;
+    let mut forked_from = None;
+    if let Some(pid) = state
+        .store
+        .get_fork_parent(&repo.id)
+        .await
+        .map_err(store_err("Failed to load fork"))?
+        && let Some(parent) = state
+            .store
+            .get_repo_by_id(&pid)
+            .await
+            .map_err(store_err("Failed to load fork"))?
+        && can_read(&state, &auth, &parent).await?
+        && let Some(pns) = state
+            .store
+            .get_namespace(&parent.namespace_id)
+            .await
+            .map_err(store_err("Failed to load fork"))?
+    {
+        forked_from = Some(ForkedFrom {
+            owner: pns.name,
+            name: parent.name,
+        });
+    }
+    let mut forks = 0;
+    for fid in state
+        .store
+        .list_fork_ids(&repo.id)
+        .await
+        .map_err(store_err("Failed to count forks"))?
+    {
+        if let Ok(Some(f)) = state.store.get_repo_by_id(&fid).await
+            && f.public
+        {
+            forks += 1;
+        }
+    }
     Ok(Json(ApiResponse::success(LookupResponse {
         repo,
         owner,
@@ -209,6 +257,8 @@ pub async fn lookup(
         tags: g.tags,
         open_issues,
         open_pulls,
+        forked_from,
+        forks,
     })))
 }
 

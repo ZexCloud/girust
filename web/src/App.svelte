@@ -14,6 +14,8 @@
   import RepoSettings from './pages/RepoSettings.svelte';
   import Settings from './pages/Settings.svelte';
   import Signup from './pages/Signup.svelte';
+  import Fork from './pages/Fork.svelte';
+  import Forks from './pages/Forks.svelte';
   import Labels from './pages/Labels.svelte';
   import NewThread from './pages/NewThread.svelte';
   import Thread from './pages/Thread.svelte';
@@ -83,6 +85,10 @@
       {#key p('owner') + '/' + p('repo') + route.name}<Tracker owner={p('owner')} name={p('repo')} kind={route.name === 'issues' ? 'issue' : 'pull'} />{/key}
     {:else if route.name === 'issue-new' || route.name === 'pull-new'}
       {#key p('owner') + '/' + p('repo') + route.name}<NewThread owner={p('owner')} name={p('repo')} kind={route.name === 'issue-new' ? 'issue' : 'pull'} />{/key}
+    {:else if route.name === 'fork'}
+      {#key p('owner') + '/' + p('repo')}<Fork owner={p('owner')} name={p('repo')} />{/key}
+    {:else if route.name === 'forks'}
+      {#key p('owner') + '/' + p('repo')}<Forks owner={p('owner')} name={p('repo')} />{/key}
     {:else if route.name === 'labels'}
       {#key p('owner') + '/' + p('repo')}<Labels owner={p('owner')} name={p('repo')} />{/key}
     {:else if route.name === 'issue' || route.name === 'pull'}
