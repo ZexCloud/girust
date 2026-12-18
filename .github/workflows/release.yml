@@ -1,0 +1,99 @@
+name: Release
+
+# Pushing a tag such as v0.1.0-pre.1 builds girust on real machines of each kind (no cross
+# compiling) and publishes a GitHub release. Tags with a "-" in them (pre.1, rc1...) are
+# marked as pre-releases.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # the oldest runner images, so the binaries run on the oldest systems (glibc)
+          - { name: linux-x86_64, runner: ubuntu-22.04, exe: girust, ext: tar.gz }
+          - { name: linux-aarch64, runner: ubuntu-22.04-arm, exe: girust, ext: tar.gz }
+          - { name: windows-x86_64, runner: windows-2022, exe: girust.exe, ext: zip }
+          - { name: windows-aarch64, runner: windows-11-arm, exe: girust.exe, ext: zip }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web app
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.name }}
+      - name: Build girust (the web app is compiled into it)
+        run: cargo build --release --locked
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          dir="girust-${tag}-${{ matrix.name }}"
+          mkdir "$dir"
+          cp "target/release/${{ matrix.exe }}" "$dir/"
+          cp README.md LICENSE NOTICE server.toml.example "$dir/"
+          cp docs/DEPLOY.md "$dir/DEPLOY.md"
+          if [ "${{ matrix.ext }}" = zip ]; then
+            pwsh -NoProfile -Command "Compress-Archive -Path '$dir' -DestinationPath '$dir.zip'"
+          else
+            tar czf "$dir.tar.gz" "$dir"
+          fi
+          sha256sum "$dir.${{ matrix.ext }}" > "$dir.${{ matrix.ext }}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            girust-*.tar.gz
+            girust-*.zip
+            girust-*.sha256
+
+  publish:
+    name: publish the release
+    needs: build
+    # publish what was built, even if one target failed; the notes say which are there
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          cat > notes.md <<'EOF'
+          Run `girust serve --data-dir ./data`, then open http://localhost:8080 in a browser: a new server
+          shows a short setup. The `git` command must be installed on the machine (girust uses it for
+          pushes and fetches). On Windows that means Git for Windows.
+
+          Each archive holds the program, `server.toml.example`, the README and `DEPLOY.md`.
+          Check a download with the `.sha256` file next to it.
+          EOF
+          gh release create "$GITHUB_REF_NAME" $pre --repo "$GITHUB_REPOSITORY" \
+            --title "girust $GITHUB_REF_NAME" --notes-file notes.md dist/*

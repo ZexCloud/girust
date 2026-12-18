@@ -1,6 +1,6 @@
 [package]
 name = "girust"
-version = "0.0.2"
+version = "0.1.0-pre.1"
 edition = "2024"
 rust-version = "1.89"
 description = "A self-hostable Git forge written in Rust (early development; started from bantamhq/cutman)."
