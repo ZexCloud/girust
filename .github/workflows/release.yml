@@ -39,6 +39,13 @@ jobs:
           npm ci
           npm run build
       - uses: dtolnay/rust-toolchain@stable
+      # the TLS library (aws-lc) needs the NASM assembler to build on Windows x86_64
+      - name: Install NASM
+        if: matrix.name == 'windows-x86_64'
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.name }}
