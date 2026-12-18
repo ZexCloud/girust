@@ -591,3 +591,16 @@ label.check { display: inline-flex; align-items: center; gap: 0.4rem; }
 .notify-row.unread .dot { background: var(--accent, #1f9fb5); }
 .notify-row .what { flex: 1; min-width: 0; }
 .notify-row .title { font-weight: 600; overflow-wrap: anywhere; }
+
+/* reviews */
+.review-line { border-top: 1px solid var(--border); padding: 0.5rem 0; }
+.review-line:first-of-type { margin-top: 0.5rem; }
+.review-approved { background: var(--success-bg, #dafbe1); color: var(--success, #1a7f37); }
+.review-changes_requested { background: var(--danger-bg, #ffebe9); color: var(--danger, #cf222e); }
+.review-warn { color: var(--danger, #cf222e); }
+.diff-table .line-add { visibility: hidden; border: 0; border-radius: 3px; background: var(--accent, #1f9fb5); color: #fff; width: 1.2rem; height: 1.2rem; line-height: 1; padding: 0; margin-right: 0.2rem; cursor: pointer; font-weight: 700; }
+.diff-table tr:hover .line-add, .diff-table .line-add:focus-visible { visibility: visible; }
+.diff-table .line-comment td { padding: 0.5rem 0.75rem; background: var(--bg-subtle); font-family: inherit; white-space: normal; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.diff-table .line-comment textarea { width: 100%; }
+.diff-table .line-comment.pending td { border-left: 3px solid var(--accent, #1f9fb5); }
+@media (hover: none) { .diff-table .line-add { visibility: visible; } }

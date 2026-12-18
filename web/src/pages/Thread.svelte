@@ -15,7 +15,7 @@
   import { session } from '../lib/session.svelte';
   import { setTitle } from '../lib/title';
   import { type Kind, stateLabel, stateLook, threadUrl } from '../lib/tracker';
-  import type { Diff, Label, Lookup, PullCommits, Thread, TimelineEntry } from '../lib/types';
+  import type { Diff, DraftLineComment, Label, Lookup, PullCommits, Thread, TimelineEntry } from '../lib/types';
 
   let { owner, name, kind, number, tab = '' }: { owner: string; name: string; kind: Kind; number: number; tab?: string } = $props();
 
@@ -41,6 +41,23 @@
   let tabError = $state('');
   let method = $state<'merge' | 'squash'>('merge');
   let deleteBranch = $state(false);
+
+  // the review being written: a verdict, words, and line comments from the Files tab
+  let drafts = $state<DraftLineComment[]>([]);
+  let reviewState = $state<'commented' | 'approved' | 'changes_requested'>('commented');
+  let reviewBody = $state('');
+  const isAuthor = $derived(!!thread && !!session.user && thread.author === session.user.username);
+  const reviewable = $derived(kind === 'pull' && !!thread?.rights.can_comment);
+  const canVerdict = $derived(reviewable && thread?.state === 'open' && !isAuthor);
+  const reviewReady = $derived(reviewState === 'approved' || !!reviewBody.trim() || drafts.length > 0);
+  const submitReview = () =>
+    act(async () => {
+      await api.request('POST', `${apiBase}/reviews`, { state: reviewState, body: reviewBody, comments: drafts });
+      drafts = [];
+      reviewBody = '';
+      reviewState = 'commented';
+      await reload();
+    }, 'The review could not be sent.');
 
   // the sidebar's pickers, loaded when first opened
   let allLabels = $state<Label[] | null>(null);
@@ -254,7 +271,7 @@
     {/if}
 
     {#if kind === 'pull' && tab === 'files'}
-      {#if tabError}<Alert message={tabError} />{:else if diff}<DiffView patch={diff.patch} stats={diff.stats} />{:else}<p class="loading">Loading…</p>{/if}
+      {#if tabError}<Alert message={tabError} />{:else if diff}<DiffView patch={diff.patch} stats={diff.stats} review={{ comments: thread.line_comments ?? [], drafts, canComment: reviewable && thread.state === 'open', onadd: (d) => (drafts = [...drafts, d]), onremove: (i) => (drafts = drafts.filter((_, k) => k !== i)) }} />{:else}<p class="loading">Loading…</p>{/if}
     {:else if kind === 'pull' && tab === 'commits'}
       {#if tabError}<Alert message={tabError} />{:else if commits}
         <div class="box" data-testid="pull-commits">
@@ -337,6 +354,30 @@
                 {/if}
               </div>
             </div>
+          {:else if c.event === 'review'}
+            <div class="comment-card review" data-testid="review" id={`c-${c.id}`}>
+              <div class="comment-head">
+                <Avatar name={c.author} size={22} />
+                <span>
+                  <strong>{c.author}</strong>
+                  {c.review_state === 'approved' ? 'approved these changes' : c.review_state === 'changes_requested' ? 'asked for changes' : 'reviewed'}
+                  <span title={c.created_at}>{timeAgo(c.created_at)}</span>
+                  {#if c.outdated}<span class="badge" title="The branch has new commits since this review">outdated</span>{/if}
+                </span>
+                <span class={`badge review-${c.review_state}`}>{c.review_state === 'approved' ? 'Approved' : c.review_state === 'changes_requested' ? 'Changes requested' : 'Commented'}</span>
+              </div>
+              {#if c.body_html || c.line_comments?.length}
+                <div class="comment-body">
+                  {#if c.body_html}<div class="markdown">{@html c.body_html}</div>{/if}
+                  {#each c.line_comments ?? [] as lc (lc.id)}
+                    <div class="review-line">
+                      <a href={threadUrl(owner, name, 'pull', number, 'files')} use:link><code>{lc.path}:{lc.line}{lc.side === 'old' ? ' (removed line)' : ''}</code></a>
+                      <div class="markdown">{@html lc.body_html}</div>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
           {:else}
             <div class="event" data-testid="event">
               <Icon name={c.event === 'merged' ? 'merge' : c.event === 'closed' ? 'x' : 'issue'} size={14} />
@@ -359,6 +400,8 @@
               <Icon name={mergeNote.ok ? 'check' : 'alert'} size={18} />
               <div>
                 <strong data-testid="merge-status">{mergeNote.text}</strong>
+                {#if thread.reviews?.approved_by.length}<div class="muted" data-testid="approved-by"><Icon name="check" size={14} /> Approved by {thread.reviews.approved_by.join(', ')}</div>{/if}
+                {#if thread.reviews?.changes_requested_by.length}<div class="muted review-warn" data-testid="changes-requested-by"><Icon name="alert" size={14} /> Changes requested by {thread.reviews.changes_requested_by.join(', ')}. You can still merge.</div>{/if}
                 {#if thread.pull.behind}<div class="muted">The base branch has {plural(thread.pull.behind, 'newer commit')}.</div>{/if}
                 {#if thread.rights.can_merge && mergeNote.ok}
                   <div class="row u-margin-top-0p6rem">
@@ -373,6 +416,26 @@
               </div>
             </div>
           {/if}
+        {/if}
+
+        {#if reviewable && session.user}
+          <form class="comment-card new" onsubmit={(e) => { e.preventDefault(); submitReview(); }} data-testid="review-form">
+            <div class="comment-head"><Avatar name={session.user.username} size={22} /><strong>Review</strong></div>
+            <div class="comment-body">
+              <textarea bind:value={reviewBody} rows="3" maxlength="65536" placeholder="Summary of your review (Markdown)" aria-label="Review summary"></textarea>
+              {#if drafts.length}
+                <p class="muted" data-testid="draft-count">{plural(drafts.length, 'line comment')} will be sent with this review (see Files changed).</p>
+              {/if}
+              <div class="row">
+                <label class="check"><input type="radio" bind:group={reviewState} value="commented" /> Comment</label>
+                {#if canVerdict}
+                  <label class="check"><input type="radio" bind:group={reviewState} value="approved" /> Approve</label>
+                  <label class="check"><input type="radio" bind:group={reviewState} value="changes_requested" /> Request changes</label>
+                {/if}
+                <button class="btn primary push" type="submit" disabled={busy || !reviewReady}>Submit review</button>
+              </div>
+            </div>
+          </form>
         {/if}
 
         {#if thread.rights.can_comment && session.user}

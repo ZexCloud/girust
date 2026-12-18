@@ -115,6 +115,12 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("migrations/0014_notifications.sql"),
         post: None,
     },
+    Migration {
+        version: 15,
+        name: "reviews",
+        sql: include_str!("migrations/0015_reviews.sql"),
+        post: None,
+    },
 ];
 
 /// Girust's original ad-hoc migration: tokens gained `scope_repo_id` / `scope_bits`.
@@ -290,14 +296,14 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         assert_eq!(
             run(&mut conn).unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
         assert!(
             has_table(&conn, "tokens") && has_table(&conn, "repos") && has_table(&conn, "users")
         );
         assert_eq!(
             versions(&conn),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
         assert!(run(&mut conn).unwrap().is_empty());
         let applied_at: String = conn
@@ -331,7 +337,7 @@ mod tests {
         let mut conn = Connection::open(&path).unwrap();
         assert_eq!(
             run(&mut conn).unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
 
         let (id, scope): (String, Option<String>) = conn

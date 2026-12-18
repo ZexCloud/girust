@@ -1198,3 +1198,198 @@ async fn a_fork_is_a_private_copy_and_can_propose_changes_back() {
         "{st}"
     );
 }
+
+#[tokio::test]
+async fn reviews_have_rules_count_only_for_writers_and_go_stale_when_the_branch_moves() {
+    let w = world().await;
+    let (e, repo) = (&w.e, &w.repo);
+    let pulls = format!("/repos/{repo}/pulls");
+    w.branch("feature", "feature.txt", "one\n");
+    // bob (a reader) wrote the code? no: alice opens it; carol is a writer, bob a reader
+    call(
+        e,
+        Method::PUT,
+        Some(&w.alice),
+        &format!("/repos/{repo}/collaborators/carol"),
+        Some(json!({"role": "write"})),
+    )
+    .await;
+    let (st, b) = call(
+        e,
+        Method::POST,
+        Some(&w.alice),
+        &pulls,
+        Some(json!({"title": "Add it", "base": "main", "head": "feature"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let one = format!("{pulls}/1");
+    let reviews = format!("{one}/reviews");
+
+    // sign-in required, an issue number is not a pull request, the state is checked
+    let ok = json!({"state": "approved"});
+    let (st, _) = call(e, Method::POST, None, &reviews, Some(ok.clone())).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &reviews,
+        Some(json!({"state": "lgtm"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // the author cannot approve or ask for changes, only comment
+    let (st, _) = call(e, Method::POST, Some(&w.alice), &reviews, Some(ok.clone())).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.alice),
+        &reviews,
+        Some(json!({"state": "commented", "body": "Notes to self"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    // changes or comments need words
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &reviews,
+        Some(json!({"state": "changes_requested"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // line comments are validated
+    for bad in [
+        json!({"path": "", "side": "new", "line": 1, "body": "x"}),
+        json!({"path": "a", "side": "middle", "line": 1, "body": "x"}),
+        json!({"path": "a", "side": "new", "line": 0, "body": "x"}),
+        json!({"path": "a", "side": "new", "line": 1, "body": "  "}),
+    ] {
+        let (st, _) = call(
+            e,
+            Method::POST,
+            Some(&w.bob),
+            &reviews,
+            Some(json!({"state": "commented", "comments": [bad]})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    // a reader's approval is shown but does not count; a writer's does
+    let (st, b) = call(
+        e,
+        Method::POST,
+        Some(&w.bob),
+        &reviews,
+        Some(json!({"state": "approved", "body": "Looks fine <script>x</script>"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let (_, b) = call(e, Method::GET, None, &one, None).await;
+    assert_eq!(b["data"]["reviews"]["approved_by"], json!([]));
+    let (st, b) = call(e, Method::POST, Some(&w.carol), &reviews, Some(json!({
+        "state": "changes_requested",
+        "body": "Please rename it",
+        "comments": [{"path": "feature.txt", "side": "new", "line": 1, "body": "Name this `better`"}]
+    }))).await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let (_, b) = call(e, Method::GET, None, &one, None).await;
+    let d = &b["data"];
+    assert_eq!(d["reviews"]["changes_requested_by"], json!(["carol"]));
+    assert_eq!(d["reviews"]["approved_by"], json!([]));
+    // in the timeline, in time order, rendered safely, with the line comment on it and in the flat list
+    let timeline = d["timeline"].as_array().unwrap();
+    let reviews_seen: Vec<_> = timeline.iter().filter(|t| t["event"] == "review").collect();
+    assert_eq!(reviews_seen.len(), 3);
+    assert_eq!(reviews_seen[2]["review_state"], "changes_requested");
+    assert!(
+        reviews_seen[2]["line_comments"][0]["body_html"]
+            .as_str()
+            .unwrap()
+            .contains("<code>better</code>")
+    );
+    assert!(
+        !reviews_seen[1]["body_html"]
+            .as_str()
+            .unwrap()
+            .contains("<script"),
+        "{}",
+        reviews_seen[1]
+    );
+    assert_eq!(d["line_comments"][0]["path"], "feature.txt");
+    assert_eq!(d["line_comments"][0]["outdated"], false);
+
+    // carol approves later: her latest verdict replaces the earlier one
+    let (st, _) = call(e, Method::POST, Some(&w.carol), &reviews, Some(ok.clone())).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (_, b) = call(e, Method::GET, None, &one, None).await;
+    assert_eq!(b["data"]["reviews"]["approved_by"], json!(["carol"]));
+    assert_eq!(b["data"]["reviews"]["changes_requested_by"], json!([]));
+
+    // the author was told, the reviewer was not
+    let (_, b) = call(e, Method::GET, Some(&w.alice), "/notifications", None).await;
+    assert!(
+        b["data"]["items"][0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("approved"),
+        "{b}"
+    );
+
+    // a new commit on the branch makes the reviews outdated
+    w.branch("feature", "feature.txt", "one\ntwo\n");
+    let (_, b) = call(e, Method::GET, None, &one, None).await;
+    let timeline = b["data"]["timeline"].as_array().unwrap();
+    assert!(
+        timeline
+            .iter()
+            .filter(|t| t["event"] == "review")
+            .all(|t| t["outdated"] == true),
+        "{b}"
+    );
+    assert_eq!(b["data"]["line_comments"][0]["outdated"], true);
+
+    // after the merge only comments are possible, and an issue number is not a pull request
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.alice),
+        &format!("{one}/merge"),
+        Some(json!({"method": "merge"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(e, Method::POST, Some(&w.carol), &reviews, Some(ok)).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.carol),
+        &reviews,
+        Some(json!({"state": "commented", "body": "Late thanks"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (_, b) = call(
+        e,
+        Method::POST,
+        Some(&w.alice),
+        &format!("/repos/{repo}/issues"),
+        Some(json!({"title": "an issue"})),
+    )
+    .await;
+    let n = b["data"]["number"].as_i64().unwrap();
+    let (st, _) = call(
+        e,
+        Method::POST,
+        Some(&w.carol),
+        &format!("{pulls}/{n}/reviews"),
+        Some(json!({"state": "commented", "body": "x"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}

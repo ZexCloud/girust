@@ -147,3 +147,48 @@ pub struct NotificationView {
     #[serde(skip)]
     pub repo_id: String,
 }
+
+/// A comment on one line of a pull request, made as part of a review.
+#[derive(Debug, Clone, Serialize)]
+pub struct LineComment {
+    pub id: String,
+    pub path: String,
+    /// `new` (an added or unchanged line) or `old` (a removed line).
+    pub side: String,
+    pub line: i64,
+    pub body: String,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewLineComment {
+    pub path: String,
+    pub side: String,
+    pub line: i64,
+    pub body: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewReview {
+    pub issue_id: String,
+    pub author_id: String,
+    /// `approved`, `changes_requested` or `commented`.
+    pub state: String,
+    pub body: String,
+    pub head_sha: Option<String>,
+    pub comments: Vec<NewLineComment>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Review {
+    pub id: String,
+    pub issue_id: String,
+    #[serde(skip)]
+    pub author_id: String,
+    pub author: String,
+    pub state: String,
+    pub body: String,
+    pub head_sha: Option<String>,
+    pub created_at: Timestamp,
+    pub comments: Vec<LineComment>,
+}

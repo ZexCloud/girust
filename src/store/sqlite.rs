@@ -2607,7 +2607,8 @@ impl BlockingStore for SqliteStore {
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM issues WHERE author_id = ?1 AND created_at >= ?2)
                       + (SELECT COUNT(*) FROM issue_comments
-                         WHERE author_id = ?1 AND event = 'comment' AND created_at >= ?2)",
+                         WHERE author_id = ?1 AND event = 'comment' AND created_at >= ?2)
+                      + (SELECT COUNT(*) FROM pull_reviews WHERE author_id = ?1 AND created_at >= ?2)",
                 params![author_id, since],
                 |r| r.get(0),
             )
@@ -2941,6 +2942,121 @@ impl BlockingStore for SqliteStore {
             params![user_id, on as i64],
         )?;
         Ok(())
+    }
+
+    // ---- reviews ----
+
+    fn add_review(&self, review: &NewReview) -> Result<Review> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Timestamp::now();
+        let at = format_datetime(&now);
+        tx.execute(
+            "INSERT INTO pull_reviews (id, issue_id, author_id, state, body, head_sha, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                review.issue_id,
+                review.author_id,
+                review.state,
+                review.body,
+                review.head_sha,
+                at
+            ],
+        )?;
+        let mut comments = Vec::new();
+        for c in &review.comments {
+            let cid = uuid::Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO review_comments (id, review_id, path, side, line, body, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![cid, id, c.path, c.side, c.line, c.body, at],
+            )?;
+            comments.push(LineComment {
+                id: cid,
+                path: c.path.clone(),
+                side: c.side.clone(),
+                line: c.line,
+                body: c.body.clone(),
+                created_at: now,
+            });
+        }
+        tx.execute(
+            "UPDATE issues SET updated_at = ?2 WHERE id = ?1",
+            params![review.issue_id, at],
+        )?;
+        let author: String = tx
+            .query_row(
+                "SELECT username FROM user_accounts WHERE id = ?1",
+                params![review.author_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "ghost".into());
+        tx.commit()?;
+        Ok(Review {
+            id,
+            issue_id: review.issue_id.clone(),
+            author_id: review.author_id.clone(),
+            author,
+            state: review.state.clone(),
+            body: review.body.clone(),
+            head_sha: review.head_sha.clone(),
+            created_at: now,
+            comments,
+        })
+    }
+
+    fn list_reviews(&self, issue_id: &str) -> Result<Vec<Review>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT r.id, r.issue_id, r.author_id, COALESCE(u.username, 'ghost'), r.state, r.body, r.head_sha, r.created_at
+             FROM pull_reviews r LEFT JOIN user_accounts u ON u.id = r.author_id
+             WHERE r.issue_id = ?1 ORDER BY r.created_at, r.id",
+        )?;
+        let mut reviews = stmt
+            .query_map(params![issue_id], |r| {
+                Ok(Review {
+                    id: r.get(0)?,
+                    issue_id: r.get(1)?,
+                    author_id: r.get(2)?,
+                    author: r.get(3)?,
+                    state: r.get(4)?,
+                    body: r.get(5)?,
+                    head_sha: r.get(6)?,
+                    created_at: parse_datetime(&r.get::<_, String>(7)?),
+                    comments: Vec::new(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut cstmt = conn.prepare(
+            "SELECT c.review_id, c.id, c.path, c.side, c.line, c.body, c.created_at
+             FROM review_comments c JOIN pull_reviews r ON r.id = c.review_id
+             WHERE r.issue_id = ?1 ORDER BY c.created_at, c.path, c.line, c.id",
+        )?;
+        let mut by_review: HashMap<String, Vec<LineComment>> = HashMap::new();
+        let rows = cstmt.query_map(params![issue_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                LineComment {
+                    id: r.get(1)?,
+                    path: r.get(2)?,
+                    side: r.get(3)?,
+                    line: r.get(4)?,
+                    body: r.get(5)?,
+                    created_at: parse_datetime(&r.get::<_, String>(6)?),
+                },
+            ))
+        })?;
+        for row in rows {
+            let (rid, c) = row?;
+            by_review.entry(rid).or_default().push(c);
+        }
+        for r in &mut reviews {
+            r.comments = by_review.remove(&r.id).unwrap_or_default();
+        }
+        Ok(reviews)
     }
 }
 

@@ -204,7 +204,7 @@ export interface IssueList {
 
 export interface TimelineEntry {
   id: string;
-  event: 'comment' | 'closed' | 'reopened' | 'merged';
+  event: 'comment' | 'closed' | 'reopened' | 'merged' | 'review';
   author: string;
   body: string;
   /** Sanitised by the server (src/markdown.rs); the only text ever put into a page as HTML. */
@@ -212,6 +212,30 @@ export interface TimelineEntry {
   created_at: string;
   updated_at: string;
   can_edit: boolean;
+  review_state?: 'approved' | 'changes_requested' | 'commented';
+  /** A review of an older head than the one now. */
+  outdated?: boolean;
+  line_comments?: LineComment[];
+}
+
+export interface LineComment {
+  id: string;
+  path: string;
+  side: 'old' | 'new';
+  line: number;
+  /** Sanitised by the server. */
+  body_html: string;
+  author: string;
+  created_at: string;
+  outdated: boolean;
+}
+
+/** A line comment not sent yet: it goes out with the review. */
+export interface DraftLineComment {
+  path: string;
+  side: 'old' | 'new';
+  line: number;
+  body: string;
 }
 
 export interface PullInfo {
@@ -235,6 +259,8 @@ export interface Thread extends IssueSummary {
   timeline: TimelineEntry[];
   rights: { signed_in: boolean; can_comment: boolean; can_edit: boolean; can_close: boolean; can_merge: boolean; can_triage: boolean };
   pull?: PullInfo;
+  reviews?: { approved_by: string[]; changes_requested_by: string[] };
+  line_comments?: LineComment[];
 }
 
 export interface PullCommits {

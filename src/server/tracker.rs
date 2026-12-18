@@ -39,8 +39,8 @@ use crate::server::response::{ApiError, ApiResponse};
 use crate::server::tracker_git::{self as tg, MergeError, Method};
 use crate::server::user::access::check_repo_permission;
 use crate::types::{
-    Issue, IssueComment, IssueCounts, IssueFilter, Label, NewIssue, Permission, Repo, StateChange,
-    User,
+    Issue, IssueComment, IssueCounts, IssueFilter, Label, NewIssue, NewLineComment, NewReview,
+    Permission, Repo, StateChange, User,
 };
 
 pub const MAX_TITLE_CHARS: usize = 200;
@@ -65,6 +65,7 @@ pub fn router() -> Router<Arc<AppState>> {
             get(get_pull).patch(update_pull),
         )
         .route("/repos/{id}/pulls/{number}/comments", post(comment_pull))
+        .route("/repos/{id}/pulls/{number}/reviews", post(submit_review))
         .route("/repos/{id}/pulls/{number}/diff", get(pull_diff))
         .route("/repos/{id}/pulls/{number}/commits", get(pull_commits))
         .route("/repos/{id}/pulls/{number}/merge", post(merge_pull))
@@ -392,8 +393,40 @@ struct Entry {
     created_at: Timestamp,
     updated_at: Timestamp,
     can_edit: bool,
+    /// `approved`, `changes_requested` or `commented` for a review entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_state: Option<String>,
+    /// A review of an older head than the one now.
+    #[serde(skip_serializing_if = "is_false")]
+    outdated: bool,
+    /// The line comments of a review entry.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    line_comments: Vec<LineView>,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+#[derive(Serialize)]
+struct LineView {
+    id: String,
+    path: String,
+    side: String,
+    line: i64,
+    body_html: String,
+    author: String,
+    created_at: Timestamp,
+    outdated: bool,
+}
+
+/// Where a pull request stands with its reviewers: the latest verdict of each person who can
+/// write (verdicts of others are opinions, shown in the discussion, but they do not count).
+#[derive(Serialize, Default)]
+struct ReviewSummary {
+    approved_by: Vec<String>,
+    changes_requested_by: Vec<String>,
+}
 #[derive(Serialize)]
 struct Rights {
     signed_in: bool,
@@ -414,6 +447,11 @@ struct Detail<'a> {
     rights: Rights,
     #[serde(skip_serializing_if = "Option::is_none")]
     pull: Option<PullInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reviews: Option<ReviewSummary>,
+    /// Every line comment, for the diff.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    line_comments: Vec<LineView>,
 }
 
 #[derive(Serialize, Default)]
@@ -449,6 +487,9 @@ fn entries(
             body: c.body,
             created_at: c.created_at,
             updated_at: c.updated_at,
+            review_state: None,
+            outdated: false,
+            line_comments: Vec::new(),
         })
         .collect()
 }
@@ -964,11 +1005,22 @@ async fn detail(
         can_merge: can_write && open && kind == Kind::Pull,
         can_triage: can_write,
     };
+    let mut timeline = entries(list, &render, me.as_ref(), can_admin);
+    let (mut reviews, mut line_comments) = (None, Vec::new());
+    if kind == Kind::Pull {
+        let head_now = pull.as_ref().and_then(|p| p.head_sha.as_deref());
+        let (more, summary, lines) = review_parts(&state, &repo, &issue, &render, head_now).await?;
+        timeline.extend(more);
+        timeline.sort_by_key(|e| e.created_at);
+        (reviews, line_comments) = (Some(summary), lines);
+    }
     let out = Detail {
         body_html: render.html(&issue.body),
-        timeline: entries(list, &render, me.as_ref(), can_admin),
+        timeline,
         rights,
         pull,
+        reviews,
+        line_comments,
         issue: &issue,
     };
     Ok(Json(ApiResponse::success(to_value(&out))))
@@ -1544,6 +1596,244 @@ async fn merge_pull(
     }
     let fresh = find(&state, &repo, number, Kind::Pull).await?;
     Ok(Json(ApiResponse::success(fresh)))
+}
+
+// ---------- reviews ----------
+
+const MAX_REVIEW_COMMENTS: usize = 50;
+const MAX_LINE_COMMENT_BYTES: usize = 8 * 1024;
+
+#[derive(Deserialize)]
+struct LineReq {
+    path: String,
+    side: String,
+    line: i64,
+    body: String,
+}
+
+#[derive(Deserialize)]
+struct ReviewReq {
+    /// `approved`, `changes_requested` or `commented`.
+    state: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    comments: Vec<LineReq>,
+}
+
+async fn can_write_repo(state: &Arc<AppState>, user: &User, repo: &Repo) -> bool {
+    if !user.is_active {
+        return false;
+    }
+    let Ok(Some(principal)) = state.store.get_principal(&user.principal_id).await else {
+        return false;
+    };
+    check_repo_permission(
+        state.store.as_ref(),
+        &principal,
+        repo,
+        Permission::REPO_WRITE,
+    )
+    .await
+    .unwrap_or(false)
+}
+
+/// The reviews of a pull request as timeline entries, the standing of its reviewers, and every
+/// line comment (for the diff).
+async fn review_parts(
+    state: &Arc<AppState>,
+    repo: &Repo,
+    issue: &Issue,
+    render: &Render,
+    head_now: Option<&str>,
+) -> Result<(Vec<Entry>, ReviewSummary, Vec<LineView>), ApiError> {
+    let reviews = state
+        .store
+        .list_reviews(&issue.id)
+        .await
+        .map_err(store_err("Failed to load the reviews"))?;
+    let open = issue.state == "open";
+    let mut entries = Vec::new();
+    let mut all = Vec::new();
+    // the latest verdict (not a plain comment) of each person
+    let mut verdicts: Vec<(String, String, String)> = Vec::new();
+    for r in reviews {
+        let outdated = open
+            && r.head_sha
+                .as_deref()
+                .zip(head_now)
+                .is_some_and(|(then, now)| then != now);
+        let lines: Vec<LineView> = r
+            .comments
+            .iter()
+            .map(|c| LineView {
+                id: c.id.clone(),
+                path: c.path.clone(),
+                side: c.side.clone(),
+                line: c.line,
+                body_html: render.html(&c.body),
+                author: r.author.clone(),
+                created_at: c.created_at,
+                outdated,
+            })
+            .collect();
+        if r.state != "commented" {
+            verdicts.retain(|(id, _, _)| *id != r.author_id);
+            verdicts.push((r.author_id.clone(), r.author.clone(), r.state.clone()));
+        }
+        all.extend(lines.iter().map(|l| LineView {
+            id: l.id.clone(),
+            path: l.path.clone(),
+            side: l.side.clone(),
+            line: l.line,
+            body_html: l.body_html.clone(),
+            author: l.author.clone(),
+            created_at: l.created_at,
+            outdated: l.outdated,
+        }));
+        entries.push(Entry {
+            body_html: render.html(&r.body),
+            id: r.id,
+            event: "review".into(),
+            author: r.author,
+            body: r.body,
+            created_at: r.created_at,
+            updated_at: r.created_at,
+            can_edit: false,
+            review_state: Some(r.state),
+            outdated,
+            line_comments: lines,
+        });
+    }
+    let mut summary = ReviewSummary::default();
+    for (id, name, verdict) in verdicts {
+        let counts = match state.store.get_user(&id).await {
+            Ok(Some(u)) => can_write_repo(state, &u, repo).await,
+            _ => false,
+        };
+        if !counts {
+            continue;
+        }
+        if verdict == "approved" {
+            summary.approved_by.push(name);
+        } else {
+            summary.changes_requested_by.push(name);
+        }
+    }
+    Ok((entries, summary, all))
+}
+
+fn clean_path(p: &str) -> Result<String, ApiError> {
+    if p.is_empty() || p.len() > 1024 || p.contains(['\0', '\n', '\r']) {
+        return Err(ApiError::bad_request("A comment needs a file path"));
+    }
+    Ok(p.to_string())
+}
+
+async fn submit_review(
+    auth: RequirePrincipal,
+    State(state): State<Arc<AppState>>,
+    Path((id, number)): Path<(String, i64)>,
+    Json(req): Json<ReviewReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (repo, me) = repo_for_writer(&state, &auth, &id).await?;
+    let issue = find(&state, &repo, number, Kind::Pull).await?;
+    if !matches!(
+        req.state.as_str(),
+        "approved" | "changes_requested" | "commented"
+    ) {
+        return Err(ApiError::bad_request(
+            "state is approved, changes_requested or commented",
+        ));
+    }
+    let verdict = req.state != "commented";
+    if verdict && me.user.id == issue.author_id {
+        return Err(ApiError::bad_request(
+            "You cannot approve or ask for changes to your own pull request",
+        ));
+    }
+    if verdict && issue.state != "open" {
+        return Err(ApiError::conflict(
+            "This pull request is not open, so it can only be commented on",
+        ));
+    }
+    let body = clean_body(&req.body, false)?;
+    if req.comments.len() > MAX_REVIEW_COMMENTS {
+        return Err(ApiError::bad_request(format!(
+            "At most {MAX_REVIEW_COMMENTS} line comments per review"
+        )));
+    }
+    let mut comments = Vec::new();
+    for c in &req.comments {
+        if !matches!(c.side.as_str(), "old" | "new") || !(1..=10_000_000).contains(&c.line) {
+            return Err(ApiError::bad_request(
+                "A line comment needs a side and a line",
+            ));
+        }
+        let text = c.body.replace("\r\n", "\n");
+        let text = text.trim_end();
+        if text.trim().is_empty() || text.len() > MAX_LINE_COMMENT_BYTES || text.contains('\0') {
+            return Err(ApiError::bad_request(
+                "A line comment cannot be empty or longer than 8 KiB",
+            ));
+        }
+        comments.push(NewLineComment {
+            path: clean_path(&c.path)?,
+            side: c.side.clone(),
+            line: c.line,
+            body: text.to_string(),
+        });
+    }
+    if req.state != "approved" && body.trim().is_empty() && comments.is_empty() {
+        return Err(ApiError::bad_request(
+            "Say something: a review that asks for changes or only comments needs text or line comments",
+        ));
+    }
+    not_too_chatty(&state, &me.user).await?;
+    // the head the reviewer is looking at now
+    let head_sha = {
+        let _slot = state.guards.heavy_slot().await?;
+        refresh_head(&state, &repo, &issue).await;
+        open_repo(&repo_dir(&state, &repo))
+            .ok()
+            .and_then(|git| tg::ref_tip(&git, &head_ref_name(&issue)))
+            .map(|o| o.to_string())
+    };
+    let mut text = body.clone();
+    for c in &comments {
+        text.push_str("\n\n");
+        text.push_str(&c.body);
+    }
+    let review = state
+        .store
+        .add_review(&NewReview {
+            issue_id: issue.id.clone(),
+            author_id: me.user.id.clone(),
+            state: req.state.clone(),
+            body,
+            head_sha,
+            comments,
+        })
+        .await
+        .map_err(store_err("Failed to save the review"))?;
+    tell(
+        &state,
+        &repo,
+        &issue,
+        Event {
+            actor: &me.user,
+            summary: match req.state.as_str() {
+                "approved" => "approved these changes",
+                "changes_requested" => "asked for changes",
+                _ => "reviewed",
+            },
+            text: &text,
+            tell_owner: false,
+            only_assigned: None,
+        },
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(ApiResponse::success(review))))
 }
 
 // ---------- labels and assignees ----------

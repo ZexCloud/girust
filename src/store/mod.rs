@@ -368,4 +368,10 @@ pub trait BlockingStore: Send + Sync {
     fn thread_participants(&self, issue_id: &str) -> Result<Vec<String>>;
     fn get_notify_email(&self, user_id: &str) -> Result<bool>;
     fn set_notify_email(&self, user_id: &str, on: bool) -> Result<()>;
+
+    // Reviews
+    /// Saves a review and its line comments together.
+    fn add_review(&self, review: &NewReview) -> Result<Review>;
+    /// Every review of a pull request, oldest first, with its line comments.
+    fn list_reviews(&self, issue_id: &str) -> Result<Vec<Review>>;
 }

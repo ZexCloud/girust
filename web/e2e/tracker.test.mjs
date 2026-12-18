@@ -381,4 +381,74 @@ describe('issues and pull requests in the browser', () => {
     await alice.context.close();
     await bob.context.close();
   });
+
+  it('reviews a pull request: line comments, a verdict, and the standing in the merge box', async () => {
+    const made = await api('POST', '/repos', { name: 'reviewed', public: true });
+    const repoId = made.json.data.id;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'girust-review-'));
+    const remote = `http://x-token:${aliceToken}@${server.base.replace('http://', '')}/git/alice/reviewed`;
+    git(dir, 'init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'one\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'start');
+    git(dir, 'checkout', '-q', '-b', 'topic');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'one\ntwo\nthree\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'more lines');
+    git(dir, 'push', '-q', '--all', remote);
+    const pr = await api('POST', `/repos/${repoId}/pulls`, { title: 'More lines', base: 'main', head: 'topic' });
+    assert.equal(pr.status, 201);
+    await api('PUT', `/repos/${repoId}/collaborators/bob`, { role: 'write' });
+
+    const bob = await newPage(browser, server);
+    await signedIn(bob, 'bob');
+    const b = bob.page;
+    await b.goto('/alice/reviewed/pulls/1/files');
+    // comment on the line "two": the + button is revealed by hovering the row
+    const row = b.locator('tr.add', { hasText: 'two' });
+    await row.waitFor();
+    await row.hover();
+    await row.getByRole('button', { name: /Comment on line 2/ }).click();
+    await b.getByLabel('Line comment').fill('Why **two**?');
+    await b.getByRole('button', { name: 'Add to review' }).click();
+    await b.getByTestId('draft-comment').getByText('Why **two**?').waitFor();
+
+    // back in the conversation: the draft is counted; request changes and send
+    await b.goto('/alice/reviewed/pulls/1');
+    assert.equal(await b.getByTestId('draft-count').count(), 0, 'drafts live in the page: a reload drops them');
+    await b.getByRole('link', { name: /Files changed/ }).click();
+    await b.locator('tr.add', { hasText: 'two' }).hover();
+    await b.locator('tr.add', { hasText: 'two' }).getByRole('button', { name: /Comment on line 2/ }).click();
+    await b.getByLabel('Line comment').fill('Why two?');
+    await b.getByRole('button', { name: 'Add to review' }).click();
+    await b.getByRole('link', { name: /Conversation/ }).click();
+    await b.getByTestId('draft-count').getByText(/1 line comment/).waitFor();
+    await b.getByLabel('Request changes').check();
+    await b.getByLabel('Review summary').fill('Needs a reason');
+    await b.getByRole('button', { name: 'Submit review' }).click();
+    const review = b.getByTestId('review');
+    await review.getByText('Changes requested').waitFor();
+    await review.getByText('Needs a reason').waitFor();
+    await review.getByText('Why two?').waitFor();
+    await b.getByTestId('changes-requested-by').getByText(/bob/).waitFor();
+
+    // alice sees it, with the line comment on the diff, and cannot approve her own pull request
+    const alice = await newPage(browser, server);
+    await signedIn(alice, 'alice');
+    const a = alice.page;
+    await a.goto('/alice/reviewed/pulls/1');
+    await a.getByTestId('review').getByText('Needs a reason').waitFor();
+    assert.equal(await a.getByLabel('Approve').count(), 0);
+    await a.getByRole('link', { name: /Files changed/ }).click();
+    await a.getByTestId('line-comment').getByText('Why two?').waitFor();
+
+    // bob changes his mind and approves: the merge box says so
+    await b.getByLabel('Approve').check();
+    await b.getByRole('button', { name: 'Submit review' }).click();
+    await b.getByTestId('approved-by').getByText(/bob/).waitFor();
+    assert.equal(await b.getByTestId('changes-requested-by').count(), 0);
+    for (const bp of [alice, bob]) assert.deepEqual(bp.problems, []);
+    await alice.context.close();
+    await bob.context.close();
+  });
 });

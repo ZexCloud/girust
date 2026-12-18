@@ -287,6 +287,8 @@ pub trait Store: Send + Sync {
     async fn thread_participants(&self, issue_id: &str) -> Result<Vec<String>>;
     async fn get_notify_email(&self, user_id: &str) -> Result<bool>;
     async fn set_notify_email(&self, user_id: &str, on: bool) -> Result<()>;
+    async fn add_review(&self, review: &NewReview) -> Result<Review>;
+    async fn list_reviews(&self, issue_id: &str) -> Result<Vec<Review>>;
 }
 
 #[async_trait]
@@ -860,5 +862,11 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn set_notify_email(&self, user_id: &str, on: bool) -> Result<()> {
         blocking(|| BlockingStore::set_notify_email(self, user_id, on))
+    }
+    async fn add_review(&self, review: &NewReview) -> Result<Review> {
+        blocking(|| BlockingStore::add_review(self, review))
+    }
+    async fn list_reviews(&self, issue_id: &str) -> Result<Vec<Review>> {
+        blocking(|| BlockingStore::list_reviews(self, issue_id))
     }
 }
