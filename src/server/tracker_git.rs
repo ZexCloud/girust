@@ -276,7 +276,7 @@ mod tests {
         // the "fork": a copy with its own commit on a branch
         let fork = Repository::clone(base.path().to_str().unwrap(), d2.path()).unwrap();
         let tip = fork
-            .find_commit(fork.head().unwrap().target().unwrap())
+            .find_commit(branch_tip(&base, "main").unwrap())
             .unwrap();
         fork.branch("topic", &tip, false).unwrap();
         commit(&fork, "topic", None, &[("from-fork.txt", "hi\n")]);

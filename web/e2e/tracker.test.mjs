@@ -208,6 +208,7 @@ describe('issues and pull requests in the browser', () => {
     assert.equal(await rows.count(), 2);
     await rows.filter({ hasText: 'Needs triage' }).locator('.label-chip', { hasText: 'urgent' }).click();
     await ap.getByTestId('active-filters').getByText('label: urgent').waitFor();
+    await ap.getByTestId('thread-list').getByText('Something else').waitFor({ state: 'hidden' });
     assert.equal(await ap.getByTestId('thread-list').locator('.thread-row').count(), 1);
     await ap.getByTestId('thread-list').getByText('assigned to alice').waitFor();
     await ap.getByTestId('active-filters').getByRole('link', { name: /label: urgent/ }).click();
@@ -281,7 +282,8 @@ describe('issues and pull requests in the browser', () => {
     await alice.page.getByTestId('thread-state').getByText('Merged').waitFor();
     await alice.page.goto('/alice/upstream');
     await alice.page.getByText('tidy.txt').waitFor();
-    for (const bp of [alice, bob]) assert.deepEqual(bp.problems, []);
+    // (Chromium reports the refused second fork as a console line; that one is expected)
+    for (const bp of [alice, bob]) assert.deepEqual(bp.problems.filter((x) => !/409/.test(x)), []);
     await alice.context.close();
     await bob.context.close();
   });
