@@ -123,6 +123,8 @@ export interface Lookup {
   default_branch?: string;
   branches: number;
   tags: number;
+  open_issues: number;
+  open_pulls: number;
 }
 
 export type ExploreItem = Repo & { owner: string };
@@ -147,4 +149,65 @@ export interface Language {
   color: string;
   bytes: number;
   percent: number;
+}
+
+// issues and pull requests
+export type ThreadState = 'open' | 'closed' | 'merged';
+
+export interface IssueSummary {
+  number: number;
+  title: string;
+  state: ThreadState;
+  author: string;
+  comments: number;
+  created_at: string;
+  updated_at: string;
+  closed_at?: string | null;
+  base_ref?: string | null;
+  head_ref?: string | null;
+}
+
+export interface IssueList {
+  items: IssueSummary[];
+  counts: { open: number; closed: number };
+  page: number;
+  has_more: boolean;
+}
+
+export interface TimelineEntry {
+  id: string;
+  event: 'comment' | 'closed' | 'reopened' | 'merged';
+  author: string;
+  body: string;
+  /** Sanitised by the server (src/markdown.rs); the only text ever put into a page as HTML. */
+  body_html: string;
+  created_at: string;
+  updated_at: string;
+  can_edit: boolean;
+}
+
+export interface PullInfo {
+  base_exists: boolean;
+  head_exists: boolean;
+  base_sha?: string | null;
+  head_sha?: string | null;
+  ahead: number;
+  behind: number;
+  mergeable?: boolean | null;
+}
+
+export interface Thread extends IssueSummary {
+  kind: 'issue' | 'pull';
+  body: string;
+  body_html: string;
+  merge_sha?: string | null;
+  merged_by?: string | null;
+  timeline: TimelineEntry[];
+  rights: { signed_in: boolean; can_comment: boolean; can_edit: boolean; can_close: boolean; can_merge: boolean };
+  pull?: PullInfo;
+}
+
+export interface PullCommits {
+  commits: Commit[];
+  truncated: boolean;
 }

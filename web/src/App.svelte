@@ -14,6 +14,9 @@
   import RepoSettings from './pages/RepoSettings.svelte';
   import Settings from './pages/Settings.svelte';
   import Signup from './pages/Signup.svelte';
+  import NewThread from './pages/NewThread.svelte';
+  import Thread from './pages/Thread.svelte';
+  import Tracker from './pages/Tracker.svelte';
   import VerifyEmail from './pages/VerifyEmail.svelte';
   import ForgotPassword from './pages/ForgotPassword.svelte';
   import ResetPassword from './pages/ResetPassword.svelte';
@@ -75,6 +78,12 @@
       {#key p('owner') + '/' + p('repo')}<Commits owner={p('owner')} name={p('repo')} />{/key}
     {:else if route.name === 'branches'}
       {#key p('owner') + '/' + p('repo')}<Branches owner={p('owner')} name={p('repo')} />{/key}
+    {:else if route.name === 'issues' || route.name === 'pulls'}
+      {#key p('owner') + '/' + p('repo') + route.name}<Tracker owner={p('owner')} name={p('repo')} kind={route.name === 'issues' ? 'issue' : 'pull'} />{/key}
+    {:else if route.name === 'issue-new' || route.name === 'pull-new'}
+      {#key p('owner') + '/' + p('repo') + route.name}<NewThread owner={p('owner')} name={p('repo')} kind={route.name === 'issue-new' ? 'issue' : 'pull'} />{/key}
+    {:else if route.name === 'issue' || route.name === 'pull'}
+      {#key p('owner') + '/' + p('repo') + route.name + p('number')}<Thread owner={p('owner')} name={p('repo')} kind={route.name === 'issue' ? 'issue' : 'pull'} number={Number(p('number'))} tab={p('tab')} />{/key}
     {:else if route.name === 'commit'}
       {#key p('owner') + '/' + p('repo') + p('sha')}<CommitPage owner={p('owner')} name={p('repo')} sha={p('sha')} />{/key}
     {:else if route.name === 'admin'}

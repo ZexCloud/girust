@@ -4,7 +4,7 @@
   import { repoUrl } from '../lib/repo';
   import type { Lookup } from '../lib/types';
 
-  let { info, active }: { info: Lookup; active: 'code' | 'commits' | 'branches' | 'settings' } = $props();
+  let { info, active }: { info: Lookup; active: 'code' | 'commits' | 'branches' | 'issues' | 'pulls' | 'settings' } = $props();
   const base = $derived(`/${encodeURIComponent(info.owner.name)}/${encodeURIComponent(info.repo.name)}`);
 </script>
 
@@ -19,6 +19,12 @@
 </div>
 <nav class="tabnav u-margin-bottom-1rem" aria-label="Repository">
   <a href={repoUrl(info.owner.name, info.repo.name)} use:link aria-current={active === 'code' ? 'page' : undefined}><Icon name="code" /> Code</a>
+  <a href={`${base}/issues`} use:link aria-current={active === 'issues' ? 'page' : undefined}>
+    <Icon name="issue" /> Issues {#if info.open_issues}<span class="counter">{info.open_issues}</span>{/if}
+  </a>
+  <a href={`${base}/pulls`} use:link aria-current={active === 'pulls' ? 'page' : undefined}>
+    <Icon name="pull" /> Pull requests {#if info.open_pulls}<span class="counter">{info.open_pulls}</span>{/if}
+  </a>
   <a href={`${base}/commits`} use:link aria-current={active === 'commits' ? 'page' : undefined}><Icon name="history" /> Commits</a>
   <a href={`${base}/branches`} use:link aria-current={active === 'branches' ? 'page' : undefined}>
     <Icon name="branch" /> Branches <span class="counter">{info.branches}</span>

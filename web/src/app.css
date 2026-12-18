@@ -521,3 +521,45 @@ pre.code .tx:empty::after { content: ' '; }
 .lang-list { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
 .lang-list li { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; }
 .lang-dot { width: 0.7rem; height: 0.7rem; border-radius: 50%; display: inline-block; }
+
+/* issues and pull requests */
+.list-tabs { display: flex; gap: 1.25rem; }
+.list-tabs a { color: var(--muted); display: inline-flex; align-items: center; gap: 0.35rem; }
+.list-tabs a[aria-current='true'] { color: var(--fg); font-weight: 600; }
+.thread-row { display: flex; align-items: flex-start; gap: 0.75rem; padding: 0.7rem 1rem; border-top: 1px solid var(--border); }
+.thread-row:first-of-type { border-top: 0; }
+.thread-row .main { flex: 1; min-width: 0; }
+.thread-row .subject a { font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
+.thread-row .sub { color: var(--muted); font-size: 0.85rem; margin-top: 0.15rem; }
+.comment-count { color: var(--muted); display: inline-flex; align-items: center; gap: 0.25rem; }
+.st { display: inline-flex; padding-top: 0.15rem; }
+.st-open { color: var(--accent); }
+.st-closed { color: var(--danger); }
+.st-merged { color: #8957e5; }
+.state-pill { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.2rem 0.7rem; border-radius: 2rem; font-weight: 600; font-size: 0.85rem; color: #fff; }
+.state-pill.st-open { background: var(--accent); color: var(--on-accent, #fff); }
+.state-pill.st-closed { background: var(--danger); }
+.state-pill.st-merged { background: #8957e5; }
+.thread-head { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.thread-head h1 { font-size: 1.6rem; margin: 0; overflow-wrap: anywhere; }
+.title-edit { display: flex; gap: 0.5rem; flex: 1; flex-wrap: wrap; }
+.title-edit input { flex: 1; min-width: 12rem; }
+.thread-meta { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin: 0.6rem 0 1rem; color: var(--muted); padding-bottom: 1rem; border-bottom: 1px solid var(--border); }
+.thread { display: flex; flex-direction: column; gap: 1rem; max-width: 56rem; }
+.comment-card { border: 1px solid var(--border); border-radius: var(--radius, 6px); background: var(--bg); }
+.comment-head { display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0.9rem; background: var(--bg-subtle); border-bottom: 1px solid var(--border); border-radius: 6px 6px 0 0; color: var(--muted); }
+.comment-head strong { color: var(--fg); }
+.comment-head .push { margin-left: auto; gap: 0.25rem; }
+.comment-body { padding: 0.9rem; }
+.comment-body textarea { width: 100%; margin-bottom: 0.6rem; }
+.event { display: flex; align-items: center; gap: 0.5rem; color: var(--muted); padding-left: 1rem; border-left: 2px solid var(--border); margin-left: 1rem; }
+.merge-box { display: flex; gap: 0.75rem; padding: 1rem; border: 1px solid var(--border); border-radius: 6px; align-items: flex-start; }
+.merge-box.ok { border-color: var(--accent); }
+.merge-box.ok > :first-child { color: var(--accent); }
+.merge-box.blocked { border-color: var(--danger); }
+.merge-box.blocked > :first-child { color: var(--danger); }
+.merge-box.merged { border-color: #8957e5; }
+.merge-box.merged > :first-child { color: #8957e5; }
+.pager { display: flex; gap: 0.5rem; justify-content: center; margin: 1rem 0; }
+.notice { background: var(--bg-subtle); border: 1px solid var(--border); padding: 0.5rem 0.8rem; border-radius: 6px; }
+label.check { display: inline-flex; align-items: center; gap: 0.4rem; }

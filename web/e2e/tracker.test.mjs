@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { PASSWORD, apiLogin, createUser, launchBrowser, newPage, startServer } from './harness.mjs';
+
+let server;
+let browser;
+let aliceToken;
+
+before(async () => {
+  server = await startServer();
+  browser = await launchBrowser();
+  await createUser(server, 'alice');
+  await createUser(server, 'bob');
+  aliceToken = await apiLogin(server, 'alice');
+});
+after(async () => {
+  await browser?.close();
+  await server?.stop();
+});
+
+async function api(method, p, body) {
+  const res = await fetch(`${server.base}/api/v1${p}`, {
+    method,
+    headers: { Authorization: `Bearer ${aliceToken}`, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, json: await res.json().catch(() => null) };
+}
+
+function git(dir, ...args) {
+  const r = spawnSync('git', args, {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_AUTHOR_NAME: 'Alice', GIT_AUTHOR_EMAIL: 'a@example.org', GIT_COMMITTER_NAME: 'Alice', GIT_COMMITTER_EMAIL: 'a@example.org' },
+  });
+  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout;
+}
+
+async function signedIn(bp, who) {
+  const { page } = bp;
+  await page.goto('/login');
+  await page.getByLabel('Username or email').fill(who);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByTestId('user-menu').waitFor();
+}
+
+describe('issues and pull requests in the browser', () => {
+  it('opens, discusses, closes an issue; and opens, reviews and merges a pull request', async () => {
+    const made = await api('POST', '/repos', { name: 'proj', public: true });
+    assert.equal(made.status, 201);
+    const repoId = made.json.data.id;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'girust-tracker-'));
+    const remote = `http://x-token:${aliceToken}@${server.base.replace('http://', '')}/git/alice/proj`;
+    git(dir, 'init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(dir, 'README.md'), '# proj\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'start');
+    git(dir, 'checkout', '-q', '-b', 'feature');
+    fs.writeFileSync(path.join(dir, 'feature.txt'), 'the new thing\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'add the feature');
+    git(dir, 'push', '-q', '--all', remote);
+    // bob may read, not push: he takes part through issues
+    await api('PUT', `/repos/${repoId}/collaborators/bob`, { role: 'read' });
+
+    // ---- bob opens an issue
+    const bob = await newPage(browser, server);
+    await signedIn(bob, 'bob');
+    const bp = bob.page;
+    await bp.goto('/alice/proj');
+    await bp.getByRole('link', { name: /^Issues/ }).click();
+    await bp.getByText('No open issues.').waitFor();
+    await bp.getByTestId('new-thread').click();
+    await bp.getByLabel('Title').fill('Crash on start');
+    await bp.getByLabel(/Description/).fill('It **crashes**.\n\n<img src=x onerror="window.__pwned=1"> <script>window.__pwned=1</script>');
+    await bp.getByRole('button', { name: 'Create issue' }).click();
+    await bp.getByTestId('thread-title').getByText('Crash on start').waitFor();
+    assert.equal(await bp.getByTestId('thread-state').innerText(), 'Open');
+    await bp.getByTestId('thread-body').locator('strong', { hasText: 'crashes' }).waitFor();
+    assert.equal(await bp.evaluate(() => window.__pwned ?? null), null, 'author HTML never runs');
+    assert.match(await bp.getByTestId('thread-body').innerText(), /<script>window\.__pwned=1<\/script>/, 'shown as text');
+
+    // a comment, edited, with the edit marked
+    await bp.getByLabel('Comment', { exact: true }).fill('Happens with `--verbose` too');
+    await bp.getByRole('button', { name: 'Comment', exact: true }).click();
+    const comment = bp.getByTestId('comment');
+    await comment.locator('code', { hasText: '--verbose' }).waitFor();
+    await comment.getByRole('button', { name: 'Edit' }).click();
+    await bp.getByLabel('Edit comment').fill('Happens with `--quiet` too');
+    await bp.getByRole('button', { name: 'Update comment' }).click();
+    await comment.locator('code', { hasText: '--quiet' }).waitFor();
+    // bob cannot close someone else's... it is his own issue, so he can; alice's tab sees it open first
+
+    // ---- alice replies and closes it with a comment
+    const alice = await newPage(browser, server);
+    await signedIn(alice, 'alice');
+    const ap = alice.page;
+    await ap.goto('/alice/proj/issues');
+    await ap.getByTestId('thread-list').getByText('Crash on start').click();
+    await ap.getByLabel('Comment', { exact: true }).fill('Fixed in the feature branch.');
+    await ap.getByTestId('close-button').click();
+    await ap.getByTestId('thread-state').getByText('Closed').waitFor();
+    assert.equal(await ap.getByTestId('event').count(), 1);
+    await ap.getByTestId('comment').filter({ hasText: 'Fixed in the feature branch.' }).waitFor();
+    await ap.goto('/alice/proj/issues');
+    await ap.getByText('No open issues.').waitFor();
+    await ap.getByRole('link', { name: /Closed/ }).click();
+    await ap.getByTestId('thread-list').getByText('Crash on start').waitFor();
+    await ap.getByTestId('thread-list').locator('.comment-count').waitFor();
+    // and reopens it again from the page
+    await ap.getByTestId('thread-list').getByText('Crash on start').click();
+    await ap.getByTestId('reopen-button').click();
+    await ap.getByTestId('thread-state').getByText('Open').waitFor();
+
+    // ---- a reader cannot open a pull request
+    await bp.goto('/alice/proj/pulls/new');
+    await bp.getByText(/need write access/).waitFor();
+
+    // ---- alice opens one from the feature branch
+    await ap.goto('/alice/proj/pulls');
+    await ap.getByTestId('new-thread').click();
+    await ap.getByTestId('branch-pair').waitFor();
+    await ap.getByLabel('from (head)').selectOption('feature');
+    await ap.getByText(/is 1 commit ahead of/).waitFor();
+    await ap.getByLabel('Title').fill('Add the feature');
+    await ap.getByRole('button', { name: 'Create pull request' }).click();
+    await ap.getByTestId('thread-title').getByText('Add the feature').waitFor();
+    await ap.getByTestId('merge-status').getByText('no conflicts').waitFor();
+
+    // what it changes, and its commits
+    await ap.getByRole('link', { name: /Files changed/ }).click();
+    await ap.getByTestId('diff').getByText('the new thing').waitFor();
+    await ap.getByRole('link', { name: /^Commits \d/ }).click();
+    await ap.getByTestId('pull-commits').getByText('add the feature').waitFor();
+    await ap.getByRole('link', { name: 'Conversation' }).click();
+
+    // squash-merge it and delete the branch
+    await ap.getByLabel('Merge method').selectOption('squash');
+    await ap.getByLabel('Delete the branch afterwards').check();
+    await ap.getByTestId('merge-button').click();
+    await ap.getByTestId('thread-state').getByText('Merged').waitFor();
+    await ap.getByTestId('merge-box').getByText(/Merged by alice/).waitFor();
+    // main really has the file now, and the branch is gone, yet the changes still show
+    const blob = await api('GET', `/repos/${repoId}/blob/main/feature.txt?raw=true`);
+    assert.equal(blob.status, 200);
+    const refs = await api('GET', `/repos/${repoId}/refs`);
+    assert.deepEqual(refs.json.data.filter((r) => r.type === 'branch').map((r) => r.name), ['main']);
+    await ap.getByRole('link', { name: /Files changed/ }).click();
+    await ap.getByTestId('diff').getByText('the new thing').waitFor();
+
+    // the counts in the header follow
+    await ap.goto('/alice/proj');
+    assert.equal(await ap.getByRole('link', { name: /^Pull requests/ }).locator('.counter').count(), 0, 'nothing open');
+    assert.equal(await ap.getByRole('link', { name: /^Issues/ }).locator('.counter').innerText(), '1');
+
+    for (const bp2 of [alice, bob]) {
+      assert.deepEqual(await bp2.page.evaluate(() => window.__csp ?? []), [], 'no CSP violation');
+      assert.deepEqual(bp2.problems, []);
+    }
+    await alice.context.close();
+    await bob.context.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});

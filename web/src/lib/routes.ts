@@ -22,13 +22,19 @@ const TABLE: { name: string; pattern: RegExp; keys: string[] }[] = [
   { name: 'commit', pattern: /^\/([^/]+)\/([^/]+)\/commit\/([0-9a-fA-F]{4,64})\/?$/, keys: ['owner', 'repo', 'sha'] },
   { name: 'commits', pattern: /^\/([^/]+)\/([^/]+)\/commits\/?$/, keys: ['owner', 'repo'] },
   { name: 'branches', pattern: /^\/([^/]+)\/([^/]+)\/branches\/?$/, keys: ['owner', 'repo'] },
+  { name: 'issue-new', pattern: /^\/([^/]+)\/([^/]+)\/issues\/new\/?$/, keys: ['owner', 'repo'] },
+  { name: 'issue', pattern: /^\/([^/]+)\/([^/]+)\/issues\/(\d+)\/?$/, keys: ['owner', 'repo', 'number'] },
+  { name: 'issues', pattern: /^\/([^/]+)\/([^/]+)\/issues\/?$/, keys: ['owner', 'repo'] },
+  { name: 'pull-new', pattern: /^\/([^/]+)\/([^/]+)\/pulls\/new\/?$/, keys: ['owner', 'repo'] },
+  { name: 'pull', pattern: /^\/([^/]+)\/([^/]+)\/pulls\/(\d+)(?:\/(commits|files))?\/?$/, keys: ['owner', 'repo', 'number', 'tab'] },
+  { name: 'pulls', pattern: /^\/([^/]+)\/([^/]+)\/pulls\/?$/, keys: ['owner', 'repo'] },
   { name: 'repo-settings', pattern: /^\/([^/]+)\/([^/]+)\/settings\/?$/, keys: ['owner', 'repo'] },
   { name: 'repo', pattern: /^\/([^/]+)\/([^/]+)\/?$/, keys: ['owner', 'repo'] },
   { name: 'profile', pattern: /^\/([^/]+)\/?$/, keys: ['owner'] },
 ];
 
 /** Pages that need a signed-in user; everything else can be seen without one. */
-export const NEEDS_LOGIN = new Set(['new', 'admin', 'settings']);
+export const NEEDS_LOGIN = new Set(['new', 'admin', 'settings', 'issue-new', 'pull-new']);
 
 export function matchRoute(path: string): Route {
   for (const r of TABLE) {
