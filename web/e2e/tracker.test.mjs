@@ -178,7 +178,7 @@ describe('issues and pull requests in the browser', () => {
     await signedIn(alice, 'alice');
     const ap = alice.page;
     await ap.goto('/alice/tidy/labels');
-    await ap.getByRole('button', { name: 'Add the usual labels' }).click();
+    // a new repository already has the usual labels
     await ap.getByTestId('label-list').getByText('good first issue').waitFor();
     // a new label with a colour; its chip is readable (white text on a dark colour)
     await ap.getByTestId('new-label').getByLabel('Name').fill('urgent');

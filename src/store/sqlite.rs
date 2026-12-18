@@ -589,6 +589,20 @@ impl BlockingStore for SqliteStore {
                 format_datetime(&repo.updated_at),
             ],
         )?;
+        for (name, color, description) in crate::store::DEFAULT_LABELS {
+            tx.execute(
+                "INSERT INTO labels (id, repo_id, name, color, description, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    uuid::Uuid::new_v4().to_string(),
+                    repo.id,
+                    name,
+                    color,
+                    description,
+                    format_datetime(&repo.created_at),
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

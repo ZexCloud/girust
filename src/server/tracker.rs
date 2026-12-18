@@ -1908,22 +1908,6 @@ const MAX_LABELS_PER_REPO: usize = 200;
 const MAX_LABELS_ON_ISSUE: usize = 20;
 const MAX_ASSIGNEES: usize = 10;
 
-/// Labels offered when a repository asks for the usual set.
-const DEFAULT_LABELS: &[(&str, &str, &str)] = &[
-    ("bug", "#d73a4a", "Something is not working"),
-    ("enhancement", "#1f9fb5", "A new feature or an improvement"),
-    (
-        "documentation",
-        "#0075ca",
-        "Improvements or additions to the documentation",
-    ),
-    ("question", "#b04fc6", "Further information is requested"),
-    ("good first issue", "#7057ff", "Good for newcomers"),
-    ("help wanted", "#008672", "Extra attention is needed"),
-    ("duplicate", "#8b949e", "This already exists"),
-    ("wontfix", "#6e7681", "This will not be worked on"),
-];
-
 fn clean_label(
     name: &str,
     color: &str,
@@ -2066,7 +2050,7 @@ async fn default_labels(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (repo, _me) = triager(&state, &auth, &id).await?;
-    for (name, color, description) in DEFAULT_LABELS {
+    for (name, color, description) in crate::store::DEFAULT_LABELS {
         let label = Label {
             id: uuid::Uuid::new_v4().to_string(),
             repo_id: repo.id.clone(),

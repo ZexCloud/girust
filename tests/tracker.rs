@@ -687,8 +687,20 @@ async fn labels_and_assignees_are_managed_by_writers_and_filter_the_lists() {
 
     // anyone can see the labels; creating one needs write access
     let (st, b) = call(e, Method::GET, None, &labels, None).await;
-    assert_eq!((st, b["data"].clone()), (StatusCode::OK, json!([])));
-    let bug = json!({"name": "Bug", "color": "#D73A4A", "description": "broken"});
+    assert_eq!(st, StatusCode::OK);
+    let names: Vec<_> = b["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        names.len(),
+        8,
+        "a new repository starts with the usual labels"
+    );
+    assert!(names.contains(&"bug".to_string()));
+    let bug = json!({"name": "Priority", "color": "#D73A4A", "description": "broken"});
     let (st, _) = call(e, Method::POST, Some(&w.bob), &labels, Some(bug.clone())).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, b) = call(e, Method::POST, Some(&w.alice), &labels, Some(bug.clone())).await;
@@ -697,7 +709,17 @@ async fn labels_and_assignees_are_managed_by_writers_and_filter_the_lists() {
         b["data"]["color"], "#d73a4a",
         "colours are stored in lower case"
     );
-    let bug_id = b["data"]["id"].as_str().unwrap().to_string();
+    // the rest of the test works on the stock bug label
+    let (_, all) = call(e, Method::GET, None, &labels, None).await;
+    let bug_id = all["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "bug")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     // names are unique ignoring case; bad input is refused
     let (st, _) = call(
         e,
@@ -728,8 +750,8 @@ async fn labels_and_assignees_are_managed_by_writers_and_filter_the_lists() {
     assert_eq!(st, StatusCode::OK, "{b}");
     assert_eq!(
         b["data"].as_array().unwrap().len(),
-        8,
-        "the defaults, with the existing bug label kept once"
+        9,
+        "asking for the defaults again adds nothing"
     );
 
     // two issues; alice labels and assigns one of them
@@ -779,7 +801,7 @@ async fn labels_and_assignees_are_managed_by_writers_and_filter_the_lists() {
         .iter()
         .map(|l| l["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["Bug", "question"]);
+    assert_eq!(names, ["bug", "question"]);
     let (st, _) = call(
         e,
         Method::PUT,
@@ -861,7 +883,7 @@ async fn labels_and_assignees_are_managed_by_writers_and_filter_the_lists() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|l| l["name"] == "Bug")
+        .find(|l| l["name"] == "bug")
         .unwrap()
         .clone();
     assert_eq!(bugs["open"], 1);

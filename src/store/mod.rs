@@ -392,3 +392,19 @@ pub trait BlockingStore: Send + Sync {
     fn list_webhook_secrets(&self) -> Result<Vec<(String, String)>>;
     fn update_webhook_secret(&self, id: &str, secret: &str) -> Result<()>;
 }
+
+/// Labels every new repository starts with (name, colour, description). Migration 17 holds the same list.
+pub const DEFAULT_LABELS: &[(&str, &str, &str)] = &[
+    ("bug", "#d73a4a", "Something is not working"),
+    ("enhancement", "#1f9fb5", "A new feature or an improvement"),
+    (
+        "documentation",
+        "#0075ca",
+        "Improvements or additions to the documentation",
+    ),
+    ("question", "#b04fc6", "Further information is requested"),
+    ("good first issue", "#7057ff", "Good for newcomers"),
+    ("help wanted", "#008672", "Extra attention is needed"),
+    ("duplicate", "#8b949e", "This already exists"),
+    ("wontfix", "#6e7681", "This will not be worked on"),
+];
