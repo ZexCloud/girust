@@ -154,8 +154,18 @@ StateDirectory=girust
 WantedBy=multi-user.target
 ```
 
-First run: `girust admin init --data-dir /var/lib/girust` (prints the bootstrap admin token once), create your own
-account on the Admin page or with `girust admin`, and keep the bootstrap token somewhere safe.
+First run: start the service and open the server's address in a browser. A server with no accounts shows a
+**setup** (also at `/setup`): you paste the bootstrap admin token (printed in the start-up log, and kept in
+`<data_dir>/.admin_token`; `girust serve` creates the database and the token itself on the first start), make
+your administrator account, and choose whether sign-up is closed or open and whether email addresses are
+confirmed. The setup page disappears once an account exists, and it cannot be used to make a second
+administrator. Keep the bootstrap token somewhere safe: it is the one credential that works without any
+account. (`girust admin init` still works if you prefer to prepare the data directory yourself.)
+
+The sign-up and email-confirmation choices are stored in the database and **win over** `server.toml`,
+`GIRUST_SIGNUP` and `--signup` once they have been saved; change them later on the Admin page. Everything else
+(HTTPS, mail, ports, limits) stays in `server.toml`, and the setup's last page shows which of those are still
+open.
 
 ## 4. Before you open it to the world
 

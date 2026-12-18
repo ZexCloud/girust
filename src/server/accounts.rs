@@ -51,6 +51,10 @@ pub fn admin_router() -> Router<Arc<AppState>> {
         .route("/users", get(admin_list_users))
         .route("/users/{id}", get(admin_get_user))
         .route("/users/{id}", patch(admin_update_user))
+        .route(
+            "/instance",
+            get(crate::server::setup::admin_get).put(crate::server::setup::admin_put),
+        )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -233,7 +237,7 @@ pub(crate) async fn login_core(
 /// get a session. Called only after the password (or passkey) has been proven, so it says nothing
 /// to someone who does not know the credentials.
 pub(crate) fn require_confirmed_email(state: &AppState, user: &User) -> Result<(), ApiError> {
-    if state.email_verification == crate::config::EmailVerification::Required
+    if state.email_verification() == crate::config::EmailVerification::Required
         && !user.is_admin
         && !user.email_verified
     {
@@ -419,7 +423,7 @@ pub async fn update_me(
     // a new address is unconfirmed until its owner follows the link (the old confirmation was for
     // the old address); the mail goes out in the background so a slow mail server cannot hold up
     // the request
-    if email_changed && state.email_verification.sends_mail() && state.mailer.is_some() {
+    if email_changed && state.email_verification().sends_mail() && state.mailer.is_some() {
         let background = Arc::clone(&state);
         let u = user.clone();
         tokio::spawn(async move {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import Avatar from '../components/Avatar.svelte';
   import Icon from '../components/Icon.svelte';
+  import InstancePolicy from '../components/InstancePolicy.svelte';
   import Page from '../components/Page.svelte';
   import { dateTime } from '../lib/format';
   import Alert from '../components/Alert.svelte';
@@ -98,12 +99,12 @@
     <p class="muted" data-testid="signup-mode">
       <Icon name={instance.signupOpen ? 'globe' : 'lock'} />
       Sign-up is <strong>{instance.signupOpen ? 'open: anyone can create an account' : 'closed: only administrators create accounts'}</strong>.
-      <span class="hint">It is set in <code>server.toml</code> (<code>signup</code>), <code>GIRUST_SIGNUP</code> or <code>--signup</code>.</span>
+      <span class="hint">Change it in the Sign-up box.</span>
     </p>
     <p class="muted" data-testid="verification-mode">
       <Icon name="mail" />
       Email confirmation is <strong>{instance.emailVerification === 'off' ? 'off: addresses are not checked' : instance.emailVerification === 'optional' ? 'optional: a link is mailed, accounts work meanwhile' : 'required: new accounts cannot sign in until confirmed (administrators are exempt)'}</strong>.
-      <span class="hint">Setting: <code>email_verification</code>.</span>
+      <span class="hint">Change it in the Sign-up box.</span>
     </p>
 
     <div class="layout-side">
@@ -161,6 +162,7 @@
       </div>
 
       <aside>
+        <InstancePolicy />
         <div class="box" aria-labelledby="new-user">
           <div class="box-header"><Icon name="plus" /><h2 id="new-user">New user</h2></div>
           <div class="box-body">

@@ -659,9 +659,13 @@ fn run_test_mail(config: Option<String>, to: String) -> anyhow::Result<()> {
 async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
     let token_file = config.data_dir.join(".admin_token");
     if !token_file.exists() {
-        bail!(
-            "Server not initialized. Run 'girust admin init' first to create the database and admin token."
+        // first start: make the database and the bootstrap admin token ourselves, so that
+        // `girust serve` alone is enough and the web app can walk through the setup
+        info!(
+            "First start: creating the database in {}",
+            config.data_dir.display()
         );
+        run_init(config.data_dir.to_string_lossy().into_owned(), true)?;
     }
 
     let store = match config.limits.db_pool_size {
@@ -741,6 +745,26 @@ async fn run_server(config: ServerConfig) -> anyhow::Result<()> {
     }
     if let Some(mailer) = build_mailer(&config)? {
         state = state.with_mailer(mailer);
+    }
+    // choices made in the web app (first-run setup, Admin page) win over server.toml
+    girust::server::setup::apply_saved(&state).await;
+    if !state.store.has_any_user().await? {
+        state
+            .account_exists
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let url = config.public_base_url.clone().unwrap_or_else(|| {
+            format!(
+                "http://{}",
+                config
+                    .socket_addr()
+                    .map_or_else(|_| "localhost".into(), |a| a.to_string())
+            )
+        });
+        info!("No accounts yet. Open {url} in a browser to finish the setup.");
+        info!(
+            "The setup asks for the admin token, which is in {}",
+            token_file.display()
+        );
     }
     let state = Arc::new(state);
 

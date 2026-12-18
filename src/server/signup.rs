@@ -39,9 +39,15 @@ pub fn router() -> Router<Arc<AppState>> {
 
 /// What a client may know about this server before signing in.
 pub async fn instance(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let setup_needed = crate::server::setup::needed(&state).await;
     Json(ApiResponse::success(json!({
-        "signup_open": state.signup_open,
-        "email_verification": state.email_verification.as_str(),
+        // no account exists yet: the web app offers the first-run setup
+        "setup_needed": setup_needed,
+        // the pieces of the configuration that the setup's last page reports on
+        "public_url": state.public_base_url.is_some(),
+        "https": state.public_base_url.as_deref().is_some_and(|u| u.starts_with("https://")),
+        "signup_open": state.signup_open(),
+        "email_verification": state.email_verification().as_str(),
         // can this server send mail at all (password reset and confirmation links need it)?
         "mail": state.mailer.is_some(),
     })))
@@ -66,7 +72,7 @@ async fn register_core(
     headers: &HeaderMap,
     req: &RegisterRequest,
 ) -> Result<User, ApiError> {
-    if !state.signup_open {
+    if !state.signup_open() {
         return Err(ApiError::forbidden(
             "Sign-up is closed on this server. Ask an administrator for an account.",
         )
@@ -98,7 +104,7 @@ async fn register_core(
     tracing::info!("sign-up: created account {}", user.username);
     // ask for confirmation of the address, in the background: a slow mail server must not make
     // signing up slow, and a failure is not the new person's problem (they can ask again)
-    if state.email_verification.sends_mail() && state.mailer.is_some() {
+    if state.email_verification().sends_mail() && state.mailer.is_some() {
         let background = Arc::clone(state);
         let u = user.clone();
         tokio::spawn(async move {
@@ -125,7 +131,7 @@ pub async fn register(
 ) -> Result<impl IntoResponse, ApiError> {
     let user = register_core(&state, peer, &headers, &req).await?;
     let verification_required =
-        state.email_verification == crate::config::EmailVerification::Required;
+        state.email_verification() == crate::config::EmailVerification::Required;
     Ok((
         StatusCode::CREATED,
         Json(ApiResponse::success(json!({
@@ -144,7 +150,7 @@ pub async fn web_register(
     Json(req): Json<RegisterRequest>,
 ) -> Result<Response, ApiError> {
     let user = register_core(&state, peer, &headers, &req).await?;
-    if state.email_verification == crate::config::EmailVerification::Required {
+    if state.email_verification() == crate::config::EmailVerification::Required {
         // no session until the address is confirmed
         return Ok((
             StatusCode::CREATED,

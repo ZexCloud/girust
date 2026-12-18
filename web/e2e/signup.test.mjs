@@ -10,6 +10,9 @@ before(async () => {
   // the hourly per-address limit is set high: one test machine, many sign-ups
   open = await startServer(['--signup', 'open'], { env: { GIRUST_SIGNUPS_PER_HOUR_PER_CLIENT: '1000' } });
   closed = await startServer();
+  // a server with no accounts offers its setup instead; these tests are about a running one
+  await createUser(open, 'founder');
+  await createUser(closed, 'founder');
   browser = await launchBrowser();
 });
 after(async () => {

@@ -33,9 +33,12 @@ Third-party code and ideas used in the project are listed in [NOTICE](NOTICE).
 
 ```bash
 cargo build --release
-./target/release/girust admin init --data-dir ./data --non-interactive   # prints an admin token once
 ./target/release/girust serve --data-dir ./data --port 8080
 ```
+
+The first start creates the database and prints an admin token (also kept in `./data/.admin_token`). Open
+`http://localhost:8080` in a browser: a server with no accounts shows a short **setup**. Paste the token, make your
+administrator account and choose who may sign up. (`girust admin init` does the first part by hand if you prefer.)
 
 SSH is off unless you pass `--ssh-port` (and optionally `--ssh-host`); clone with
 `git clone ssh://git@<host>:<port>/<namespace>/<repo>.git`. The login name is always `git`; add your public key via
@@ -81,7 +84,8 @@ cd .. && cargo build --release       # embeds it (rebuild after changing the app
 
 ## Who can create an account
 
-`signup = "closed"` (the default, in `server.toml`; or `GIRUST_SIGNUP`, or `girust serve --signup closed`): only an
+The first-run setup asks this question, and the Admin page changes the answer later; what is saved there wins over
+`server.toml`. In the file, `signup = "closed"` (the default, in `server.toml`; or `GIRUST_SIGNUP`, or `girust serve --signup closed`): only an
 administrator creates accounts (the Admin page, `girust admin`, or the API). `signup = "open"`: anyone can register at
 `/signup` with a username, an email and a password, and sign in with either the username or the email, like on a public
 forge. The email is not verified yet. Per-address and daily limits apply (`[limits]`, see `server.toml.example`).

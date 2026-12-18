@@ -19,6 +19,7 @@ pub mod ratelimit;
 pub mod repo_files;
 pub mod response;
 mod router;
+pub mod setup;
 pub mod signup;
 pub mod ssh_keys;
 pub mod storage_ledger;

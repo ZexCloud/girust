@@ -612,3 +612,21 @@ label.check { display: inline-flex; align-items: center; gap: 0.4rem; }
 
 .new-labels { border: 1px solid var(--border); border-radius: 6px; margin: 0 0 1rem; padding: 0.3rem 0; }
 .new-labels legend { padding: 0 0.4rem; font-weight: 600; }
+
+/* first-run setup */
+.card.setup { max-width: 36rem; margin: 2.5rem auto; }
+.steps { display: flex; gap: 0.4rem; list-style: none; padding: 0; margin: 0 0 1.2rem; flex-wrap: wrap; justify-content: center; }
+.steps li { font-size: 0.85rem; padding: 0.15rem 0.6rem; border-radius: 1rem; border: 1px solid var(--border); color: var(--muted); }
+.steps li.current { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+.steps li.past { color: var(--text); }
+.setup-actions { display: flex; gap: 0.6rem; justify-content: flex-end; margin-top: 1rem; flex-wrap: wrap; }
+.card.setup .setup-actions.center, .setup-actions.center { justify-content: center; }
+.choices { border: 1px solid var(--border); border-radius: 6px; padding: 0.4rem 0.8rem 0.6rem; margin: 0 0 1rem; }
+.choice { display: flex; gap: 0.6rem; align-items: flex-start; padding: 0.4rem 0; cursor: pointer; }
+.choice input { margin-top: 0.3rem; }
+.checklist { padding-left: 1.2rem; }
+.checklist li { margin: 0.5rem 0; }
+.checklist li.ok::marker { content: "✓ "; color: var(--success, #2da44e); }
+.review { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; }
+.review dt { color: var(--muted); }
+.review dd { margin: 0; }

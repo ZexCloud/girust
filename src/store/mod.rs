@@ -289,6 +289,10 @@ pub trait BlockingStore: Send + Sync {
 
     // Admin token check
     fn has_admin_token(&self) -> Result<bool>;
+    /// Whether any account exists (a fresh server has none until the first-run setup).
+    fn has_any_user(&self) -> Result<bool>;
+    fn get_instance_setting(&self, key: &str) -> Result<Option<String>>;
+    fn set_instance_setting(&self, key: &str, value: &str) -> Result<()>;
 
     fn close(&self) -> Result<()>;
 

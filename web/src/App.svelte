@@ -13,6 +13,7 @@
   import Repo from './pages/Repo.svelte';
   import RepoSettings from './pages/RepoSettings.svelte';
   import Settings from './pages/Settings.svelte';
+  import Setup from './pages/Setup.svelte';
   import Signup from './pages/Signup.svelte';
   import Fork from './pages/Fork.svelte';
   import Forks from './pages/Forks.svelte';
@@ -38,8 +39,12 @@
   // Public pages (home, explore, profiles, repositories) need no account; settings, admin and
   // "new repository" send a signed-out visitor to sign in and bring them back afterwards.
   $effect(() => {
-    if (!session.ready) return;
-    if (!session.user && NEEDS_LOGIN.has(route.name)) {
+    if (!session.ready || !instance.ready) return;
+    if (instance.setupNeeded && route.name !== 'setup') {
+      navigate('/setup', true); // a new server: finish the setup first
+    } else if (route.name === 'setup' && !instance.setupNeeded && !instance.justSetUp) {
+      navigate('/', true); // already set up
+    } else if (!session.user && NEEDS_LOGIN.has(route.name)) {
       navigate(`/login?next=${encodeURIComponent(router.path + router.search)}`, true);
     } else if (session.user && (route.name === 'signup' || route.name === 'forgot-password')) {
       navigate('/', true); // already has an account
@@ -50,8 +55,10 @@
   });
 </script>
 
-{#if !session.ready}
+{#if !session.ready || !instance.ready}
   <p class="loading">Loading…</p>
+{:else if route.name === 'setup' && (instance.setupNeeded || instance.justSetUp)}
+  <main><div class="container"><Setup /></div></main>
 {:else if route.name === 'login'}
   <main><div class="container"><Login /></div></main>
 {:else if route.name === 'signup' && !session.user}

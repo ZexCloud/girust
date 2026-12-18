@@ -1216,20 +1216,3 @@ fn permission_repo_grant_and_revoke_work() {
             .is_none()
     );
 }
-
-// ============================================================================
-// Serve Command Tests
-// ============================================================================
-
-#[test]
-fn serve_requires_initialization() {
-    let temp_dir = TempDir::new().expect("failed to create temp dir");
-
-    Command::cargo_bin("girust")
-        .expect("failed to find binary")
-        .args(["serve", "--data-dir"])
-        .arg(temp_dir.path())
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Server not initialized"));
-}

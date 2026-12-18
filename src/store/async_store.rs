@@ -231,6 +231,9 @@ pub trait Store: Send + Sync {
     async fn update_ssh_key_last_used(&self, id: &str) -> Result<()>;
     async fn update_ssh_key_expiry(&self, id: &str, expires_at: Option<Timestamp>) -> Result<bool>;
     async fn has_admin_token(&self) -> Result<bool>;
+    async fn has_any_user(&self) -> Result<bool>;
+    async fn get_instance_setting(&self, key: &str) -> Result<Option<String>>;
+    async fn set_instance_setting(&self, key: &str, value: &str) -> Result<()>;
     async fn close(&self) -> Result<()>;
     async fn create_issue(&self, new: &NewIssue) -> Result<Issue>;
     async fn get_issue(&self, repo_id: &str, number: i64) -> Result<Option<Issue>>;
@@ -752,6 +755,15 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn has_admin_token(&self) -> Result<bool> {
         blocking(|| BlockingStore::has_admin_token(self))
+    }
+    async fn has_any_user(&self) -> Result<bool> {
+        blocking(|| BlockingStore::has_any_user(self))
+    }
+    async fn get_instance_setting(&self, key: &str) -> Result<Option<String>> {
+        blocking(|| BlockingStore::get_instance_setting(self, key))
+    }
+    async fn set_instance_setting(&self, key: &str, value: &str) -> Result<()> {
+        blocking(|| BlockingStore::set_instance_setting(self, key, value))
     }
     async fn close(&self) -> Result<()> {
         blocking(|| BlockingStore::close(self))

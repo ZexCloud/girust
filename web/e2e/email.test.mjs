@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { PASSWORD, adminApi, launchBrowser, linkIn, newPage, readMails, startServer, waitForMails } from './harness.mjs';
+import { PASSWORD, adminApi, createUser, launchBrowser, linkIn, newPage, readMails, startServer, waitForMails } from './harness.mjs';
 
 let required;
 let optional;
@@ -25,6 +25,9 @@ before(async () => {
   optOut = outbox();
   required = await startServer(args('required', reqOut), { env });
   optional = await startServer(args('optional', optOut), { env });
+  // a server with no accounts offers its setup instead; these tests are about a running one
+  await createUser(required, 'founder');
+  await createUser(optional, 'founder');
   browser = await launchBrowser();
 });
 after(async () => {

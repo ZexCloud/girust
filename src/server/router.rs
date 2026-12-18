@@ -26,10 +26,16 @@ pub struct AppState {
     pub session_ttl: jiff::SignedDuration,
     /// Rate limits for password logins (per client address).
     pub login_limits: super::ratelimit::LoginLimits,
-    /// Whether anyone may create an account (`signup = "open"`).
-    pub signup_open: bool,
-    /// What the server does about email addresses (`email_verification`).
-    pub email_verification: crate::config::EmailVerification,
+    /// Whether anyone may create an account (`signup = "open"`). Changed at run time by the setup
+    /// page and the admin settings, so read it through [`AppState::signup_open`].
+    signup_open: std::sync::atomic::AtomicBool,
+    /// What the server does about email addresses (`email_verification`), as
+    /// [`crate::config::EmailVerification`] numbered 0..=2; see [`AppState::email_verification`].
+    email_verification: std::sync::atomic::AtomicU8,
+    /// Set once any account exists; until then the web app offers the first-run setup.
+    pub account_exists: std::sync::atomic::AtomicBool,
+    /// Serializes the first-run setup so two requests cannot both create the first admin.
+    pub setup_lock: tokio::sync::Mutex<()>,
     /// Ask search engines not to index the server.
     pub noindex: bool,
     /// Limits on account creation through sign-up.
@@ -109,9 +115,45 @@ impl AppState {
 
     /// Sets the email verification policy.
     #[must_use]
-    pub fn with_email_verification(mut self, mode: crate::config::EmailVerification) -> Self {
-        self.email_verification = mode;
+    pub fn with_email_verification(self, mode: crate::config::EmailVerification) -> Self {
+        self.set_email_verification(mode);
         self
+    }
+
+    /// Whether anyone may create an account.
+    #[must_use]
+    pub fn signup_open(&self) -> bool {
+        self.signup_open.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_signup_open(&self, open: bool) {
+        self.signup_open
+            .store(open, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What the server does about email addresses.
+    #[must_use]
+    pub fn email_verification(&self) -> crate::config::EmailVerification {
+        use crate::config::EmailVerification as V;
+        match self
+            .email_verification
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            1 => V::Optional,
+            2 => V::Required,
+            _ => V::Off,
+        }
+    }
+
+    pub fn set_email_verification(&self, mode: crate::config::EmailVerification) {
+        use crate::config::EmailVerification as V;
+        let n = match mode {
+            V::Off => 0,
+            V::Optional => 1,
+            V::Required => 2,
+        };
+        self.email_verification
+            .store(n, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Asks search engines not to index the server.
@@ -123,8 +165,8 @@ impl AppState {
 
     /// Opens (or closes) sign-up.
     #[must_use]
-    pub fn with_signup(mut self, open: bool) -> Self {
-        self.signup_open = open;
+    pub fn with_signup(self, open: bool) -> Self {
+        self.set_signup_open(open);
         self
     }
 
@@ -142,8 +184,10 @@ impl AppState {
             session_ttl: crate::time::days(limits.session_days),
             lfs_max_object_bytes: limits.lfs_max_object_bytes,
             login_limits: super::ratelimit::LoginLimits::from_limits(&limits),
-            signup_open: false,
-            email_verification: crate::config::EmailVerification::Off,
+            signup_open: std::sync::atomic::AtomicBool::new(false),
+            email_verification: std::sync::atomic::AtomicU8::new(0),
+            account_exists: std::sync::atomic::AtomicBool::new(true),
+            setup_lock: tokio::sync::Mutex::new(()),
             noindex: false,
             signup_limits: super::ratelimit::SignupLimits::from_limits(&limits),
             request_limits: super::ratelimit::RequestLimits::from_limits(&limits),
@@ -208,6 +252,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
                 .merge(super::notifications::router())
                 .merge(super::webhooks::router())
                 .merge(super::signup::router())
+                .merge(super::setup::router())
                 .merge(super::tracker::router())
                 .merge(super::ssh_keys::router())
                 .merge(super::user_tokens::router())

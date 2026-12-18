@@ -9,6 +9,7 @@ export interface Route {
 const TABLE: { name: string; pattern: RegExp; keys: string[] }[] = [
   { name: 'home', pattern: /^\/$/, keys: [] },
   { name: 'login', pattern: /^\/login\/?$/, keys: [] },
+  { name: 'setup', pattern: /^\/setup\/?$/, keys: [] },
   { name: 'signup', pattern: /^\/signup\/?$/, keys: [] },
   { name: 'verify-email', pattern: /^\/verify-email\/?$/, keys: [] },
   { name: 'forgot-password', pattern: /^\/forgot-password\/?$/, keys: [] },
@@ -19,7 +20,7 @@ const TABLE: { name: string; pattern: RegExp; keys: string[] }[] = [
   { name: 'notifications', pattern: /^\/notifications\/?$/, keys: [] },
   { name: 'settings', pattern: /^\/settings(?:\/(profile|security|keys|tokens|sessions|notifications))?\/?$/, keys: ['tab'] },
   // reserved account names can never be owners: anything else under them is simply not a page
-  { name: 'not-found', pattern: /^\/(?:settings|admin|login|signup|verify-email|forgot-password|reset-password|new|explore)\/.*$/, keys: [] },
+  { name: 'not-found', pattern: /^\/(?:settings|setup|admin|login|signup|verify-email|forgot-password|reset-password|new|explore)\/.*$/, keys: [] },
   { name: 'commit', pattern: /^\/([^/]+)\/([^/]+)\/commit\/([0-9a-fA-F]{4,64})\/?$/, keys: ['owner', 'repo', 'sha'] },
   { name: 'commits', pattern: /^\/([^/]+)\/([^/]+)\/commits\/?$/, keys: ['owner', 'repo'] },
   { name: 'branches', pattern: /^\/([^/]+)\/([^/]+)\/branches\/?$/, keys: ['owner', 'repo'] },

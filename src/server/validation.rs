@@ -48,6 +48,7 @@ const RESERVED_NAMESPACE_NAMES: &[&str] = &[
     "security",
     "self",
     "settings",
+    "setup",
     "signin",
     "signout",
     "signup",

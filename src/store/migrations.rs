@@ -139,6 +139,12 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("migrations/0018_label_policy.sql"),
         post: None,
     },
+    Migration {
+        version: 19,
+        name: "instance_settings",
+        sql: include_str!("migrations/0019_instance_settings.sql"),
+        post: None,
+    },
 ];
 
 /// Girust's original ad-hoc migration: tokens gained `scope_repo_id` / `scope_bits`.
@@ -315,7 +321,7 @@ mod tests {
         assert_eq!(
             run(&mut conn).unwrap(),
             vec![
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
             ]
         );
         assert!(
@@ -324,7 +330,7 @@ mod tests {
         assert_eq!(
             versions(&conn),
             vec![
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
             ]
         );
         assert!(run(&mut conn).unwrap().is_empty());
@@ -360,7 +366,7 @@ mod tests {
         assert_eq!(
             run(&mut conn).unwrap(),
             vec![
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
             ]
         );
 

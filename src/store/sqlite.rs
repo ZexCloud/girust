@@ -2719,6 +2719,34 @@ impl BlockingStore for SqliteStore {
         )? > 0)
     }
 
+    fn has_any_user(&self) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row("SELECT EXISTS(SELECT 1 FROM user_accounts)", [], |row| {
+                row.get::<_, bool>(0)
+            })?)
+    }
+
+    fn get_instance_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT value FROM instance_settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    fn set_instance_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO instance_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     fn get_label_policy(&self, repo_id: &str) -> Result<String> {
         Ok(self
             .conn()
