@@ -811,6 +811,7 @@ fn render_markdown(
             raw_base: &raw_base,
             reference,
             dir,
+            threads: false,
         },
     ))
 }

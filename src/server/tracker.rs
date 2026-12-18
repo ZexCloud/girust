@@ -325,6 +325,7 @@ impl Render {
                 raw_base: &raw_base,
                 reference: &self.reference,
                 dir: "",
+                threads: true,
             },
         )
     }

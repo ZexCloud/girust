@@ -27,6 +27,94 @@ pub struct Links<'a> {
     pub reference: &'a str,
     /// Directory of the document inside the repository (`""` for the root).
     pub dir: &'a str,
+    /// Turn `#123` into a link to that issue or pull request of this repository and `@name`
+    /// into a link to that account (issue and pull request text, not READMEs).
+    pub threads: bool,
+}
+
+/// `text` with `#123` and `@name` turned into links, or None if it has none. Only where the
+/// character before is not part of a word (`a#1`, `me@host`, `@@x` are left alone), so the text
+/// of an e-mail address or a hash never changes.
+fn linkify<'a>(text: &str, page_base: &str) -> Option<Vec<Event<'a>>> {
+    let bytes = text.as_bytes();
+    let word =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@' | b'#' | b'/');
+    let mut out: Vec<Event<'a>> = Vec::new();
+    let (mut from, mut i) = (0, 0);
+    while i < bytes.len() {
+        let c = bytes[i];
+        if (c == b'#' || c == b'@') && (i == 0 || !word(bytes[i - 1])) {
+            let start = i + 1;
+            let mut end = start;
+            if c == b'#' {
+                while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    end += 1;
+                }
+                let ok = end > start
+                    && end - start <= 9
+                    && !bytes
+                        .get(end)
+                        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    && text[start..end].parse::<u32>().is_ok_and(|n| n > 0);
+                if ok {
+                    push_link(
+                        &mut out,
+                        &text[from..i],
+                        &text[i..end],
+                        format!("{page_base}/issues/{}", &text[start..end]),
+                    );
+                    from = end;
+                    i = end;
+                    continue;
+                }
+            } else {
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'-'))
+                {
+                    end += 1;
+                }
+                // a name does not end with a hyphen or underscore, and is not a longer word
+                while end > start && matches!(bytes[end - 1], b'_' | b'-') {
+                    end -= 1;
+                }
+                let first_ok = bytes.get(start).is_some_and(|b| b.is_ascii_alphanumeric());
+                if first_ok && end - start <= 39 {
+                    let name = text[start..end].to_ascii_lowercase();
+                    push_link(
+                        &mut out,
+                        &text[from..i],
+                        &text[i..end],
+                        format!("/{}", enc(&name)),
+                    );
+                    from = end;
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    if out.is_empty() {
+        return None;
+    }
+    if from < text.len() {
+        out.push(Event::Text(CowStr::from(text[from..].to_string())));
+    }
+    Some(out)
+}
+
+fn push_link<'a>(out: &mut Vec<Event<'a>>, before: &str, shown: &str, dest: String) {
+    if !before.is_empty() {
+        out.push(Event::Text(CowStr::from(before.to_string())));
+    }
+    out.push(Event::Start(Tag::Link {
+        link_type: pulldown_cmark::LinkType::Inline,
+        dest_url: CowStr::from(dest),
+        title: CowStr::from(""),
+        id: CowStr::from(""),
+    }));
+    out.push(Event::Text(CowStr::from(shown.to_string())));
+    out.push(Event::End(TagEnd::Link));
 }
 
 fn enc(s: &str) -> String {
@@ -161,8 +249,31 @@ pub fn render(markdown: &str, links: &Links) -> String {
     }
     let mut events: Vec<Event> = Vec::new();
     let mut stack: Vec<Mode> = Vec::new();
-    for ev in Parser::new_ext(markdown, opts) {
+    // where `#1` and `@name` must stay as they are: code, and text that already is a link
+    let (mut in_code, mut in_link) = (0usize, 0usize);
+    for (ev, range) in Parser::new_ext(markdown, opts).into_offset_iter() {
+        match &ev {
+            Event::Start(Tag::CodeBlock(_)) => in_code += 1,
+            Event::End(TagEnd::CodeBlock) => in_code = in_code.saturating_sub(1),
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => in_link += 1,
+            Event::End(TagEnd::Link | TagEnd::Image) => in_link = in_link.saturating_sub(1),
+            _ => {}
+        }
         match ev {
+            // text that is not exactly what was typed (an escape, an entity) is left as it is: `\\#12` is
+            // how an author says "not a reference"
+            Event::Text(t)
+                if links.threads
+                    && in_code == 0
+                    && in_link == 0
+                    && markdown.get(range.clone()) == Some(&*t)
+                    && (range.start == 0 || markdown.as_bytes()[range.start - 1] != b'\\') =>
+            {
+                match linkify(&t, links.page_base) {
+                    Some(parts) => events.extend(parts),
+                    None => events.push(Event::Text(t)),
+                }
+            }
             // author HTML is text, never markup
             Event::Html(h) | Event::InlineHtml(h) => events.push(Event::Text(h)),
             Event::Start(Tag::Link {
@@ -256,6 +367,7 @@ mod tests {
             raw_base: "/api/v1/repos/R/blob",
             reference: "main",
             dir: "docs",
+            threads: false,
         }
     }
     fn r(md: &str) -> String {
@@ -458,5 +570,62 @@ mod tests {
             .join()
             .expect("no stack overflow with a 2 MiB stack");
         assert!(h.iter().all(|n| *n > 0));
+    }
+
+    fn threads(md: &str) -> String {
+        render(
+            md,
+            &Links {
+                threads: true,
+                ..links()
+            },
+        )
+    }
+
+    #[test]
+    fn references_and_mentions_become_links_to_this_repository_and_accounts() {
+        let h = threads("Fixes #12 and thanks @Bob_2!");
+        assert!(h.contains(r#"<a href="/al/demo/issues/12""#), "{h}");
+        assert!(h.contains(">#12</a>"), "{h}");
+        assert!(h.contains(r#"<a href="/bob_2""#), "{h}");
+        assert!(h.contains(">@Bob_2</a>!"), "{h}");
+        // READMEs are not touched
+        let plain = render("see #12 and @bob", &links());
+        assert!(!plain.contains("<a "), "{plain}");
+    }
+
+    #[test]
+    fn code_links_words_and_escapes_are_left_alone() {
+        for md in [
+            "`#12 @bob`",
+            "```\n#12 @bob\n```",
+            "[#12](https://example.org) [@bob](https://example.org)",
+            "me@example.org",
+            "a#12",
+            "version 1.2#3",
+            "#0 and #1234567890 and #12abc",
+            "\\#12",
+            "@@bob @ bob @-x",
+        ] {
+            let h = threads(md);
+            assert!(!h.contains("/issues/"), "{md:?} -> {h}");
+            assert!(!h.contains(r#"href="/bob"#), "{md:?} -> {h}");
+        }
+        // after punctuation and in brackets they do link
+        let h = threads("(#3), \"@carol\" and **#4**");
+        for want in ["/al/demo/issues/3\"", "/carol\"", "/al/demo/issues/4\""] {
+            assert!(h.contains(want), "{want}: {h}");
+        }
+    }
+
+    #[test]
+    fn a_hostile_mention_cannot_escape_the_link() {
+        let h = threads("@a\"onmouseover=\"x #1<script> @<img src=x>");
+        assert!(
+            !h.contains("onmouseover=") || !h.contains(r#"href="/a"onmouseover"#),
+            "{h}"
+        );
+        assert!(!h.contains("<script"), "{h}");
+        assert!(!h.contains("<img"), "{h}");
     }
 }

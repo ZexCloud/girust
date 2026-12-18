@@ -821,3 +821,9 @@ Target: the app is usable on a phone, and the user tests it from theirs (`serve 
 - **Pull requests from a fork.** `head_repo` names the fork; it must descend from the base repository and the caller must be able to push to it. The head branch is fetched into the base repository as `refs/pull/N/head` (never as a branch), re-fetched whenever the request is viewed, reopened or merged, and compared and merged from there. A fork or branch that has been deleted leaves the last fetched state readable but not mergeable. Merging never deletes a branch in someone's fork.
 - **Web:** Fork button and count in the repository header, "forked from" line, a fork page (name) and a forks list, and the new pull request form offers the viewer's forks as the head (readers without a fork are pointed to forking).
 - **Not done:** syncing a fork with its original; moving a fork between owners; forks of forks are allowed but only the direct parent chain (8 deep) is checked.
+
+### 21.20 `#123` references and `@mentions` (2026-12-18)
+
+- In issue, pull request and comment text (not READMEs: `Links.threads`) `#123` becomes a link to that number in the same repository and `@name` a link to `/name`. Only where the character before is not part of a word (`me@example.org`, `a#1` stay text), never inside code, inside an existing link, or after a backslash (`\#12` is how an author says "not a reference"); numbers are 1 to 9 digits. The link is built from digits or an encoded account name only, then goes through the same ammonia pass as everything else.
+- `#N` always points at `/issues/N`; the thread page follows it to `/pulls/N` when N is a pull request (and the other way round).
+- A mention links without checking that the account exists; the profile page says so if not. Notifications for mentions come with the notifications step.

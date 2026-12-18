@@ -10,7 +10,7 @@
   import { ApiError, api } from '../lib/api';
   import { firstLine, plural, shortSha, timeAgo } from '../lib/format';
   import { lookupRepo } from '../lib/repo';
-  import { link } from '../lib/router.svelte';
+  import { link, navigate } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
   import { setTitle } from '../lib/title';
   import { type Kind, stateLabel, stateLook, threadUrl } from '../lib/tracker';
@@ -66,7 +66,15 @@
         info = await lookupRepo(o, n);
         if (info) await reload();
       } catch (e) {
-        if (!(e instanceof ApiError && e.status === 404)) error = `This ${noun} could not be loaded.`;
+        if (e instanceof ApiError && e.status === 404) {
+          // "#12" always links to /issues/12: if that number is a pull request, go there (and back)
+          const other = kind === 'issue' ? 'pull' : 'issue';
+          const there = await api.request('GET', `/repos/${encodeURIComponent(info!.repo.id)}/${other === 'issue' ? 'issues' : 'pulls'}/${number}`).catch(() => null);
+          if (there) {
+            navigate(threadUrl(o, n, other, number), true);
+            return;
+          }
+        } else error = `This ${noun} could not be loaded.`;
       } finally {
         loading = false;
       }

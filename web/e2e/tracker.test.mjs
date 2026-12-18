@@ -287,4 +287,49 @@ describe('issues and pull requests in the browser', () => {
     await alice.context.close();
     await bob.context.close();
   });
+
+  it('turns #N and @name into links and follows a reference to the other kind of thread', async () => {
+    const made = await api('POST', '/repos', { name: 'linked', public: true });
+    const repoId = made.json.data.id;
+    const first = await api('POST', `/repos/${repoId}/issues`, { title: 'The first' });
+    assert.equal(first.json.data.number, 1);
+    const second = await api('POST', `/repos/${repoId}/issues`, {
+      title: 'The second',
+      body: 'Related to #1, ping @bob. Not `#1` and not me@example.org.\n\n```\n#1 @bob\n```',
+    });
+    assert.equal(second.status, 201);
+
+    const alice = await newPage(browser, server);
+    await signedIn(alice, 'alice');
+    const p = alice.page;
+    await p.goto('/alice/linked/issues/2');
+    const body = p.getByTestId('thread-body');
+    await body.getByRole('link', { name: '#1', exact: true }).waitFor();
+    assert.equal(await body.getByRole('link').count(), 2, 'only the reference and the mention are links');
+    assert.equal(await body.getByRole('link', { name: '@bob' }).getAttribute('href'), '/bob');
+    await body.getByRole('link', { name: '#1', exact: true }).click();
+    await p.getByTestId('thread-title').getByText('The first').waitFor();
+    assert.match(p.url(), /\/alice\/linked\/issues\/1$/);
+
+    // a pull request reached through /issues/N lands on the pull request page
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'girust-ref-'));
+    const remote = `http://x-token:${aliceToken}@${server.base.replace('http://', '')}/git/alice/linked`;
+    git(dir, 'init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'start');
+    git(dir, 'checkout', '-q', '-b', 'side');
+    fs.writeFileSync(path.join(dir, 'b.txt'), 'b\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'side');
+    git(dir, 'push', '-q', '--all', remote);
+    const pr = await api('POST', `/repos/${repoId}/pulls`, { title: 'The pull', base: 'main', head: 'side' });
+    assert.equal(pr.status, 201, JSON.stringify(pr.json));
+    await p.goto(`/alice/linked/issues/${pr.json.data.number}`);
+    await p.getByTestId('thread-title').getByText('The pull').waitFor();
+    assert.match(p.url(), new RegExp(`/alice/linked/pulls/${pr.json.data.number}$`));
+    await p.goBack();
+    assert.deepEqual(alice.problems.filter((x) => !/404/.test(x)), []);
+    await alice.context.close();
+  });
 });
