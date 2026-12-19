@@ -97,7 +97,7 @@ async fn create(
         .map_err(store_err("Failed to load the repository"))?
         .ok_or_else(|| ApiError::not_found("Repository not found"))?;
     let readable = auth.token.scope_allows(&source.id, Permission::REPO_READ)
-        && (source.public
+        && (source.publicly_readable()
             || check_repo_permission(store, principal, &source, Permission::REPO_READ).await?);
     if !readable {
         return Err(ApiError::not_found("Repository not found"));
@@ -135,6 +135,7 @@ async fn create(
         name,
         description: source.description.clone(),
         public: source.public,
+        taken_down: false,
         folder_id: None,
         size_bytes: 0,
         last_push_at: None,

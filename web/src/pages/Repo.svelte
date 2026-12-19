@@ -162,7 +162,9 @@
     </div>
   {:else}
     <RepoHeader {info} active="code" />
-    {#if info.empty}
+    {#if info.takedown}
+      <!-- the notice is in the header; there is nothing else to show -->
+    {:else if info.empty}
       <EmptyRepo {info} />
     {:else}
       {#if error}<Alert message={error} />{/if}

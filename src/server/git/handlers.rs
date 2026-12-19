@@ -420,6 +420,7 @@ pub(crate) async fn create_repo_record(
         name: repo_name.to_string(),
         description: None,
         public: false,
+        taken_down: false,
         folder_id: None,
         size_bytes: 0,
         last_push_at: None,

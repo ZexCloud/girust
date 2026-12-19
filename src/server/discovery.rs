@@ -59,7 +59,7 @@ async fn can_read(
     auth: &OptionalAuth,
     repo: &Repo,
 ) -> Result<bool, ApiError> {
-    if repo.public {
+    if repo.publicly_readable() {
         return Ok(true);
     }
     let Some(principal) = &auth.principal else {
@@ -159,6 +159,10 @@ struct LookupResponse {
     forked_from: Option<ForkedFrom>,
     /// Public forks.
     forks: usize,
+    /// Set when an administrator has switched the repository off. Only its owner and the
+    /// administrators get this far; everyone else gets a 404.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    takedown: Option<crate::types::Takedown>,
 }
 
 #[derive(Serialize)]
@@ -185,6 +189,53 @@ pub async fn lookup(
         .await
         .map_err(store_err("Failed to load repository"))?
         .ok_or_else(not_found)?;
+    if repo.taken_down {
+        let is_owner = auth
+            .principal
+            .as_ref()
+            .is_some_and(|p| p.primary_namespace_id == repo.namespace_id);
+        let is_admin = match &auth.principal {
+            Some(p) => state
+                .store
+                .get_user_by_principal_id(&p.id)
+                .await
+                .map_err(store_err("Failed to load account"))?
+                .is_some_and(|u| u.is_admin && u.is_active),
+            None => false,
+        };
+        if !is_owner && !is_admin {
+            return Err(not_found());
+        }
+        let mut takedown = state
+            .store
+            .get_takedown(&repo.id)
+            .await
+            .map_err(store_err("Failed to load the takedown"))?;
+        if let Some(t) = takedown.as_mut()
+            && !is_admin
+        {
+            t.taken_by = None; // the owner is told why, not by whom
+        }
+        let owner = owner_of(&state, &ns.name).await?;
+        return Ok(Json(ApiResponse::success(LookupResponse {
+            repo,
+            owner,
+            viewer: Viewer {
+                can_read: false,
+                can_write: false,
+                can_admin: false,
+            },
+            empty: true,
+            default_branch: None,
+            branches: 0,
+            tags: 0,
+            open_issues: 0,
+            open_pulls: 0,
+            forked_from: None,
+            forks: 0,
+            takedown,
+        })));
+    }
     if !can_read(&state, &auth, &repo).await? {
         return Err(not_found());
     }
@@ -242,7 +293,7 @@ pub async fn lookup(
         .map_err(store_err("Failed to count forks"))?
     {
         if let Ok(Some(f)) = state.store.get_repo_by_id(&fid).await
-            && f.public
+            && f.publicly_readable()
         {
             forks += 1;
         }
@@ -259,6 +310,7 @@ pub async fn lookup(
         open_pulls,
         forked_from,
         forks,
+        takedown: None,
     })))
 }
 

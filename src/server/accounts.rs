@@ -276,6 +276,31 @@ async fn login_inner(
     };
 
     let locked = user.locked_until.is_some_and(|until| until > now);
+    // A suspended account is told so, but only by someone who proves they know its password;
+    // anyone else sees the same "wrong login" as for an account that does not exist.
+    if !user.is_active
+        && !locked
+        && let Some(hash) = user.password_hash.clone()
+    {
+        let ok = verify_password_async(req.password.clone(), hash)
+            .await
+            .map_err(store_err("Failed to verify password"))?;
+        if !ok {
+            record_login_failure(state, &mut user, now).await?;
+            return Err(invalid_credentials());
+        }
+        let reason = state
+            .store
+            .get_suspension_reason(&user.id)
+            .await
+            .map_err(store_err("Failed to load the suspension"))?
+            .filter(|r| !r.is_empty());
+        let message = match reason {
+            Some(r) => format!("This account has been suspended: {r}"),
+            None => "This account has been suspended.".to_string(),
+        };
+        return Err(ApiError::forbidden(message).with_code("account_suspended"));
+    }
     let Some(hash) = user
         .password_hash
         .clone()
@@ -702,6 +727,9 @@ pub struct AdminUpdateUserRequest {
     pub email: Option<String>,
     pub display_name: Option<String>,
     pub is_active: Option<bool>,
+    /// With `is_active: false`: why. The person is shown it when they sign in.
+    #[serde(default)]
+    pub suspend_reason: Option<String>,
     /// Grants or removes administrator rights. Takes effect immediately for existing tokens.
     pub is_admin: Option<bool>,
     /// Sets a new password and revokes the user's login sessions.
@@ -762,9 +790,24 @@ pub async fn admin_update_user(
         );
         revoke_logins = true;
     }
+    let mut suspension = None; // Some(Some(reason)) = suspend, Some(None) = lift
     if let Some(active) = req.is_active {
         disable = user.is_active && !active;
         user.is_active = active;
+        suspension = Some(if active {
+            None
+        } else {
+            let reason = req
+                .suspend_reason
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if reason.chars().count() > 500 {
+                return Err(ApiError::bad_request("The reason is too long"));
+            }
+            Some(reason)
+        });
     }
     if let Some(is_admin) = req.is_admin {
         user.is_admin = is_admin;
@@ -786,6 +829,20 @@ pub async fn admin_update_user(
         Ok(()) => {}
         Err(Error::AlreadyExists) => return Err(ApiError::conflict("Email already in use")),
         Err(e) => return Err(store_err("Failed to update user")(e)),
+    }
+
+    match suspension {
+        Some(Some(reason)) => state
+            .store
+            .set_suspension(&user.id, &reason, &Timestamp::now())
+            .await
+            .map_err(store_err("Failed to record the suspension"))?,
+        Some(None) => state
+            .store
+            .clear_suspension(&user.id)
+            .await
+            .map_err(store_err("Failed to lift the suspension"))?,
+        None => {}
     }
 
     if req.email_verified == Some(true) {

@@ -166,7 +166,8 @@ async fn standing(
         }
         check_repo_permission(state.store.as_ref(), &auth.principal, repo, p).await
     };
-    let can_read = repo.public && auth.token.scope_allows(&repo.id, Permission::REPO_READ)
+    let can_read = repo.publicly_readable()
+        && auth.token.scope_allows(&repo.id, Permission::REPO_READ)
         || has(Permission::REPO_READ).await?;
     Ok(Standing {
         user,
@@ -2352,7 +2353,7 @@ pub(crate) async fn can_read_repo(state: &Arc<AppState>, user: &User, repo: &Rep
     if !user.is_active {
         return false;
     }
-    if repo.public {
+    if repo.publicly_readable() {
         return true;
     }
     let Ok(Some(principal)) = state.store.get_principal(&user.principal_id).await else {

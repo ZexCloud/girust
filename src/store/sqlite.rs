@@ -625,7 +625,7 @@ impl BlockingStore for SqliteStore {
     fn get_repo(&self, namespace_id: &str, name: &str) -> Result<Option<Repo>> {
         let conn = self.conn();
         conn.query_row(
-            "SELECT id, namespace_id, name, description, public, folder_id, size_bytes, last_push_at, created_at, updated_at
+            "SELECT id, namespace_id, name, description, public, folder_id, size_bytes, last_push_at, created_at, updated_at, EXISTS(SELECT 1 FROM repo_takedowns t WHERE t.repo_id = repos.id)
              FROM repos WHERE namespace_id = ?1 AND name = ?2",
             params![namespace_id, name],
             |row| {
@@ -635,6 +635,7 @@ impl BlockingStore for SqliteStore {
                     name: row.get(2)?,
                     description: row.get(3)?,
                     public: row.get(4)?,
+                    taken_down: row.get(10)?,
                     folder_id: row.get(5)?,
                     size_bytes: row.get(6)?,
                     last_push_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
@@ -650,7 +651,7 @@ impl BlockingStore for SqliteStore {
     fn get_repo_by_id(&self, id: &str) -> Result<Option<Repo>> {
         let conn = self.conn();
         conn.query_row(
-            "SELECT id, namespace_id, name, description, public, folder_id, size_bytes, last_push_at, created_at, updated_at
+            "SELECT id, namespace_id, name, description, public, folder_id, size_bytes, last_push_at, created_at, updated_at, EXISTS(SELECT 1 FROM repo_takedowns t WHERE t.repo_id = repos.id)
              FROM repos WHERE id = ?1",
             params![id],
             |row| {
@@ -660,6 +661,7 @@ impl BlockingStore for SqliteStore {
                     name: row.get(2)?,
                     description: row.get(3)?,
                     public: row.get(4)?,
+                    taken_down: row.get(10)?,
                     folder_id: row.get(5)?,
                     size_bytes: row.get(6)?,
                     last_push_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
@@ -696,6 +698,7 @@ impl BlockingStore for SqliteStore {
                     COALESCE(r.last_push_at, r.created_at) AS activity
              FROM repos r JOIN namespaces n ON n.id = r.namespace_id
              WHERE r.public = 1
+               AND NOT EXISTS (SELECT 1 FROM repo_takedowns t WHERE t.repo_id = r.id)
                AND (?1 = '%' OR r.name LIKE ?1 ESCAPE '\\' OR n.name LIKE ?1 ESCAPE '\\'
                     OR COALESCE(r.description, '') LIKE ?1 ESCAPE '\\')
                AND (?2 = '' OR COALESCE(r.last_push_at, r.created_at) < ?2
@@ -710,6 +713,7 @@ impl BlockingStore for SqliteStore {
                     name: row.get(2)?,
                     description: row.get(3)?,
                     public: row.get(4)?,
+                    taken_down: false,
                     folder_id: row.get(5)?,
                     size_bytes: row.get(6)?,
                     last_push_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
@@ -727,7 +731,7 @@ impl BlockingStore for SqliteStore {
     fn list_repos(&self, namespace_id: &str, cursor: &str, limit: i32) -> Result<Vec<Repo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, namespace_id, name, description, public, folder_id, size_bytes, last_push_at, created_at, updated_at
+            "SELECT id, namespace_id, name, description, public, folder_id, size_bytes, last_push_at, created_at, updated_at, EXISTS(SELECT 1 FROM repo_takedowns t WHERE t.repo_id = repos.id)
              FROM repos WHERE namespace_id = ?1 AND name > ?2 ORDER BY name LIMIT ?3",
         )?;
 
@@ -738,6 +742,7 @@ impl BlockingStore for SqliteStore {
                 name: row.get(2)?,
                 description: row.get(3)?,
                 public: row.get(4)?,
+                taken_down: row.get(10)?,
                 folder_id: row.get(5)?,
                 size_bytes: row.get(6)?,
                 last_push_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
@@ -946,7 +951,7 @@ impl BlockingStore for SqliteStore {
     fn list_tag_repos(&self, tag_id: &str) -> Result<Vec<Repo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT r.id, r.namespace_id, r.name, r.description, r.public, r.folder_id, r.size_bytes, r.last_push_at, r.created_at, r.updated_at
+            "SELECT r.id, r.namespace_id, r.name, r.description, r.public, r.folder_id, r.size_bytes, r.last_push_at, r.created_at, r.updated_at, EXISTS(SELECT 1 FROM repo_takedowns t WHERE t.repo_id = r.id)
              FROM repos r
              JOIN repo_tags rt ON r.id = rt.repo_id
              WHERE rt.tag_id = ?1
@@ -960,6 +965,7 @@ impl BlockingStore for SqliteStore {
                 name: row.get(2)?,
                 description: row.get(3)?,
                 public: row.get(4)?,
+                taken_down: row.get(10)?,
                 folder_id: row.get(5)?,
                 size_bytes: row.get(6)?,
                 last_push_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
@@ -1234,7 +1240,7 @@ impl BlockingStore for SqliteStore {
             let path_prefix = format!("{}/", normalized);
             let mut stmt = conn.prepare(
                 "SELECT r.id, r.namespace_id, r.name, r.description, r.public, r.folder_id,
-                        r.size_bytes, r.last_push_at, r.created_at, r.updated_at
+                        r.size_bytes, r.last_push_at, r.created_at, r.updated_at, EXISTS(SELECT 1 FROM repo_takedowns t WHERE t.repo_id = r.id)
                  FROM repos r
                  JOIN folders f ON r.folder_id = f.id
                  WHERE f.namespace_id = ?1 AND (f.path = ?2 OR f.path LIKE ?3)
@@ -1250,6 +1256,7 @@ impl BlockingStore for SqliteStore {
                         name: row.get(2)?,
                         description: row.get(3)?,
                         public: row.get(4)?,
+                        taken_down: row.get(10)?,
                         folder_id: row.get(5)?,
                         size_bytes: row.get(6)?,
                         last_push_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
@@ -1265,7 +1272,7 @@ impl BlockingStore for SqliteStore {
             // Match exact path only
             let mut stmt = conn.prepare(
                 "SELECT r.id, r.namespace_id, r.name, r.description, r.public, r.folder_id,
-                        r.size_bytes, r.last_push_at, r.created_at, r.updated_at
+                        r.size_bytes, r.last_push_at, r.created_at, r.updated_at, EXISTS(SELECT 1 FROM repo_takedowns t WHERE t.repo_id = r.id)
                  FROM repos r
                  JOIN folders f ON r.folder_id = f.id
                  WHERE f.namespace_id = ?1 AND f.path = ?2
@@ -1279,6 +1286,7 @@ impl BlockingStore for SqliteStore {
                     name: row.get(2)?,
                     description: row.get(3)?,
                     public: row.get(4)?,
+                    taken_down: row.get(10)?,
                     folder_id: row.get(5)?,
                     size_bytes: row.get(6)?,
                     last_push_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
@@ -1511,7 +1519,7 @@ impl BlockingStore for SqliteStore {
     ) -> Result<Vec<Repo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT r.id, r.namespace_id, r.name, r.description, r.public, r.folder_id, r.size_bytes, r.last_push_at, r.created_at, r.updated_at
+            "SELECT r.id, r.namespace_id, r.name, r.description, r.public, r.folder_id, r.size_bytes, r.last_push_at, r.created_at, r.updated_at, EXISTS(SELECT 1 FROM repo_takedowns t WHERE t.repo_id = r.id)
              FROM repos r
              JOIN principal_repo_grants g ON r.id = g.repo_id
              WHERE g.principal_id = ?1 AND r.namespace_id = ?2
@@ -1525,6 +1533,7 @@ impl BlockingStore for SqliteStore {
                 name: row.get(2)?,
                 description: row.get(3)?,
                 public: row.get(4)?,
+                taken_down: row.get(10)?,
                 folder_id: row.get(5)?,
                 size_bytes: row.get(6)?,
                 last_push_at: row.get::<_, Option<String>>(7)?.map(|s| parse_datetime(&s)),
@@ -3268,6 +3277,223 @@ impl BlockingStore for SqliteStore {
         )?;
         Ok(())
     }
+
+    // Moderation
+
+    fn create_report(&self, report: &Report, max_open: usize) -> Result<Report> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        // the same person reporting the same thing again changes nothing
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM reports WHERE reporter_id = ?1 AND kind = ?2 AND status = 'open'
+                   AND COALESCE(repo_id, '') = ?3 AND COALESCE(user_id, '') = ?4
+                   AND COALESCE(issue_id, '') = ?5",
+                params![
+                    report.reporter_id,
+                    report.kind,
+                    report.repo_id.clone().unwrap_or_default(),
+                    report.user_id.clone().unwrap_or_default(),
+                    report.issue_id.clone().unwrap_or_default()
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            tx.commit()?;
+            return self.get_report(&id)?.ok_or(Error::NotFound);
+        }
+        let open: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM reports WHERE reporter_id = ?1 AND status = 'open'",
+            params![report.reporter_id],
+            |r| r.get(0),
+        )?;
+        if open as usize >= max_open {
+            return Err(Error::LimitExceeded(format!(
+                "at most {max_open} open reports per person"
+            )));
+        }
+        tx.execute(
+            "INSERT INTO reports (id, reporter_id, kind, repo_id, user_id, issue_id, label, path,
+                                  reason, details, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                report.id,
+                report.reporter_id,
+                report.kind,
+                report.repo_id,
+                report.user_id,
+                report.issue_id,
+                report.label,
+                report.path,
+                report.reason,
+                report.details,
+                format_datetime(&report.created_at)
+            ],
+        )?;
+        tx.commit()?;
+        self.get_report(&report.id)?.ok_or(Error::NotFound)
+    }
+
+    fn list_reports(&self, status: &str, limit: usize) -> Result<Vec<Report>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "{REPORT_SELECT} WHERE (?1 = 'all' OR r.status = ?1)
+             ORDER BY r.created_at DESC, r.id LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![status, limit as i64], row_to_report)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    fn get_report(&self, id: &str) -> Result<Option<Report>> {
+        let conn = self.conn();
+        conn.query_row(
+            &format!("{REPORT_SELECT} WHERE r.id = ?1"),
+            params![id],
+            row_to_report,
+        )
+        .optional()
+        .map_err(Error::from)
+    }
+
+    fn count_open_reports(&self) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM reports WHERE status = 'open'",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    fn resolve_report(
+        &self,
+        id: &str,
+        status: &str,
+        note: &str,
+        resolved_by: &str,
+        at: &Timestamp,
+    ) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE reports SET status = ?2, note = ?3, resolved_by = ?4, resolved_at = ?5
+             WHERE id = ?1 AND status = 'open'",
+            params![id, status, note, resolved_by, format_datetime(at)],
+        )? > 0)
+    }
+
+    fn set_takedown(
+        &self,
+        repo_id: &str,
+        reason: &str,
+        taken_by: Option<&str>,
+        at: &Timestamp,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO repo_takedowns (repo_id, reason, taken_by, taken_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(repo_id) DO UPDATE SET reason = excluded.reason",
+            params![repo_id, reason, taken_by, format_datetime(at)],
+        )?;
+        Ok(())
+    }
+
+    fn clear_takedown(&self, repo_id: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM repo_takedowns WHERE repo_id = ?1",
+            params![repo_id],
+        )? > 0)
+    }
+
+    fn get_takedown(&self, repo_id: &str) -> Result<Option<Takedown>> {
+        let conn = self.conn();
+        conn.query_row(
+            &format!("{TAKEDOWN_SELECT} WHERE t.repo_id = ?1"),
+            params![repo_id],
+            row_to_takedown,
+        )
+        .optional()
+        .map_err(Error::from)
+    }
+
+    fn list_takedowns(&self) -> Result<Vec<Takedown>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!("{TAKEDOWN_SELECT} ORDER BY t.taken_at DESC"))?;
+        let rows = stmt.query_map([], row_to_takedown)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    fn set_suspension(&self, user_id: &str, reason: &str, at: &Timestamp) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO user_suspensions (user_id, reason, suspended_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(user_id) DO UPDATE SET reason = excluded.reason",
+            params![user_id, reason, format_datetime(at)],
+        )?;
+        Ok(())
+    }
+
+    fn clear_suspension(&self, user_id: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM user_suspensions WHERE user_id = ?1",
+            params![user_id],
+        )?;
+        Ok(())
+    }
+
+    fn get_suspension_reason(&self, user_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT reason FROM user_suspensions WHERE user_id = ?1",
+                params![user_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+}
+
+const REPORT_SELECT: &str =
+    "SELECT r.id, r.reporter_id, COALESCE(a.username, ''), r.kind, r.repo_id,
+        r.user_id, r.issue_id, r.label, r.path, r.reason, r.details, r.status, r.note,
+        b.username, r.created_at, r.resolved_at
+    FROM reports r
+    LEFT JOIN user_accounts a ON a.id = r.reporter_id
+    LEFT JOIN user_accounts b ON b.id = r.resolved_by";
+
+fn row_to_report(r: &rusqlite::Row<'_>) -> rusqlite::Result<Report> {
+    Ok(Report {
+        id: r.get(0)?,
+        reporter_id: r.get(1)?,
+        reporter: r.get(2)?,
+        kind: r.get(3)?,
+        repo_id: r.get(4)?,
+        user_id: r.get(5)?,
+        issue_id: r.get(6)?,
+        label: r.get(7)?,
+        path: r.get(8)?,
+        reason: r.get(9)?,
+        details: r.get(10)?,
+        status: r.get(11)?,
+        note: r.get(12)?,
+        resolved_by: r.get(13)?,
+        created_at: parse_datetime(&r.get::<_, String>(14)?),
+        resolved_at: r.get::<_, Option<String>>(15)?.map(|s| parse_datetime(&s)),
+    })
+}
+
+const TAKEDOWN_SELECT: &str = "SELECT t.repo_id, t.reason, u.username, t.taken_at,
+        n.name || '/' || r.name
+    FROM repo_takedowns t
+    JOIN repos r ON r.id = t.repo_id
+    JOIN namespaces n ON n.id = r.namespace_id
+    LEFT JOIN user_accounts u ON u.id = t.taken_by";
+
+fn row_to_takedown(r: &rusqlite::Row<'_>) -> rusqlite::Result<Takedown> {
+    Ok(Takedown {
+        repo_id: r.get(0)?,
+        reason: r.get(1)?,
+        taken_by: r.get(2)?,
+        taken_at: parse_datetime(&r.get::<_, String>(3)?),
+        repo: r.get(4)?,
+    })
 }
 
 fn row_to_label(r: &rusqlite::Row<'_>) -> rusqlite::Result<Label> {
@@ -4219,6 +4445,7 @@ mod limit_tests {
             name: name.to_string(),
             description: None,
             public: false,
+            taken_down: false,
             size_bytes: size,
             folder_id: None,
             last_push_at: None,
@@ -4333,6 +4560,7 @@ mod pool_tests {
             name: name.into(),
             description: None,
             public: false,
+            taken_down: false,
             size_bytes: 0,
             folder_id: None,
             last_push_at: None,
@@ -4536,6 +4764,7 @@ mod deploy_key_tests {
                 name: name.into(),
                 description: None,
                 public: false,
+                taken_down: false,
                 size_bytes: 0,
                 folder_id: None,
                 last_push_at: None,
@@ -4881,6 +5110,7 @@ mod storage_usage_tests {
             name: id.into(),
             description: None,
             public: false,
+            taken_down: false,
             size_bytes: size,
             folder_id: None,
             last_push_at: None,

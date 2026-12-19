@@ -2,6 +2,7 @@
   import Avatar from '../components/Avatar.svelte';
   import Icon from '../components/Icon.svelte';
   import InstancePolicy from '../components/InstancePolicy.svelte';
+  import ModerationQueue from '../components/ModerationQueue.svelte';
   import Page from '../components/Page.svelte';
   import { dateTime } from '../lib/format';
   import Alert from '../components/Alert.svelte';
@@ -85,6 +86,7 @@
     }
   }
 
+  let reasons = $state<Record<string, string>>({});
   const locked = (u: AdminUser) => !!u.locked_until && new Date(u.locked_until) > new Date();
 </script>
 
@@ -107,6 +109,8 @@
       <span class="hint">Change it in the Sign-up box.</span>
     </p>
 
+    <ModerationQueue />
+
     <div class="layout-side">
       <div class="u-min-width-0">
         <div class="box" aria-labelledby="users">
@@ -125,7 +129,10 @@
                 </div>
                 <div class="row u-margin-top-0p5rem">
                   {#if u.id !== session.user?.id}
-                    <button class="btn small" type="button" onclick={() => patch(u, { is_active: !u.is_active }, u.is_active ? 'disabled, all sessions and tokens revoked.' : 'enabled.')}>
+                    {#if u.is_active}
+                      <input class="mod-reason" type="text" maxlength="500" placeholder="Reason (they are shown it)" aria-label={`Reason for disabling ${u.username}`} bind:value={reasons[u.id]} />
+                    {/if}
+                    <button class="btn small" type="button" onclick={() => patch(u, u.is_active ? { is_active: false, suspend_reason: reasons[u.id] ?? '' } : { is_active: true }, u.is_active ? 'disabled, all sessions and tokens revoked.' : 'enabled.')}>
                       {u.is_active ? 'Disable' : 'Enable'} {u.username}
                     </button>
                     <button class="btn small" type="button" onclick={() => patch(u, { is_admin: !u.is_admin }, u.is_admin ? 'no longer an administrator.' : 'is now an administrator.')}>

@@ -95,7 +95,7 @@ async fn visible_repo(
         .ok_or_else(not_found)?;
     let scoped_out = !auth.token.scope_allows(&repo.id, Permission::REPO_READ);
     if scoped_out
-        || !(repo.public
+        || !(repo.publicly_readable()
             || check_repo_permission(
                 state.store.as_ref(),
                 &auth.principal,

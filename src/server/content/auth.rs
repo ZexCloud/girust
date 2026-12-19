@@ -138,7 +138,7 @@ pub async fn check_content_access(
     auth: &OptionalAuth,
     repo: &Repo,
 ) -> Result<(), ApiError> {
-    if repo.public {
+    if repo.publicly_readable() {
         return Ok(());
     }
 

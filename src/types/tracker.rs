@@ -227,3 +227,50 @@ pub struct WebhookDelivery {
     pub duration_ms: i64,
     pub created_at: Timestamp,
 }
+
+/// A report about content or a person, as shown in the administrators' queue.
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub id: String,
+    #[serde(skip)]
+    pub reporter_id: String,
+    /// The reporter's username (only administrators see reports).
+    #[serde(default)]
+    pub reporter: String,
+    /// `repo`, `user` or `issue`.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(skip)]
+    pub issue_id: Option<String>,
+    /// What was reported, in words: `alice/site`, `@alice`, `alice/site#4`.
+    pub label: String,
+    /// Where to look at it in the web app.
+    pub path: String,
+    pub reason: String,
+    pub details: String,
+    /// `open`, `actioned` or `dismissed`.
+    pub status: String,
+    pub note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
+    pub created_at: Timestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<Timestamp>,
+}
+
+/// A repository an administrator has switched off.
+#[derive(Debug, Clone, Serialize)]
+pub struct Takedown {
+    pub repo_id: String,
+    pub reason: String,
+    /// Username of the administrator, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken_by: Option<String>,
+    pub taken_at: Timestamp,
+    /// `owner/name`, filled in for the administrators' list.
+    #[serde(default)]
+    pub repo: String,
+}

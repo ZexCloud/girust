@@ -67,7 +67,8 @@ describe('administration', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ login: 'newbie', password: PASSWORD }),
     });
-    assert.equal(r.status, 401);
+    assert.equal(r.status, 403, 'the right password is told the account is suspended');
+    assert.equal((await r.json()).code, 'account_suspended');
     await page.getByRole('button', { name: 'Enable newbie' }).click();
     await page.getByText(/newbie: enabled/).waitFor();
     assert.ok(await apiLogin(server, 'newbie'));

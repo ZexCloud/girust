@@ -140,6 +140,7 @@ pub async fn create_repo(
         name: req.name,
         description: req.description,
         public: req.public,
+        taken_down: false,
         folder_id: None,
         size_bytes: 0,
         last_push_at: None,

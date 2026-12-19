@@ -40,6 +40,8 @@
     } catch (err) {
       if (err instanceof ApiError && err.code === 'email_not_verified') {
         unconfirmed = true;
+      } else if (err instanceof ApiError && err.code === 'account_suspended') {
+        error = err.message;
       } else if (err instanceof ApiError && err.code === 'two_factor_required') {
         needCode = true; // right password: the account asks for a code
       } else if (err instanceof ApiError && err.status === 429) {

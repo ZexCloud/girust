@@ -259,6 +259,15 @@ Collaborators see the repository on their dashboard; a private repository stays 
 looks exactly like a missing one). Anyone can leave a repository they were given through the API
 (`DELETE /api/v1/repos/{id}/collaborators/{their username}`).
 
+## 5d. Moderation
+
+Signed-in people can report a repository, an issue or pull request, or a person (the Report button).
+Administrators see the queue on the Admin page, and can switch a repository off (a *takedown*: nobody can read
+or push to it, the owner included, and the owner is shown the reason), restore it, delete it, or suspend an
+account with a reason. There is **no email** when a report arrives, so look at the Admin page now and then.
+If you open sign-up on a public instance, read this section of `docs/ARCHITECTURE.md` (21.25) first: there is no
+appeal flow, no hiding of a single comment, and suspending someone does not hide their public repositories.
+
 ## 6. What this does not protect against (yet)
 
 No web application firewall, no intrusion detection, no account-takeover alerts beyond the "password

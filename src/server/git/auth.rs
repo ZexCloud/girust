@@ -138,7 +138,7 @@ pub async fn check_git_access(
     repo: Option<&Repo>,
     is_write: bool,
 ) -> Result<(), GitAuthError> {
-    let is_public_read = !is_write && repo.is_some_and(|r| r.public);
+    let is_public_read = !is_write && repo.is_some_and(|r| r.publicly_readable());
 
     let principal = match &git_auth.principal {
         Some(p) => p,
@@ -148,7 +148,7 @@ pub async fn check_git_access(
 
     // A private repo the caller cannot read must look exactly like a missing repo,
     // otherwise 403-vs-404 reveals which private repos exist.
-    if let Some(r) = repo.filter(|r| !r.public) {
+    if let Some(r) = repo.filter(|r| !r.publicly_readable()) {
         let scope_ok = git_auth.scope_permits(&r.id, Permission::REPO_READ);
         let can_read = scope_ok
             && check_repo_permission(state.store.as_ref(), principal, r, Permission::REPO_READ)
@@ -214,7 +214,7 @@ async fn check_read_access(
 ) -> Result<(), GitAuthError> {
     let r = repo.ok_or(GitAuthError::RepoNotFound)?;
 
-    if r.public {
+    if r.publicly_readable() {
         return Ok(());
     }
 

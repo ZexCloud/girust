@@ -3,10 +3,12 @@
 A self-hostable Git forge written in Rust, in the spirit of Gitea and Forgejo.
 
 > **Status: usable, young.** girust is a working forge: git over HTTP and SSH, LFS, accounts with
-> two-factor and passkeys, a web interface, collaborators, issues and pull requests, backups, and
-> HTTPS. It has had no independent security review and it has **no forks, labels, reviews,
-> notifications or webhooks yet**. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the plan and
-> its progress log, and [docs/DEPLOY.md](docs/DEPLOY.md) before putting it on the internet.
+> two-factor and passkeys, a web interface, collaborators, issues and pull requests with labels,
+> forks, reviews, notifications and webhooks, a first-run setup page, moderation tools, backups, and
+> HTTPS. It has had no independent security review, and it has **no branch protection, no watching
+> or muting of threads, and no automatic certificates (ACME) yet**. See
+> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the plan and its progress log, and
+> [docs/DEPLOY.md](docs/DEPLOY.md) before putting it on the internet.
 
 ## Where it comes from
 
@@ -24,6 +26,7 @@ Third-party code and ideas used in the project are listed in [NOTICE](NOTICE).
 - Issues and pull requests in one numbered sequence per repository: Markdown, comments, close and reopen, merge commits and squash merges, conflict detection, commit and diff views; a language breakdown bar on each repository
 - User accounts with password login (argon2id), sessions, lockout, email verification and password reset (mail through SMTP with enforced TLS, or an outbox directory), TOTP two-factor login with recovery codes (optionally also for API tokens over HTTP), passkeys (WebAuthn) for passwordless sign-in; API tokens (SHA-256 stored, optionally scoped to one repository) and allow/deny permission bits
   at namespace and repository level
+- Moderation: report buttons for repositories, issues and people; an administrators' queue; repository takedowns (nobody can read or push, the owner is told why, restorable); account suspension with a reason
 - REST API with an [OpenAPI spec](openapi.yaml): repos, content (commits, trees, blobs, blame, diff,
   compare, archive, README, search, uploads)
 - Command line tool and an admin CLI (including `girust admin user` for promoting users, unlocking and resetting two-factor, and `rotate-secret-key`)

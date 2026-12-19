@@ -71,6 +71,10 @@ pub struct Repo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub public: bool,
+    /// An administrator has switched this repository off: nobody (not even the owner) can read or
+    /// push to it until it is restored.
+    #[serde(default)]
+    pub taken_down: bool,
     pub size_bytes: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<i64>,
@@ -78,6 +82,13 @@ pub struct Repo {
     pub last_push_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl Repo {
+    /// Anyone may read it without signing in. A taken-down repository is never public.
+    pub fn publicly_readable(&self) -> bool {
+        self.public && !self.taken_down
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

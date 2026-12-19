@@ -13,6 +13,7 @@
   import { refreshUnread } from '../lib/notifications.svelte';
   import { link, navigate } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
+  import ReportButton from '../components/ReportButton.svelte';
   import { setTitle } from '../lib/title';
   import { type Kind, stateLabel, stateLook, threadUrl } from '../lib/tracker';
   import type { Diff, DraftLineComment, Label, Lookup, PullCommits, Thread, TimelineEntry } from '../lib/types';
@@ -245,6 +246,9 @@
         <h1 data-testid="thread-title">{thread.title} <span class="muted">#{thread.number}</span></h1>
         {#if thread.rights.can_edit}
           <button class="btn small" type="button" onclick={() => { titleDraft = thread!.title; editingTitle = true; }}>Edit</button>
+        {/if}
+        {#if session.user && !isAuthor && info}
+          <ReportButton kind="issue" repoId={info.repo.id} number={thread.number} what={`${info.owner.name}/${info.repo.name}#${thread.number}`} />
         {/if}
       {/if}
     </div>

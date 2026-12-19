@@ -19,6 +19,8 @@ export interface Repo {
   name: string;
   description?: string;
   public: boolean;
+  /** An administrator has switched it off. */
+  taken_down?: boolean;
   size_bytes: number;
   last_push_at?: string;
   created_at: string;
@@ -128,6 +130,35 @@ export interface Lookup {
   forked_from?: { owner: string; name: string };
   /** Public forks. */
   forks: number;
+  /** Set (for the owner and the administrators only) when the repository has been switched off. */
+  takedown?: Takedown;
+}
+
+export interface Takedown {
+  repo_id: string;
+  reason: string;
+  /** Only administrators are told who. */
+  taken_by?: string;
+  taken_at: string;
+  /** `owner/name`, in the administrators' list. */
+  repo: string;
+}
+
+export interface Report {
+  id: string;
+  kind: 'repo' | 'issue' | 'user';
+  repo_id?: string;
+  user_id?: string;
+  label: string;
+  path: string;
+  reason: string;
+  details: string;
+  status: 'open' | 'actioned' | 'dismissed';
+  note: string;
+  reporter: string;
+  resolved_by?: string;
+  created_at: string;
+  resolved_at?: string;
 }
 
 export interface Fork {

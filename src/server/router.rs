@@ -237,6 +237,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             admin_router()
                 .merge(super::accounts::admin_router())
                 .merge(super::audit::router())
+                .merge(super::moderation::admin_router())
                 .layer(middleware::from_fn_with_state(
                     state.clone(),
                     super::audit::record_admin_action,
@@ -249,6 +250,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
                 .merge(super::collaborators::router())
                 .merge(super::discovery::router())
                 .merge(super::forks::router())
+                .merge(super::moderation::router())
                 .merge(super::notifications::router())
                 .merge(super::webhooks::router())
                 .merge(super::signup::router())

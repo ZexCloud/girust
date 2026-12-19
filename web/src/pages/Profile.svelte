@@ -4,6 +4,8 @@
   import Icon from '../components/Icon.svelte';
   import Page from '../components/Page.svelte';
   import RepoRow from '../components/RepoRow.svelte';
+  import ReportButton from '../components/ReportButton.svelte';
+  import { session } from '../lib/session.svelte';
   import { api, ApiError } from '../lib/api';
   import { dateOnly } from '../lib/format';
   import type { Profile } from '../lib/types';
@@ -51,6 +53,9 @@
         <h1 class="u-margin-top-0p75rem_margin-bottom-0">{profile.display_name || profile.name}</h1>
         {#if profile.display_name}<div class="muted u-font-size-1p1rem">{profile.name}</div>{/if}
         <p class="muted u-margin-top-0p75rem"><Icon name="clock" size={14} /> Joined {dateOnly(profile.created_at)}</p>
+        {#if session.user && profile.is_user && session.user.username !== profile.name}
+          <ReportButton align="left" kind="user" username={profile.name} what={`@${profile.name}`} />
+        {/if}
       </aside>
       <section>
         {#if error}<Alert message={error} />{/if}

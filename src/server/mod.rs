@@ -13,6 +13,7 @@ mod lfs;
 pub mod listener;
 pub mod loadguard;
 pub mod maintenance;
+pub mod moderation;
 pub mod notifications;
 pub mod passkeys;
 pub mod ratelimit;

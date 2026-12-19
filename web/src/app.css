@@ -630,3 +630,24 @@ label.check { display: inline-flex; align-items: center; gap: 0.4rem; }
 .review { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; }
 .review dt { color: var(--muted); }
 .review dd { margin: 0; }
+
+/* moderation */
+.report-wrap { position: relative; display: inline-block; }
+.report-pop { position: absolute; z-index: 40; right: 0; top: calc(100% + 4px); width: min(22rem, calc(100vw - 1.5rem)); box-shadow: var(--shadow); text-align: left; font-weight: 400; }
+.report-pop .field { margin: 0.6rem 0; }
+.takedown-notice { border: 1px solid var(--danger, #cf222e); border-radius: var(--radius); background: var(--danger-soft, rgba(207, 34, 46, 0.08)); padding: 0.75rem 1rem; margin-bottom: 1rem; }
+.takedown-notice h2 { margin: 0 0 0.25rem; font-size: 1rem; }
+.mod-item { padding: 0.75rem 1rem; border-top: 1px solid var(--border); }
+.mod-item:first-child { border-top: 0; }
+.mod-item .row { gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+.mod-details { margin: 0.4rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mod-act { margin-top: 0.5rem; display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+.mod-act input[type='text'] { flex: 1 1 14rem; min-width: 0; }
+.badge.bad { background: var(--danger-soft, rgba(207, 34, 46, 0.12)); color: var(--danger, #cf222e); border-color: var(--danger, #cf222e); }
+.mod-reason { min-width: 0; flex: 1 1 12rem; max-width: 18rem; }
+.mod-list { list-style: none; margin: 0; padding: 0; }
+.report-pop.left { left: 0; right: auto; }
+/* on a phone the form is a sheet across the screen, wherever its button is */
+@media (max-width: 40rem) {
+  .report-pop, .report-pop.left { position: fixed; left: 0.75rem; right: 0.75rem; top: 4.5rem; width: auto; max-height: calc(100vh - 5.5rem); overflow-y: auto; }
+}

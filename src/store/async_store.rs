@@ -304,6 +304,31 @@ pub trait Store: Send + Sync {
     async fn list_deliveries(&self, hook_id: &str, limit: usize) -> Result<Vec<WebhookDelivery>>;
     async fn list_webhook_secrets(&self) -> Result<Vec<(String, String)>>;
     async fn update_webhook_secret(&self, id: &str, secret: &str) -> Result<()>;
+    async fn create_report(&self, report: &Report, max_open: usize) -> Result<Report>;
+    async fn list_reports(&self, status: &str, limit: usize) -> Result<Vec<Report>>;
+    async fn get_report(&self, id: &str) -> Result<Option<Report>>;
+    async fn count_open_reports(&self) -> Result<i64>;
+    async fn resolve_report(
+        &self,
+        id: &str,
+        status: &str,
+        note: &str,
+        resolved_by: &str,
+        at: &Timestamp,
+    ) -> Result<bool>;
+    async fn set_takedown(
+        &self,
+        repo_id: &str,
+        reason: &str,
+        taken_by: Option<&str>,
+        at: &Timestamp,
+    ) -> Result<()>;
+    async fn clear_takedown(&self, repo_id: &str) -> Result<bool>;
+    async fn get_takedown(&self, repo_id: &str) -> Result<Option<Takedown>>;
+    async fn list_takedowns(&self) -> Result<Vec<Takedown>>;
+    async fn set_suspension(&self, user_id: &str, reason: &str, at: &Timestamp) -> Result<()>;
+    async fn clear_suspension(&self, user_id: &str) -> Result<()>;
+    async fn get_suspension_reason(&self, user_id: &str) -> Result<Option<String>>;
 }
 
 #[async_trait]
@@ -928,5 +953,54 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn update_webhook_secret(&self, id: &str, secret: &str) -> Result<()> {
         blocking(|| BlockingStore::update_webhook_secret(self, id, secret))
+    }
+    async fn create_report(&self, report: &Report, max_open: usize) -> Result<Report> {
+        blocking(|| BlockingStore::create_report(self, report, max_open))
+    }
+    async fn list_reports(&self, status: &str, limit: usize) -> Result<Vec<Report>> {
+        blocking(|| BlockingStore::list_reports(self, status, limit))
+    }
+    async fn get_report(&self, id: &str) -> Result<Option<Report>> {
+        blocking(|| BlockingStore::get_report(self, id))
+    }
+    async fn count_open_reports(&self) -> Result<i64> {
+        blocking(|| BlockingStore::count_open_reports(self))
+    }
+    async fn resolve_report(
+        &self,
+        id: &str,
+        status: &str,
+        note: &str,
+        resolved_by: &str,
+        at: &Timestamp,
+    ) -> Result<bool> {
+        blocking(|| BlockingStore::resolve_report(self, id, status, note, resolved_by, at))
+    }
+    async fn set_takedown(
+        &self,
+        repo_id: &str,
+        reason: &str,
+        taken_by: Option<&str>,
+        at: &Timestamp,
+    ) -> Result<()> {
+        blocking(|| BlockingStore::set_takedown(self, repo_id, reason, taken_by, at))
+    }
+    async fn clear_takedown(&self, repo_id: &str) -> Result<bool> {
+        blocking(|| BlockingStore::clear_takedown(self, repo_id))
+    }
+    async fn get_takedown(&self, repo_id: &str) -> Result<Option<Takedown>> {
+        blocking(|| BlockingStore::get_takedown(self, repo_id))
+    }
+    async fn list_takedowns(&self) -> Result<Vec<Takedown>> {
+        blocking(|| BlockingStore::list_takedowns(self))
+    }
+    async fn set_suspension(&self, user_id: &str, reason: &str, at: &Timestamp) -> Result<()> {
+        blocking(|| BlockingStore::set_suspension(self, user_id, reason, at))
+    }
+    async fn clear_suspension(&self, user_id: &str) -> Result<()> {
+        blocking(|| BlockingStore::clear_suspension(self, user_id))
+    }
+    async fn get_suspension_reason(&self, user_id: &str) -> Result<Option<String>> {
+        blocking(|| BlockingStore::get_suspension_reason(self, user_id))
     }
 }

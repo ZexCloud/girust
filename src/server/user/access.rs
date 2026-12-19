@@ -37,6 +37,10 @@ pub async fn check_repo_permission(
     repo: &Repo,
     required: Permission,
 ) -> Result<bool, ApiError> {
+    // a repository an administrator has switched off is closed to everyone, its owner included
+    if repo.taken_down {
+        return Ok(false);
+    }
     if principal.primary_namespace_id == repo.namespace_id {
         return Ok(true);
     }
@@ -149,6 +153,7 @@ mod tests {
             name: name.to_string(),
             description: None,
             public,
+            taken_down: false,
             size_bytes: 0,
             folder_id: None,
             last_push_at: None,

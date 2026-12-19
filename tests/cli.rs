@@ -259,6 +259,7 @@ fn create_repo(ctx: &TestContext, namespace_id: &str, name: &str) -> String {
         name: name.to_string(),
         description: None,
         public: false,
+        taken_down: false,
         size_bytes: 0,
         folder_id: None,
         last_push_at: None,

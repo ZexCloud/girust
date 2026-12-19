@@ -398,6 +398,39 @@ pub trait BlockingStore: Send + Sync {
     /// rotation. Webhooks without a secret are left out.
     fn list_webhook_secrets(&self) -> Result<Vec<(String, String)>>;
     fn update_webhook_secret(&self, id: &str, secret: &str) -> Result<()>;
+
+    // Moderation
+    /// Files a report. A second open report by the same person about the same thing is not added
+    /// again (the existing one is returned); `LimitExceeded` past `max_open` open reports by them.
+    fn create_report(&self, report: &Report, max_open: usize) -> Result<Report>;
+    /// Reports with this status, newest first.
+    fn list_reports(&self, status: &str, limit: usize) -> Result<Vec<Report>>;
+    fn get_report(&self, id: &str) -> Result<Option<Report>>;
+    fn count_open_reports(&self) -> Result<i64>;
+    /// Closes a report as `actioned` or `dismissed`. False if it is not open.
+    fn resolve_report(
+        &self,
+        id: &str,
+        status: &str,
+        note: &str,
+        resolved_by: &str,
+        at: &Timestamp,
+    ) -> Result<bool>;
+    /// Switches a repository off (or updates the reason).
+    fn set_takedown(
+        &self,
+        repo_id: &str,
+        reason: &str,
+        taken_by: Option<&str>,
+        at: &Timestamp,
+    ) -> Result<()>;
+    /// Switches it back on. False if it was not taken down.
+    fn clear_takedown(&self, repo_id: &str) -> Result<bool>;
+    fn get_takedown(&self, repo_id: &str) -> Result<Option<Takedown>>;
+    fn list_takedowns(&self) -> Result<Vec<Takedown>>;
+    fn set_suspension(&self, user_id: &str, reason: &str, at: &Timestamp) -> Result<()>;
+    fn clear_suspension(&self, user_id: &str) -> Result<()>;
+    fn get_suspension_reason(&self, user_id: &str) -> Result<Option<String>>;
 }
 
 /// Labels every new repository starts with (name, colour, description). Migration 17 holds the same list.

@@ -368,8 +368,12 @@ async fn disabling_an_account_revokes_all_access() {
         api.admin_patch(&id, json!({"is_active": false})).await,
         StatusCode::OK
     );
+    // the right password is told the account is suspended; a wrong one learns nothing
+    let (status, body) = api.login("alice", PASSWORD).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "account_suspended");
     assert_eq!(
-        api.login("alice", PASSWORD).await.0,
+        api.login("alice", "not the password").await.0,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
