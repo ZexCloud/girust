@@ -17,8 +17,8 @@ export default defineConfig({
   server: {
     // `npm run dev`: the app on :5173, the API from a girust started with `girust serve`
     proxy: {
-      '/api': 'http://127.0.0.1:8080',
-      '/git': 'http://127.0.0.1:8080',
+      '/api': 'http://127.0.0.1:3000',
+      '/git': 'http://127.0.0.1:3000',
     },
   },
   test: {

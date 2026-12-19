@@ -36,11 +36,15 @@ Third-party code and ideas used in the project are listed in [NOTICE](NOTICE).
 
 ```bash
 cargo build --release
-./target/release/girust serve --data-dir ./data --port 8080
+./target/release/girust serve --data-dir ./data
 ```
 
+girust listens on every address, port 3000, by default, so a headless machine can be reached from a browser
+on another device at `http://<machine's IP>:3000`. To listen on this machine only, pass `--host 127.0.0.1` (do that
+behind a reverse proxy); `--port` changes the port.
+
 The first start creates the database and prints an admin token (also kept in `./data/.admin_token`). Open
-`http://localhost:8080` in a browser: a server with no accounts shows a short **setup**. Paste the token, make your
+`http://localhost:3000` in a browser: a server with no accounts shows a short **setup**. Paste the token, make your
 administrator account and choose who may sign up. (`girust admin init` does the first part by hand if you prefer.)
 
 SSH is off unless you pass `--ssh-port` (and optionally `--ssh-host`); clone with
@@ -74,9 +78,9 @@ cd .. && cargo build --release       # embeds it (rebuild after changing the app
 ```
 
 - A binary built without `web/dist` still works and says so at `/`; `--web-dir DIR` serves a built copy from a directory instead.
-- Development: `cd web && npm run dev` serves the app on :5173 and proxies `/api` to a girust on :8080.
-- **Trying it from a phone** (same Wi-Fi): `./target/release/girust serve --host 0.0.0.0 --port 8080`, then open
-  `http://<this machine's LAN IP>:8080` in the phone's browser (`hostname -I` shows the address). Signing in, repositories,
+- Development: `cd web && npm run dev` serves the app on :5173 and proxies `/api` to a girust on :3000.
+- **Trying it from a phone** (same Wi-Fi): `./target/release/girust serve`, then open
+  `http://<this machine's LAN IP>:3000` in the phone's browser (`hostname -I` shows the address). Signing in, repositories,
   files, commits and settings work over plain http. **Passkeys do not**: browsers only allow them on https or
   `localhost`, so use a password there (or put girust behind an https reverse proxy and set `--public-base-url`).
   Nothing is encrypted on plain http, so use a throwaway password on an untrusted network. Every page is tested at

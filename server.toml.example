@@ -17,8 +17,8 @@
 # http_redirect_port = 80    # optional: also listen here and redirect every request to https
 # reload_check_secs = 300    # or GIRUST_TLS_RELOAD_SECS
 
-host = "127.0.0.1"
-port = 8080
+host = "0.0.0.0"
+port = 3000
 data_dir = "./data"
 # public_base_url = "https://git.example.com"   # used to build LFS action URLs
 

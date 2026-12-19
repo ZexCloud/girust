@@ -77,11 +77,11 @@ enum Commands {
         #[arg(long, short)]
         config: Option<String>,
 
-        /// Host to bind to (default: 127.0.0.1)
+        /// Host to bind to (default: 0.0.0.0, every address)
         #[arg(long)]
         host: Option<String>,
 
-        /// Port to bind to (default: 8080)
+        /// Port to bind to (default: 3000)
         #[arg(long, short)]
         port: Option<u16>,
 

@@ -46,7 +46,7 @@ http_redirect_port = 80                           # optional: port 80 only redir
 
 ### B. A reverse proxy does TLS (Caddy, nginx, Traefik)
 
-Keep girust on plain HTTP on localhost, set the public address, and tell it which proxy to believe:
+Keep girust on plain HTTP on localhost (it listens on all addresses by default, so set `host` below), set the public address, and tell it which proxy to believe:
 
 ```toml
 host = "127.0.0.1"
