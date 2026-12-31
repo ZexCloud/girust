@@ -92,7 +92,7 @@ pub async fn list_refs(
 
     if let Ok(branches) = git_repo.branches(None) {
         for (branch, _branch_type) in branches.flatten() {
-            if let Some(name) = branch.name().ok().flatten()
+            if let Some(name) = branch.name().ok()
                 && let Some(reference) = branch.get().target()
             {
                 refs.push(RefResponse {
@@ -106,8 +106,8 @@ pub async fn list_refs(
     }
 
     if let Ok(tag_names) = git_repo.tag_names(None) {
-        // `iter()` yields Result<Option<&str>>; entries that are not valid UTF-8 are skipped
-        for tag_name in tag_names.iter().flatten().flatten() {
+        // `iter()` yields Result<&str>; entries that are not valid UTF-8 are skipped
+        for tag_name in tag_names.iter().flatten() {
             let tag_ref = format!("refs/tags/{tag_name}");
             if let Ok(reference) = git_repo.find_reference(&tag_ref)
                 && let Some(oid) = reference.target()
