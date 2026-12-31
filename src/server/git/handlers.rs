@@ -273,6 +273,7 @@ pub async fn git_upload_pack(
         body,
         is_gzip(&headers),
         state.git_limits,
+        None,
         move |_ok| async move {
             drop(slot);
         },
@@ -366,6 +367,17 @@ pub async fn git_receive_pack(
     )
     .await;
 
+    let policy = match crate::server::protection::push_policy(
+        &state,
+        ctx.git_auth.principal.as_ref(),
+        &repo,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+
     match stream_git_service(
         &path,
         GitService::ReceivePack,
@@ -373,6 +385,7 @@ pub async fn git_receive_pack(
         body,
         is_gzip(&headers),
         state.git_limits,
+        policy.as_ref(),
         move |ok| async move {
             let _push_guard = push_guard;
             let _slot = slot;

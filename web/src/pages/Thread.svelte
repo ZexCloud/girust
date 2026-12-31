@@ -405,16 +405,21 @@
               <div>
                 <strong data-testid="merge-status">{mergeNote.text}</strong>
                 {#if thread.reviews?.approved_by.length}<div class="muted" data-testid="approved-by"><Icon name="check" size={14} /> Approved by {thread.reviews.approved_by.join(', ')}</div>{/if}
-                {#if thread.reviews?.changes_requested_by.length}<div class="muted review-warn" data-testid="changes-requested-by"><Icon name="alert" size={14} /> Changes requested by {thread.reviews.changes_requested_by.join(', ')}. You can still merge.</div>{/if}
+                {#if thread.reviews?.changes_requested_by.length}<div class="muted review-warn" data-testid="changes-requested-by"><Icon name="alert" size={14} /> Changes requested by {thread.reviews.changes_requested_by.join(', ')}.{thread.merge_gate?.blocked ? '' : ' You can still merge.'}</div>{/if}
+                {#if thread.merge_gate?.blocked}
+                  <div class="review-warn" data-testid="gate-blocked"><Icon name="alert" size={14} /> Branch protection: {thread.merge_gate.blocked}.{thread.merge_gate.can_bypass ? ' As an administrator you can merge anyway.' : ''}</div>
+                {:else if thread.merge_gate && thread.merge_gate.required_approvals > 0}
+                  <div class="muted" data-testid="gate-ok"><Icon name="check" size={14} /> {thread.merge_gate.approvals} of {thread.merge_gate.required_approvals} required approvals.</div>
+                {/if}
                 {#if thread.pull.behind}<div class="muted">The base branch has {plural(thread.pull.behind, 'newer commit')}.</div>{/if}
-                {#if thread.rights.can_merge && mergeNote.ok}
+                {#if thread.rights.can_merge && mergeNote.ok && (!thread.merge_gate?.blocked || thread.merge_gate.can_bypass)}
                   <div class="row u-margin-top-0p6rem">
                     <select bind:value={method} aria-label="Merge method">
                       <option value="merge">Create a merge commit</option>
                       <option value="squash">Squash and merge</option>
                     </select>
                     {#if !thread.pull.head_repo}<label class="check"><input type="checkbox" bind:checked={deleteBranch} /> Delete the branch afterwards</label>{/if}
-                    <button class="btn primary" type="button" onclick={merge} disabled={busy} data-testid="merge-button"><Icon name="merge" /> Merge pull request</button>
+                    <button class="btn primary" type="button" onclick={merge} disabled={busy} data-testid="merge-button"><Icon name="merge" /> {thread.merge_gate?.blocked ? 'Merge anyway' : 'Merge pull request'}</button>
                   </div>
                 {/if}
               </div>

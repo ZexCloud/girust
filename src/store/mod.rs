@@ -428,6 +428,17 @@ pub trait BlockingStore: Send + Sync {
     fn clear_takedown(&self, repo_id: &str) -> Result<bool>;
     fn get_takedown(&self, repo_id: &str) -> Result<Option<Takedown>>;
     fn list_takedowns(&self) -> Result<Vec<Takedown>>;
+    /// The protection rules of a repository, oldest first.
+    fn list_branch_protections(&self, repo_id: &str) -> Result<Vec<BranchProtection>>;
+    /// Adds a rule, or replaces the one with the same pattern (the id of the stored one is kept).
+    /// `LimitExceeded` past `max` rules.
+    fn save_branch_protection(
+        &self,
+        rule: &BranchProtection,
+        max: usize,
+    ) -> Result<BranchProtection>;
+    /// False if the repository has no such rule.
+    fn delete_branch_protection(&self, repo_id: &str, id: &str) -> Result<bool>;
     fn set_suspension(&self, user_id: &str, reason: &str, at: &Timestamp) -> Result<()>;
     fn clear_suspension(&self, user_id: &str) -> Result<()>;
     fn get_suspension_reason(&self, user_id: &str) -> Result<Option<String>>;

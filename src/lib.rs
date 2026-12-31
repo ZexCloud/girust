@@ -36,6 +36,7 @@ pub mod auth;
 pub mod cli;
 pub mod config;
 pub mod error;
+pub mod hook;
 pub mod lfs;
 pub mod mail;
 pub mod markdown;

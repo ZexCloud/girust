@@ -167,6 +167,13 @@ enum Commands {
         command: RepoCommands,
     },
 
+    /// Runs as a git hook (called by git itself, not by people)
+    #[command(hide = true)]
+    Hook {
+        /// The hook: pre-receive
+        name: String,
+    },
+
     /// Tag management
     Tag {
         #[command(subcommand)]
@@ -292,6 +299,19 @@ fn create_default_principal_prompt(
 }
 
 fn main() -> anyhow::Result<()> {
+    // a git hook: no logging set-up, and nothing printed but what the pusher should read
+    {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() == Some("hook") {
+            match args.next().as_deref() {
+                Some("pre-receive") => std::process::exit(girust::hook::pre_receive()),
+                _ => {
+                    eprintln!("girust: unknown hook");
+                    std::process::exit(1)
+                }
+            }
+        }
+    }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("girust=info".parse()?))
         .init();
@@ -299,6 +319,7 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::Hook { .. } => unreachable!("handled above"),
         Commands::Admin { command } => match command {
             AdminCommands::Init {
                 data_dir,

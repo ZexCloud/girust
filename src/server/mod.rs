@@ -16,6 +16,7 @@ pub mod maintenance;
 pub mod moderation;
 pub mod notifications;
 pub mod passkeys;
+pub mod protection;
 pub mod ratelimit;
 pub mod repo_files;
 pub mod response;

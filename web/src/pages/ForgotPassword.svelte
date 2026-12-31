@@ -35,7 +35,7 @@
   <div class="center mb-1"><img src="/favicon.svg" alt="" width="48" height="48" /></div>
   <h1 class="center signin-title">Forgot your password?</h1>
   {#if sent}
-    <Alert kind="info" message="If an account has that email address, we have sent it a link to choose a new password. It works for an hour." />
+    <Alert kind="info" message="If an account has that email address, we have sent it a link to choose a new password. It works for an hour. If you don't see anything, check your spam folder." />
     <p class="center"><a href="/login" use:link>Back to sign in</a></p>
   {:else}
     <p class="muted">Enter the email address of your account and we will send you a link to choose a new password.</p>

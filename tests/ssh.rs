@@ -1665,3 +1665,91 @@ async fn keys_can_be_kept_when_two_factor_is_switched_on() {
             .success()
     );
 }
+
+#[tokio::test]
+async fn branch_protection_applies_to_pushes_over_ssh() {
+    let env = Env::new().await;
+    let alice = env.user("alice").await;
+    let bob = env.user("bob").await;
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    local_repo(&src, 1000);
+    ok(
+        &env.git(&alice.key, &src, &["push", &env.url("alice", "p"), "main"]),
+        "alice's push",
+    );
+    let repos: Value = env
+        .client
+        .get(format!("{}/api/v1/repos", env.base()))
+        .bearer_auth(&alice.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = repos["data"][0]["id"].as_str().unwrap().to_string();
+    let api = |method: reqwest::Method, path: String, body: Value| {
+        let (c, tok, base) = (
+            env.client.clone(),
+            alice.token.clone(),
+            env.base().to_string(),
+        );
+        async move {
+            c.request(method, format!("{base}/api/v1{path}"))
+                .bearer_auth(tok)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    let st = api(
+        reqwest::Method::PUT,
+        format!("/repos/{id}/collaborators/bob"),
+        json!({"role": "write"}),
+    )
+    .await;
+    assert!(st.is_success(), "{st}");
+    let st = api(
+        reqwest::Method::PUT,
+        format!("/repos/{id}/branch-protection"),
+        json!({"pattern": "main", "restrict_pushes": true}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let dst = work.path().join("bob");
+    ok(
+        &env.git(
+            &bob.key,
+            work.path(),
+            &["clone", "-q", &env.url("alice", "p"), "bob"],
+        ),
+        "bob's clone",
+    );
+    std::fs::write(dst.join("n.txt"), "n").unwrap();
+    env.git(&bob.key, &dst, &["add", "."]);
+    env.git(&bob.key, &dst, &["commit", "-q", "-m", "n"]);
+    let out = env.git(&bob.key, &dst, &["push", "origin", "main"]);
+    assert!(
+        !out.status.success(),
+        "a restricted branch refuses a push over ssh"
+    );
+    assert!(stderr(&out).contains("protected"), "{}", stderr(&out));
+    ok(
+        &env.git(&bob.key, &dst, &["push", "origin", "main:topic"]),
+        "another branch is free",
+    );
+    // the owner is an administrator, so the rule does not bind her
+    ok(
+        &env.git(
+            &alice.key,
+            &src,
+            &["push", &env.url("alice", "p"), "main:main"],
+        ),
+        "the administrator pushes to main",
+    );
+}

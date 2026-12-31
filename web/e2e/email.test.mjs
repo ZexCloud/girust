@@ -73,7 +73,7 @@ describe('email confirmation required', () => {
     await signIn(page, 'nina@example.org');
     await page.getByRole('alert').getByText(/not confirmed yet/).waitFor();
     await page.getByRole('button', { name: 'Send the link again' }).click();
-    await page.getByText('We sent the link again. Check your inbox.').waitFor();
+    await page.getByText('We sent the link again.').waitFor();
     const mails = await waitForMails(reqOut, 'nina@example.org', 2);
 
     // the link confirms, and the token is gone from the address bar
@@ -213,7 +213,7 @@ describe('email confirmation optional', () => {
     assert.match(mail.text, /verify-email\?token=/);
     // the banner can ask for the link again
     await banner.getByRole('button', { name: 'Send the confirmation link' }).click();
-    await banner.getByText('We sent you a link. Check your inbox.').waitFor();
+    await banner.getByText('We sent you a link.').waitFor();
     await waitForMails(optOut, 'rosa@new.example.org', 2);
     await noCsp(page);
     await context.close();

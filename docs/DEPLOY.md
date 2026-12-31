@@ -268,6 +268,14 @@ account with a reason. There is **no email** when a report arrives, so look at t
 If you open sign-up on a public instance, read this section of `docs/ARCHITECTURE.md` (21.25) first: there is no
 appeal flow, no hiding of a single comment, and suspending someone does not hide their public repositories.
 
+## 5e. Branch protection
+
+Repository administrators set rules on the repository's settings page. Pushes are checked by a git hook that is
+the girust binary itself (`girust hook pre-receive`, called by git; the script is written to `<data_dir>/hooks`),
+so **keep the binary at the same path while the server runs** (the update script replaces it and restarts). The
+hook needs `sh`, which Git for Windows brings. Administrators of the repository are exempt unless a rule says
+`enforce_admins`.
+
 ## 6. What this does not protect against (yet)
 
 No web application firewall, no intrusion detection, no account-takeover alerts beyond the "password

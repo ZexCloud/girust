@@ -941,7 +941,18 @@ pub async fn create_ref_handler(
     Path(id): Path<String>,
     Json(req): Json<CreateRefRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
+    let (repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
+
+    if req.ref_type == "branch" {
+        crate::server::protection::guard(
+            &state,
+            &auth.principal,
+            &repo,
+            &req.name,
+            crate::server::protection::Change::Update,
+        )
+        .await?;
+    }
 
     let oid = create_ref(
         &git_repo,
@@ -979,7 +990,25 @@ pub async fn update_ref_handler(
     Path(path): Path<RefPath>,
     Json(req): Json<UpdateRefRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &path.id, false).await?;
+    let (repo, git_repo) = load_repo_with_write_access(&state, &auth, &path.id, false).await?;
+
+    if path.ref_type == "branch" {
+        use crate::server::protection::{Change, guard};
+        guard(&state, &auth.principal, &repo, &path.name, Change::Update).await?;
+        // moving a branch to something that does not contain it rewrites history
+        let old = git_repo
+            .find_reference(&format!("refs/heads/{}", path.name))
+            .ok()
+            .and_then(|r| r.target());
+        let new = git2::Oid::from_str(&req.target_sha).ok();
+        let forward = match (old, new) {
+            (Some(o), Some(n)) => o == n || git_repo.graph_descendant_of(n, o).unwrap_or(false),
+            _ => true,
+        };
+        if !forward {
+            guard(&state, &auth.principal, &repo, &path.name, Change::Rewrite).await?;
+        }
+    }
 
     let oid = update_ref(
         &git_repo,
@@ -1005,7 +1034,18 @@ pub async fn delete_ref_handler(
     State(state): State<Arc<AppState>>,
     Path(path): Path<RefPath>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &path.id, false).await?;
+    let (repo, git_repo) = load_repo_with_write_access(&state, &auth, &path.id, false).await?;
+
+    if path.ref_type == "branch" {
+        crate::server::protection::guard(
+            &state,
+            &auth.principal,
+            &repo,
+            &path.name,
+            crate::server::protection::Change::Delete,
+        )
+        .await?;
+    }
 
     delete_ref(&git_repo, &path.ref_type, &path.name)?;
 
@@ -1193,7 +1233,7 @@ pub async fn put_blob(
     Json(req): Json<PutBlobRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (author_name, author_email) = get_commit_author(&state, &auth.principal).await;
-    let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
+    let (repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
 
     let path = path.trim_start_matches('/');
     if path.is_empty() {
@@ -1201,6 +1241,15 @@ pub async fn put_blob(
     }
 
     let branch = resolve_branch(&git_repo, &ref_name);
+    crate::server::protection::guard(
+        &state,
+        &auth.principal,
+        &repo,
+        &branch,
+        crate::server::protection::Change::Update,
+    )
+    .await?;
+
     let content = decode_content(&req.content, req.encoding.as_deref())?;
 
     let oid = resolve_ref(&git_repo, &branch)?;
@@ -1238,7 +1287,7 @@ pub async fn delete_blob(
     Json(req): Json<DeleteBlobRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (author_name, author_email) = get_commit_author(&state, &auth.principal).await;
-    let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
+    let (repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
 
     let path = path.trim_start_matches('/');
     if path.is_empty() {
@@ -1246,6 +1295,14 @@ pub async fn delete_blob(
     }
 
     let branch = resolve_branch(&git_repo, &ref_name);
+    crate::server::protection::guard(
+        &state,
+        &auth.principal,
+        &repo,
+        &branch,
+        crate::server::protection::Change::Update,
+    )
+    .await?;
 
     let oid = resolve_ref(&git_repo, &branch)?;
     let commit = get_commit(&git_repo, oid)?;
@@ -1278,9 +1335,17 @@ pub async fn create_multi_commit(
     Json(req): Json<MultiCommitRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (author_name, author_email) = get_commit_author(&state, &auth.principal).await;
-    let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, true).await?;
+    let (repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, true).await?;
 
     let branch = resolve_branch(&git_repo, req.branch.as_deref().unwrap_or(""));
+    crate::server::protection::guard(
+        &state,
+        &auth.principal,
+        &repo,
+        &branch,
+        crate::server::protection::Change::Update,
+    )
+    .await?;
 
     if req.actions.is_empty() {
         return Err(ApiError::bad_request("At least one action is required"));
@@ -1357,7 +1422,7 @@ pub async fn upload_blob(
     mut multipart: axum::extract::Multipart,
 ) -> Result<impl IntoResponse, ApiError> {
     let (author_name, author_email) = get_commit_author(&state, &auth.principal).await;
-    let (_repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
+    let (repo, git_repo) = load_repo_with_write_access(&state, &auth, &id, false).await?;
 
     let path = path.trim_start_matches('/');
     if path.is_empty() {
@@ -1365,6 +1430,14 @@ pub async fn upload_blob(
     }
 
     let branch = resolve_branch(&git_repo, &ref_name);
+    crate::server::protection::guard(
+        &state,
+        &auth.principal,
+        &repo,
+        &branch,
+        crate::server::protection::Change::Update,
+    )
+    .await?;
 
     let (content, message, sha) = parse_multipart_upload(&mut multipart, path).await?;
 

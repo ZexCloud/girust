@@ -458,6 +458,9 @@ struct Detail<'a> {
     pull: Option<PullInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reviews: Option<ReviewSummary>,
+    /// What branch protection still asks for (an open pull request into a protected branch).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_gate: Option<MergeGate>,
     /// Every line comment, for the diff.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     line_comments: Vec<LineView>,
@@ -1049,13 +1052,16 @@ async fn detail(
                     .is_ok_and(|p| p == "author")),
     };
     let mut timeline = entries(list, &render, me.as_ref(), can_admin);
-    let (mut reviews, mut line_comments) = (None, Vec::new());
+    let (mut reviews, mut line_comments, mut gate) = (None, Vec::new(), None);
     if kind == Kind::Pull {
         let head_now = pull.as_ref().and_then(|p| p.head_sha.as_deref());
         let (more, summary, lines) = review_parts(&state, &repo, &issue, &render, head_now).await?;
         timeline.extend(more);
         timeline.sort_by_key(|e| e.created_at);
         (reviews, line_comments) = (Some(summary), lines);
+        if open {
+            gate = merge_gate(&state, &repo, &issue, head_now, can_admin).await?;
+        }
     }
     let out = Detail {
         body_html: render.html(&issue.body),
@@ -1063,6 +1069,7 @@ async fn detail(
         rights,
         pull,
         reviews,
+        merge_gate: gate,
         line_comments,
         issue: &issue,
     };
@@ -1603,6 +1610,22 @@ async fn merge_pull(
             "The fork or its branch no longer exists, so there is nothing to merge",
         ));
     }
+    let head_now = open_repo(&repo_dir(&state, &repo))
+        .ok()
+        .and_then(|git| tg::ref_tip(&git, &head_ref_name(&issue)))
+        .map(|o| o.to_string());
+    let gate = merge_gate(&state, &repo, &issue, head_now.as_deref(), me.can_admin).await?;
+    let mut bypassed = false;
+    if let Some(blocked) = gate.as_ref().and_then(|g| g.blocked.as_ref()) {
+        if gate.as_ref().is_some_and(|g| g.can_bypass) {
+            bypassed = true;
+        } else {
+            return Err(ApiError::conflict(format!(
+                "Branch protection blocks this merge: {blocked}"
+            ))
+            .with_code("merge_blocked"));
+        }
+    }
     let label = match head_label(&state, &issue).await {
         Some(fork) => format!(
             "{}:{}",
@@ -1640,7 +1663,11 @@ async fn merge_pull(
         &issue,
         Event {
             actor: &me.user,
-            summary: "merged this",
+            summary: if bypassed {
+                "merged this, bypassing branch protection"
+            } else {
+                "merged this"
+            },
             text: "",
             tell_owner: false,
             only_assigned: None,
@@ -1660,7 +1687,12 @@ async fn merge_pull(
     )
     .await;
     // a branch in someone's fork is theirs to delete, not ours
-    if req.delete_branch && !is_cross(&issue) {
+    let head_protected = {
+        let rules = crate::server::protection::rules_of(&state, &repo.id).await?;
+        crate::server::protection::effective(&rules, issue.head_ref.as_deref().unwrap_or_default())
+            .is_some_and(|e| e.block_deletion || e.restrict_pushes)
+    };
+    if req.delete_branch && !is_cross(&issue) && !head_protected {
         delete_head_branch(
             &state,
             &repo,
@@ -1710,6 +1742,114 @@ async fn can_write_repo(state: &Arc<AppState>, user: &User, repo: &Repo) -> bool
     )
     .await
     .unwrap_or(false)
+}
+
+/// What branch protection asks of a pull request before it may be merged.
+#[derive(Serialize, Default)]
+struct MergeGate {
+    required_approvals: u32,
+    /// Approvals that count: from people with write access, and (if the rule says so) of the
+    /// current version of the branch.
+    approvals: u32,
+    /// Approvals that no longer count because commits came after them.
+    outdated_approvals: u32,
+    changes_requested_by: Vec<String>,
+    /// Why it cannot be merged yet, if a rule says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked: Option<String>,
+    /// The viewer may merge anyway (an administrator, and no rule says otherwise).
+    can_bypass: bool,
+}
+
+/// The branch protection standing of an open pull request, or None when no rule covers its base.
+async fn merge_gate(
+    state: &Arc<AppState>,
+    repo: &Repo,
+    issue: &Issue,
+    head_now: Option<&str>,
+    viewer_is_admin: bool,
+) -> Result<Option<MergeGate>, ApiError> {
+    let rules = crate::server::protection::rules_of(state, &repo.id).await?;
+    let Some(rule) =
+        crate::server::protection::effective(&rules, issue.base_ref.as_deref().unwrap_or_default())
+    else {
+        return Ok(None);
+    };
+    if rule.required_approvals == 0 && !rule.block_changes_requested {
+        return Ok(None);
+    }
+    let reviews = state
+        .store
+        .list_reviews(&issue.id)
+        .await
+        .map_err(store_err("Failed to load the reviews"))?;
+    // the latest verdict of each person
+    let mut verdicts: Vec<(String, String, String, Option<String>)> = Vec::new();
+    for r in reviews {
+        if r.state != "commented" {
+            verdicts.retain(|(id, _, _, _)| *id != r.author_id);
+            verdicts.push((r.author_id, r.author, r.state, r.head_sha));
+        }
+    }
+    let mut gate = MergeGate {
+        required_approvals: rule.required_approvals,
+        can_bypass: viewer_is_admin && !rule.enforce_admins,
+        ..MergeGate::default()
+    };
+    for (id, name, verdict, at) in verdicts {
+        let counts = match state.store.get_user(&id).await {
+            Ok(Some(u)) => can_write_repo(state, &u, repo).await,
+            _ => false,
+        };
+        if !counts || id == issue.author_id {
+            continue;
+        }
+        if verdict == "approved" {
+            let stale = rule.dismiss_stale
+                && at
+                    .as_deref()
+                    .zip(head_now)
+                    .is_none_or(|(then, now)| then != now);
+            if stale {
+                gate.outdated_approvals += 1;
+            } else {
+                gate.approvals += 1;
+            }
+        } else {
+            gate.changes_requested_by.push(name);
+        }
+    }
+    let mut why = Vec::new();
+    if gate.approvals < rule.required_approvals {
+        let mut m = format!(
+            "{} needs {} approval{} from people with write access; this pull request has {}",
+            issue.base_ref.as_deref().unwrap_or_default(),
+            rule.required_approvals,
+            if rule.required_approvals == 1 {
+                ""
+            } else {
+                "s"
+            },
+            gate.approvals
+        );
+        if gate.outdated_approvals > 0 {
+            m.push_str(&format!(
+                " ({} more out of date because of new commits)",
+                gate.outdated_approvals
+            ));
+        }
+        why.push(m);
+    }
+    if rule.block_changes_requested && !gate.changes_requested_by.is_empty() {
+        why.push(format!(
+            "{} asked for changes",
+            gate.changes_requested_by.join(", ")
+        ));
+    }
+    if !why.is_empty() {
+        gate.blocked = Some(why.join("; "));
+    }
+    Ok(Some(gate))
 }
 
 /// The reviews of a pull request as timeline entries, the standing of its reviewers, and every

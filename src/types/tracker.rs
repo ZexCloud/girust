@@ -274,3 +274,19 @@ pub struct Takedown {
     #[serde(default)]
     pub repo: String,
 }
+
+/// Rules for the branches of a repository whose names match `pattern`.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct BranchProtection {
+    pub id: String,
+    pub repo_id: String,
+    pub pattern: String,
+    pub restrict_pushes: bool,
+    pub block_force_push: bool,
+    pub block_deletion: bool,
+    pub required_approvals: u32,
+    pub dismiss_stale: bool,
+    pub block_changes_requested: bool,
+    pub enforce_admins: bool,
+    pub created_at: Timestamp,
+}

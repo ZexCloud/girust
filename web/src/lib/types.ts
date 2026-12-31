@@ -291,6 +291,7 @@ export interface Thread extends IssueSummary {
   rights: { signed_in: boolean; can_comment: boolean; can_edit: boolean; can_close: boolean; can_merge: boolean; can_triage: boolean; can_label: boolean };
   pull?: PullInfo;
   reviews?: { approved_by: string[]; changes_requested_by: string[] };
+  merge_gate?: MergeGate;
   line_comments?: LineComment[];
 }
 
@@ -318,4 +319,26 @@ export interface NotificationList {
   items: NotificationItem[];
   unread: number;
   has_more: boolean;
+}
+
+/** What branch protection still asks of an open pull request. */
+export interface MergeGate {
+  required_approvals: number;
+  approvals: number;
+  outdated_approvals: number;
+  changes_requested_by: string[];
+  blocked?: string;
+  can_bypass: boolean;
+}
+
+export interface BranchRule {
+  id: string;
+  pattern: string;
+  restrict_pushes: boolean;
+  block_force_push: boolean;
+  block_deletion: boolean;
+  required_approvals: number;
+  dismiss_stale: boolean;
+  block_changes_requested: boolean;
+  enforce_admins: boolean;
 }

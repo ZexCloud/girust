@@ -23,7 +23,7 @@
     resendMsg = '';
     try {
       const r = await resendConfirmation(username.trim().toLowerCase(), password);
-      resendMsg = r === 'already' ? 'Your address is already confirmed. You can sign in.' : 'We sent the link again.';
+      resendMsg = r === 'already' ? 'Your address is already confirmed. You can sign in.' : "We sent the link again. If you don't see anything, check your spam folder.";
     } catch (err) {
       resendMsg = err instanceof ApiError && err.status === 429 ? 'Too many mails for this account. Try again later.' : 'The link could not be sent. Try again later.';
     }
@@ -62,7 +62,7 @@
   <h1 class="center signin-title">Create your account</h1>
 
   {#if pendingEmail}
-    <Alert kind="info" message={`We sent a confirmation link to ${pendingEmail}. Open it to finish creating your account, then sign in.`} />
+    <Alert kind="info" message={`We sent a confirmation link to ${pendingEmail}. Open it to finish creating your account, then sign in. If you don't see anything, check your spam folder.`} />
     {#if resendMsg}<p class="center" role="status">{resendMsg}</p>{/if}
     <p class="center">
       <button class="btn" type="button" onclick={resend}>Send the link again</button>

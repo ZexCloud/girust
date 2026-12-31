@@ -175,6 +175,7 @@ pub async fn run_git_command(
 /// * the body is optionally gzip-decoded and capped at `limits.max_body_bytes`
 /// * the whole exchange is bounded by `limits.timeout`; on timeout the child is killed
 /// * `after(success)` runs once the child has exited (used for bookkeeping after a push)
+#[allow(clippy::too_many_arguments)]
 pub fn stream_git_service<F, Fut>(
     repo_path: &Path,
     service: GitService,
@@ -182,6 +183,7 @@ pub fn stream_git_service<F, Fut>(
     body: Body,
     gzip: bool,
     limits: GitLimits,
+    policy: Option<&crate::server::protection::PushPolicy>,
     after: F,
 ) -> Result<Body>
 where
@@ -189,6 +191,9 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     let mut cmd = git_command(service, git_protocol);
+    if let Some(p) = policy {
+        p.apply(&mut cmd);
+    }
     cmd.arg("--stateless-rpc").arg(repo_path);
     cmd.stdin(std::process::Stdio::piped());
     cmd.stdout(std::process::Stdio::piped());

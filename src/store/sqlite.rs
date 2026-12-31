@@ -3421,6 +3421,98 @@ impl BlockingStore for SqliteStore {
             .map_err(Error::from)
     }
 
+    fn list_branch_protections(&self, repo_id: &str) -> Result<Vec<BranchProtection>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "{PROTECTION_SELECT} WHERE repo_id = ?1 ORDER BY created_at, pattern"
+        ))?;
+        let rows = stmt.query_map(params![repo_id], row_to_protection)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    fn save_branch_protection(
+        &self,
+        rule: &BranchProtection,
+        max: usize,
+    ) -> Result<BranchProtection> {
+        let mut conn = self.conn();
+        let tx = begin_write(&mut conn)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM branch_protections WHERE repo_id = ?1 AND pattern = ?2",
+                params![rule.repo_id, rule.pattern],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let id = match existing {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE branch_protections SET restrict_pushes = ?2, block_force_push = ?3,
+                     block_deletion = ?4, required_approvals = ?5, dismiss_stale = ?6,
+                     block_changes_requested = ?7, enforce_admins = ?8 WHERE id = ?1",
+                    params![
+                        id,
+                        rule.restrict_pushes,
+                        rule.block_force_push,
+                        rule.block_deletion,
+                        rule.required_approvals,
+                        rule.dismiss_stale,
+                        rule.block_changes_requested,
+                        rule.enforce_admins
+                    ],
+                )?;
+                id
+            }
+            None => {
+                let n: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM branch_protections WHERE repo_id = ?1",
+                    params![rule.repo_id],
+                    |r| r.get(0),
+                )?;
+                if n as usize >= max {
+                    return Err(Error::LimitExceeded(format!(
+                        "at most {max} protection rules per repository"
+                    )));
+                }
+                tx.execute(
+                    "INSERT INTO branch_protections (id, repo_id, pattern, restrict_pushes,
+                     block_force_push, block_deletion, required_approvals, dismiss_stale,
+                     block_changes_requested, enforce_admins, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        rule.id,
+                        rule.repo_id,
+                        rule.pattern,
+                        rule.restrict_pushes,
+                        rule.block_force_push,
+                        rule.block_deletion,
+                        rule.required_approvals,
+                        rule.dismiss_stale,
+                        rule.block_changes_requested,
+                        rule.enforce_admins,
+                        format_datetime(&rule.created_at)
+                    ],
+                )?;
+                rule.id.clone()
+            }
+        };
+        let saved = tx.query_row(
+            &format!("{PROTECTION_SELECT} WHERE id = ?1"),
+            params![id],
+            row_to_protection,
+        )?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    fn delete_branch_protection(&self, repo_id: &str, id: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM branch_protections WHERE repo_id = ?1 AND id = ?2",
+            params![repo_id, id],
+        )? > 0)
+    }
+
     fn set_suspension(&self, user_id: &str, reason: &str, at: &Timestamp) -> Result<()> {
         self.conn().execute(
             "INSERT INTO user_suspensions (user_id, reason, suspended_at) VALUES (?1, ?2, ?3)
@@ -3485,6 +3577,26 @@ const TAKEDOWN_SELECT: &str = "SELECT t.repo_id, t.reason, u.username, t.taken_a
     JOIN repos r ON r.id = t.repo_id
     JOIN namespaces n ON n.id = r.namespace_id
     LEFT JOIN user_accounts u ON u.id = t.taken_by";
+
+const PROTECTION_SELECT: &str = "SELECT id, repo_id, pattern, restrict_pushes, block_force_push,
+     block_deletion, required_approvals, dismiss_stale, block_changes_requested, enforce_admins,
+     created_at FROM branch_protections";
+
+fn row_to_protection(r: &rusqlite::Row<'_>) -> rusqlite::Result<BranchProtection> {
+    Ok(BranchProtection {
+        id: r.get(0)?,
+        repo_id: r.get(1)?,
+        pattern: r.get(2)?,
+        restrict_pushes: r.get(3)?,
+        block_force_push: r.get(4)?,
+        block_deletion: r.get(5)?,
+        required_approvals: r.get(6)?,
+        dismiss_stale: r.get(7)?,
+        block_changes_requested: r.get(8)?,
+        enforce_admins: r.get(9)?,
+        created_at: parse_datetime(&r.get::<_, String>(10)?),
+    })
+}
 
 fn row_to_takedown(r: &rusqlite::Row<'_>) -> rusqlite::Result<Takedown> {
     Ok(Takedown {

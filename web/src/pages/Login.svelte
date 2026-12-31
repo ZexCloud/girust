@@ -22,7 +22,7 @@
     resendMsg = '';
     try {
       const r = await resendConfirmation(login.trim(), password);
-      resendMsg = r === 'already' ? 'Your address is confirmed now. Try signing in again.' : 'We sent the link again. Check your inbox.';
+      resendMsg = r === 'already' ? 'Your address is confirmed now. Try signing in again.' : "We sent the link again. Check your inbox; if you don't see anything, check your spam folder.";
     } catch (err) {
       resendMsg = err instanceof ApiError && err.status === 429 ? 'Too many mails for this account. Try again later.' : 'The link could not be sent. Try again later.';
     }

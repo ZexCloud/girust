@@ -43,7 +43,7 @@
     bannerMsg = '';
     try {
       await api.request('POST', '/auth/verify-email/request');
-      bannerMsg = 'We sent you a link. Check your inbox.';
+      bannerMsg = "We sent you a link. Check your inbox; if you don't see anything, check your spam folder.";
     } catch (err) {
       bannerMsg = err instanceof ApiError && err.status === 429 ? 'Too many mails for now. Try again later.' : err instanceof ApiError && err.status === 501 ? 'This server cannot send email.' : 'The link could not be sent.';
     }

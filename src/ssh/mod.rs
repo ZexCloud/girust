@@ -640,9 +640,20 @@ async fn run_exec(
         None
     };
 
+    let policy = if is_write {
+        crate::server::protection::push_policy(state, Some(&identity.principal), &repo)
+            .await
+            .map_err(|e| e.message)?
+    } else {
+        None
+    };
+
     let limits = state.git_limits;
     let mut child = {
         let mut c = git_command(service, git_protocol.as_deref());
+        if let Some(p) = &policy {
+            p.apply(&mut c);
+        }
         c.arg(&path)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

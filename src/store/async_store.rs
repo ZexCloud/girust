@@ -326,6 +326,13 @@ pub trait Store: Send + Sync {
     async fn clear_takedown(&self, repo_id: &str) -> Result<bool>;
     async fn get_takedown(&self, repo_id: &str) -> Result<Option<Takedown>>;
     async fn list_takedowns(&self) -> Result<Vec<Takedown>>;
+    async fn list_branch_protections(&self, repo_id: &str) -> Result<Vec<BranchProtection>>;
+    async fn save_branch_protection(
+        &self,
+        rule: &BranchProtection,
+        max: usize,
+    ) -> Result<BranchProtection>;
+    async fn delete_branch_protection(&self, repo_id: &str, id: &str) -> Result<bool>;
     async fn set_suspension(&self, user_id: &str, reason: &str, at: &Timestamp) -> Result<()>;
     async fn clear_suspension(&self, user_id: &str) -> Result<()>;
     async fn get_suspension_reason(&self, user_id: &str) -> Result<Option<String>>;
@@ -993,6 +1000,19 @@ impl<T: BlockingStore + Send + Sync> Store for T {
     }
     async fn list_takedowns(&self) -> Result<Vec<Takedown>> {
         blocking(|| BlockingStore::list_takedowns(self))
+    }
+    async fn list_branch_protections(&self, repo_id: &str) -> Result<Vec<BranchProtection>> {
+        blocking(|| BlockingStore::list_branch_protections(self, repo_id))
+    }
+    async fn save_branch_protection(
+        &self,
+        rule: &BranchProtection,
+        max: usize,
+    ) -> Result<BranchProtection> {
+        blocking(|| BlockingStore::save_branch_protection(self, rule, max))
+    }
+    async fn delete_branch_protection(&self, repo_id: &str, id: &str) -> Result<bool> {
+        blocking(|| BlockingStore::delete_branch_protection(self, repo_id, id))
     }
     async fn set_suspension(&self, user_id: &str, reason: &str, at: &Timestamp) -> Result<()> {
         blocking(|| BlockingStore::set_suspension(self, user_id, reason, at))
